@@ -1,6 +1,7 @@
 #include "sdlvideowrapper.hpp"
 
 #include <components/debug/debuglog.hpp>
+#include <components/sdlutil/drawablesize.hpp>
 #include <components/sdlutil/sdlgraphicswindow.hpp>
 #include <components/settings/settings.hpp>
 
@@ -89,7 +90,7 @@ namespace SDLUtil
         int w, h;
         SDL_GetWindowSize(mWindow, &w, &h);
         int dw, dh;
-        SDL_GL_GetDrawableSize(mWindow, &dw, &dh);
+        SDLUtil::getDrawableSize(mWindow, &dw, &dh);
 
         if (windowMode == Settings::WindowMode::Fullscreen || windowMode == Settings::WindowMode::WindowedFullscreen)
         {

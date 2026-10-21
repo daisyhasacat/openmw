@@ -1,6 +1,7 @@
 #ifndef ENGINE_H
 #define ENGINE_H
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 
@@ -128,6 +129,10 @@ struct SDL_Window;
 
 namespace OMW
 {
+#ifdef OPENMW_RENDERER_METAL
+    class StatsOverlay;
+#endif
+
     /// \brief Main engine class, that brings together all the components of OpenMW
     class Engine
     {
@@ -158,6 +163,9 @@ namespace OMW
         std::filesystem::path mResDir;
         osg::ref_ptr<osgViewer::Viewer> mViewer;
         osg::ref_ptr<osgViewer::ScreenCaptureHandler> mScreenCaptureHandler;
+#ifdef OPENMW_RENDERER_METAL
+        osg::ref_ptr<StatsOverlay> mStatsOverlay;
+#endif
         osg::ref_ptr<SceneUtil::AsyncScreenCaptureOperation> mScreenCaptureOperation;
         osg::ref_ptr<SceneUtil::SelectDepthFormatOperation> mSelectDepthFormatOperation;
         osg::ref_ptr<SceneUtil::Color::SelectColorFormatOperation> mSelectColorFormatOperation;
@@ -206,6 +214,9 @@ namespace OMW
         void prepareEngine();
 
         void createWindow();
+#ifdef OPENMW_RENDERER_METAL
+        void createMetalWindow(int posX, int posY, int width, int height, std::uint32_t flags, bool vsync);
+#endif
         void setWindowIcon();
 
     public:

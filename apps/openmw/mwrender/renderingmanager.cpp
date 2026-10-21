@@ -58,6 +58,12 @@
 #include <components/detournavigator/navigator.hpp>
 #include <components/detournavigator/navmeshcacheitem.hpp>
 
+#ifdef OPENMW_RENDERER_METAL
+#include <components/metal/renderer.hpp>
+#include <components/metal/sceneenvironment.hpp>
+#include <components/metal/viewer.hpp>
+#endif
+
 #include "../mwworld/cellstore.hpp"
 #include "../mwworld/class.hpp"
 #include "../mwworld/groundcoverstore.hpp"
@@ -295,11 +301,14 @@ namespace MWRender
 
         mObjects = std::make_unique<Objects>(mResourceSystem, sceneRoot, unrefQueue);
 
+#ifndef OPENMW_RENDERER_METAL
+        // The Metal renderer uploads lazily, so it has no OpenGL objects to precompile.
         if (getenv("OPENMW_DONT_PRECOMPILE") == nullptr)
         {
             mViewer->setIncrementalCompileOperation(new osgUtil::IncrementalCompileOperation);
             mViewer->getIncrementalCompileOperation()->setTargetFrameRate(Settings::cells().mTargetFramerate);
         }
+#endif
 
         mDebugDraw = new Debug::DebugDrawer(mResourceSystem->getSceneManager()->getShaderManager());
         mDebugDraw->setNodeMask(Mask_Debug);
@@ -773,6 +782,21 @@ namespace MWRender
         mStateUpdater->setUnderwaterFogColor(fogUnderwaterColor);
 
         mViewer->getCamera()->setClearColor(isUnderwater ? fogUnderwaterColor : fogColor);
+
+#ifdef OPENMW_RENDERER_METAL
+        if (auto* metalViewer = dynamic_cast<Metal::Viewer*>(mViewer.get());
+            metalViewer != nullptr && metalViewer->getRenderer() != nullptr)
+        {
+            Metal::SceneEnvironment environment;
+            environment.mSunPosition = mSunLight->getPosition();
+            environment.mSunDiffuse = mSunLight->getDiffuse();
+            environment.mSunAmbient = mSunLight->getAmbient();
+            environment.mFogColor = isUnderwater ? fogUnderwaterColor : fogColor;
+            environment.mFogStart = isUnderwater ? fogUnderwaterStart : fogStart;
+            environment.mFogEnd = isUnderwater ? fogUnderwaterEnd : fogEnd;
+            metalViewer->getRenderer()->setSceneEnvironment(environment);
+        }
+#endif
 
         auto world = MWBase::Environment::get().getWorld();
         const auto& stateUpdater = mPostProcessor->getStateUpdater();

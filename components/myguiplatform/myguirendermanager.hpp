@@ -3,6 +3,9 @@
 
 #include <MyGUI_RenderManager.h>
 
+#include <cstddef>
+#include <functional>
+
 #include <osg/ref_ptr>
 
 namespace Resource
@@ -20,9 +23,15 @@ namespace osgViewer
     class Viewer;
 }
 
+namespace MyGUI
+{
+    struct Vertex;
+}
+
 namespace osg
 {
     class Group;
+    class Texture2D;
     class Camera;
     class RenderInfo;
     class StateSet;
@@ -121,6 +130,14 @@ namespace MyGUIPlatform
         /*internal:*/
 
         void collectDrawCalls();
+
+        /// texture and stateSet may be null.
+        using BatchCallback = std::function<void(
+            const MyGUI::Vertex* vertices, std::size_t count, osg::Texture2D* texture, osg::StateSet* stateSet)>;
+
+        /// For renderers that draw without the OSG draw traversal: collects this frame's draw calls and passes each
+        /// batch to callback, in drawing order.
+        void drawBatches(const BatchCallback& callback);
     };
 
 }

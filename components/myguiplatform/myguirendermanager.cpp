@@ -214,6 +214,8 @@ namespace MyGUIPlatform
 
         void addBatch(const Batch& batch) { mBatchVector[mWriteTo].push_back(batch); }
 
+        const std::vector<Batch>& getCollectedBatches() const { return mBatchVector[mWriteTo]; }
+
         void clear()
         {
             mWriteTo = (mWriteTo + 1) % sNumBuffers;
@@ -481,6 +483,17 @@ namespace MyGUIPlatform
         end();
 
         mUpdate = false;
+    }
+
+    void RenderManager::drawBatches(const BatchCallback& callback)
+    {
+        collectDrawCalls();
+
+        for (const Drawable::Batch& batch : mDrawable->getCollectedBatches())
+        {
+            const auto* vertices = static_cast<const MyGUI::Vertex*>(batch.mArray->getDataPointer());
+            callback(vertices, batch.mVertexCount, batch.mTexture.get(), batch.mStateSet.get());
+        }
     }
 
     void RenderManager::setViewSize(int width, int height)

@@ -199,10 +199,17 @@ namespace MWRender
         mInternalTechniques.push_back(std::move(distortion));
 
         osg::GraphicsContext* gc = viewer->getCamera()->getGraphicsContext();
-        osg::GLExtensions* ext = gc->getState()->get<osg::GLExtensions>();
 
         mWidth = gc->getTraits()->width;
         mHeight = gc->getTraits()->height;
+
+#ifdef OPENMW_RENDERER_METAL
+        // There is no OpenGL context to query, and Metal supports everything these flags gate.
+        mNormalsSupported = true;
+        mGLSLVersion = 330;
+        mUBO = true;
+#else
+        osg::GLExtensions* ext = gc->getState()->get<osg::GLExtensions>();
 
         if (!ext->glDisablei && ext->glDisableIndexedEXT)
             ext->glDisablei = ext->glDisableIndexedEXT;
@@ -218,6 +225,7 @@ namespace MWRender
 
         mGLSLVersion = static_cast<int>(ext->glslLanguageVersion * 100);
         mUBO = ext->isUniformBufferObjectSupported && mGLSLVersion >= 330;
+#endif
         mStateUpdater = new Fx::StateUpdater(mUBO);
 
         addChild(mHUDCamera);

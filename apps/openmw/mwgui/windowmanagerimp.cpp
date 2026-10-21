@@ -54,6 +54,8 @@
 #include <components/lua_ui/util.hpp>
 #include <components/lua_ui/widget.hpp>
 
+#include <components/sdlutil/drawablesize.hpp>
+
 #include <components/settings/values.hpp>
 
 #include "../mwbase/environment.hpp"
@@ -209,7 +211,7 @@ namespace MWGui
         int w, h;
         SDL_GetWindowSize(window, &w, &h);
         int dw, dh;
-        SDL_GL_GetDrawableSize(window, &dw, &dh);
+        SDLUtil::getDrawableSize(window, &dw, &dh);
 
         mScalingFactor = Settings::gui().mScalingFactor * (dw / w);
         constexpr VFS::Path::NormalizedView resourcePath("mygui");

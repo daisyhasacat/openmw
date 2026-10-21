@@ -1,0 +1,217 @@
+#include "renderer.hpp"
+
+#import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
+
+#include <dispatch/dispatch.h>
+
+#include <atomic>
+#include <chrono>
+#include <stdexcept>
+
+#include <SDL_metal.h>
+
+#include <osgViewer/Viewer>
+
+#include "frameallocator.hpp"
+#include "guirenderer.hpp"
+#include "sceneenvironment.hpp"
+#include "scenerenderer.hpp"
+#include "texturecache.hpp"
+
+namespace Metal
+{
+    namespace
+    {
+        constexpr MTLPixelFormat sDepthFormat = MTLPixelFormatDepth32Float;
+    }
+
+    struct Renderer::Impl
+    {
+        SDL_Window* mWindow = nullptr;
+        SDL_MetalView mView = nullptr;
+        CAMetalLayer* mLayer = nil;
+        id<MTLDevice> mDevice = nil;
+        id<MTLCommandQueue> mQueue = nil;
+        dispatch_semaphore_t mFramesInFlight = nil;
+        std::size_t mFrameIndex = 0;
+
+        std::unique_ptr<FrameAllocator> mAllocator;
+        std::unique_ptr<TextureCache> mTextures;
+        std::unique_ptr<GuiRenderer> mGui;
+        std::unique_ptr<SceneRenderer> mScene;
+        SceneEnvironment mEnvironment;
+        id<MTLTexture> mDepthTexture = nil;
+
+        FrameStatistics mStatistics;
+        // Written by command buffer completion handlers, which run on another thread.
+        std::atomic<double> mGpuTime{ 0 };
+
+        ~Impl()
+        {
+            // Let in-flight frames finish before their resources go away. This also restores the semaphore to its
+            // initial count, which libdispatch requires when it is released.
+            if (mFramesInFlight != nil)
+            {
+                for (std::size_t i = 0; i < sMaxFramesInFlight; ++i)
+                    dispatch_semaphore_wait(mFramesInFlight, DISPATCH_TIME_FOREVER);
+                for (std::size_t i = 0; i < sMaxFramesInFlight; ++i)
+                    dispatch_semaphore_signal(mFramesInFlight);
+            }
+            if (mView != nullptr)
+                SDL_Metal_DestroyView(mView);
+        }
+    };
+
+    Renderer::Renderer(SDL_Window* window, const std::filesystem::path& shaderPath, bool vsync)
+        : mImpl(std::make_unique<Impl>())
+    {
+        Impl& impl = *mImpl;
+        impl.mWindow = window;
+
+        impl.mDevice = MTLCreateSystemDefaultDevice();
+        if (impl.mDevice == nil)
+            throw std::runtime_error("No Metal device available");
+
+        impl.mView = SDL_Metal_CreateView(window);
+        if (impl.mView == nullptr)
+            throw std::runtime_error(std::string("Failed to create Metal view: ") + SDL_GetError());
+
+        impl.mLayer = (__bridge CAMetalLayer*)SDL_Metal_GetLayer(impl.mView);
+        impl.mLayer.device = impl.mDevice;
+        impl.mLayer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        impl.mLayer.framebufferOnly = YES;
+        impl.mLayer.maximumDrawableCount = sMaxFramesInFlight;
+        impl.mLayer.displaySyncEnabled = vsync;
+
+        impl.mQueue = [impl.mDevice newCommandQueue];
+        impl.mQueue.label = @"OpenMW";
+        impl.mFramesInFlight = dispatch_semaphore_create(sMaxFramesInFlight);
+
+        impl.mAllocator = std::make_unique<FrameAllocator>(impl.mDevice);
+        impl.mTextures = std::make_unique<TextureCache>(impl.mDevice, impl.mQueue);
+        impl.mGui = std::make_unique<GuiRenderer>(impl.mDevice, impl.mLayer.pixelFormat, sDepthFormat, shaderPath);
+        impl.mScene = std::make_unique<SceneRenderer>(impl.mDevice, impl.mLayer.pixelFormat, sDepthFormat, shaderPath);
+    }
+
+    Renderer::~Renderer() = default;
+
+    std::string Renderer::getDeviceName() const
+    {
+        return mImpl->mDevice.name.UTF8String;
+    }
+
+    osg::Vec2i Renderer::getDrawableSize() const
+    {
+        int width = 0;
+        int height = 0;
+        SDL_Metal_GetDrawableSize(mImpl->mWindow, &width, &height);
+        return osg::Vec2i(width, height);
+    }
+
+    void Renderer::setVSync(bool vsync)
+    {
+        mImpl->mLayer.displaySyncEnabled = vsync;
+    }
+
+    void Renderer::setSceneEnvironment(const SceneEnvironment& environment)
+    {
+        mImpl->mEnvironment = environment;
+    }
+
+    FrameStatistics Renderer::getFrameStatistics() const
+    {
+        FrameStatistics statistics = mImpl->mStatistics;
+        statistics.mGpuTime = mImpl->mGpuTime.load(std::memory_order_relaxed);
+        return statistics;
+    }
+
+    void Renderer::renderFrame(osgViewer::Viewer& viewer)
+    {
+        Impl& impl = *mImpl;
+
+        @autoreleasepool
+        {
+            const osg::Vec2i size = getDrawableSize();
+            if (size.x() <= 0 || size.y() <= 0)
+                return;
+
+            const CGSize drawableSize = CGSizeMake(size.x(), size.y());
+            if (!CGSizeEqualToSize(impl.mLayer.drawableSize, drawableSize))
+                impl.mLayer.drawableSize = drawableSize;
+
+            if (impl.mDepthTexture == nil || impl.mDepthTexture.width != static_cast<NSUInteger>(size.x())
+                || impl.mDepthTexture.height != static_cast<NSUInteger>(size.y()))
+            {
+                MTLTextureDescriptor* descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:sDepthFormat
+                                                                                                      width:size.x()
+                                                                                                     height:size.y()
+                                                                                                  mipmapped:NO];
+                descriptor.usage = MTLTextureUsageRenderTarget;
+                descriptor.storageMode = MTLStorageModeMemoryless;
+                impl.mDepthTexture = [impl.mDevice newTextureWithDescriptor:descriptor];
+                impl.mDepthTexture.label = @"Depth";
+            }
+
+            // Culling needs no GPU resources, so do it before waiting for a frame slot.
+            const auto cullStart = std::chrono::steady_clock::now();
+            impl.mScene->cull(viewer);
+            impl.mStatistics.mCullTime
+                = std::chrono::duration<double>(std::chrono::steady_clock::now() - cullStart).count();
+
+            dispatch_semaphore_wait(impl.mFramesInFlight, DISPATCH_TIME_FOREVER);
+            const auto encodeStart = std::chrono::steady_clock::now();
+
+            id<CAMetalDrawable> drawable = [impl.mLayer nextDrawable];
+            if (drawable == nil)
+            {
+                dispatch_semaphore_signal(impl.mFramesInFlight);
+                return;
+            }
+
+            impl.mFrameIndex = (impl.mFrameIndex + 1) % sMaxFramesInFlight;
+            impl.mAllocator->beginFrame(impl.mFrameIndex);
+            impl.mTextures->collectGarbage();
+
+            id<MTLCommandBuffer> commandBuffer = [impl.mQueue commandBuffer];
+            commandBuffer.label = @"Frame";
+
+            osg::Camera* camera = viewer.getCamera();
+            const osg::Vec4 clearColor = camera->getClearColor();
+            MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+            pass.colorAttachments[0].texture = drawable.texture;
+            pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+            pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+            pass.colorAttachments[0].clearColor
+                = MTLClearColorMake(clearColor.r(), clearColor.g(), clearColor.b(), 1.0);
+            pass.depthAttachment.texture = impl.mDepthTexture;
+            pass.depthAttachment.loadAction = MTLLoadActionClear;
+            pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+            pass.depthAttachment.clearDepth = camera->getClearDepth();
+
+            id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
+            [encoder setViewport:MTLViewport{ 0, 0, static_cast<double>(size.x()), static_cast<double>(size.y()), 0, 1 }];
+            impl.mStatistics.mDrawCalls = impl.mScene->draw(encoder, *impl.mAllocator, *impl.mTextures,
+                impl.mEnvironment, camera->getViewMatrix(), viewer.getFrameStamp()->getFrameNumber());
+            impl.mGui->draw(encoder, *impl.mAllocator, *impl.mTextures, static_cast<unsigned>(size.x()),
+                static_cast<unsigned>(size.y()));
+            [encoder endEncoding];
+
+            impl.mTextures->flushMipmapGeneration();
+
+            [commandBuffer presentDrawable:drawable];
+            dispatch_semaphore_t framesInFlight = impl.mFramesInFlight;
+            std::atomic<double>* gpuTime = &impl.mGpuTime;
+            [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+                gpuTime->store(completed.GPUEndTime - completed.GPUStartTime, std::memory_order_relaxed);
+                dispatch_semaphore_signal(framesInFlight);
+            }];
+            [commandBuffer commit];
+
+            impl.mStatistics.mTextures = impl.mTextures->getNumTextures();
+            impl.mStatistics.mPipelines = impl.mScene->getNumPipelines();
+            impl.mStatistics.mEncodeTime
+                = std::chrono::duration<double>(std::chrono::steady_clock::now() - encodeStart).count();
+        }
+    }
+}

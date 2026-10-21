@@ -15,6 +15,11 @@ set(OPENMW_HEADERS
     profile.hpp
 )
 
+if (OPENMW_RENDERER_METAL)
+    list(APPEND OPENMW_SOURCES statsoverlay.cpp)
+    list(APPEND OPENMW_HEADERS statsoverlay.hpp)
+endif()
+
 source_group(apps/openmw FILES main.cpp androidmain.cpp ${OPENMW_SOURCES} ${OPENMW_HEADERS} ${OPENMW_RESOURCES})
 
 add_openmw_dir (mwrender

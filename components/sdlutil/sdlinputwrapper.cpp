@@ -1,6 +1,7 @@
 #include "sdlinputwrapper.hpp"
 
 #include <components/debug/debuglog.hpp>
+#include <components/sdlutil/drawablesize.hpp>
 #include <components/settings/values.hpp>
 
 #include <osgViewer/Viewer>
@@ -45,7 +46,7 @@ namespace SDLUtil
         int w, h;
         SDL_GetWindowSize(mSDLWindow, &w, &h);
         int dw, dh;
-        SDL_GL_GetDrawableSize(mSDLWindow, &dw, &dh);
+        SDLUtil::getDrawableSize(mSDLWindow, &dw, &dh);
         mScaleX = static_cast<Uint16>(dw / w);
         mScaleY = static_cast<Uint16>(dh / h);
     }
@@ -258,7 +259,7 @@ namespace SDLUtil
                 break;
             case SDL_WINDOWEVENT_SIZE_CHANGED:
                 int w, h;
-                SDL_GL_GetDrawableSize(mSDLWindow, &w, &h);
+                SDLUtil::getDrawableSize(mSDLWindow, &w, &h);
                 int x, y;
                 SDL_GetWindowPosition(mSDLWindow, &x, &y);
 

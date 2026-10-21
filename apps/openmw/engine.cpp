@@ -27,6 +27,14 @@
 #include <components/sdlutil/sdlgraphicswindow.hpp>
 #include <components/sdlutil/sdlinputwrapper.hpp>
 
+#ifdef OPENMW_RENDERER_METAL
+#include <components/metal/graphicswindow.hpp>
+#include <components/metal/renderer.hpp>
+#include <components/metal/viewer.hpp>
+
+#include "statsoverlay.hpp"
+#endif
+
 #include <components/resource/resourcesystem.hpp>
 #include <components/resource/scenemanager.hpp>
 #include <components/resource/stats.hpp>
@@ -91,11 +99,13 @@
 
 namespace
 {
+#ifndef OPENMW_RENDERER_METAL
     void checkSDLError(int ret)
     {
         if (ret != 0)
             Log(Debug::Error) << "SDL error: " << SDL_GetError();
     }
+#endif
 
     void initStatsHandler(Resource::Profiler& profiler)
     {
@@ -374,6 +384,11 @@ bool OMW::Engine::frame(unsigned frameNumber, float frametime)
     mViewer->eventTraversal();
     mViewer->updateTraversal();
 
+#ifdef OPENMW_RENDERER_METAL
+    if (mStatsOverlay != nullptr)
+        mStatsOverlay->update();
+#endif
+
     // update focus object for GUI
     {
         ScopedProfile<UserStatsType::Focus> profile(statsEpoch, frameNumber, frameStats);
@@ -442,6 +457,10 @@ OMW::Engine::~Engine()
     mMechanicsManager = nullptr;
     mDialogueManager = nullptr;
     mJournal = nullptr;
+#ifdef OPENMW_RENDERER_METAL
+    if (mStatsOverlay != nullptr)
+        mStatsOverlay->shutdown();
+#endif
     mWindowManager = nullptr;
     mScriptManager = nullptr;
     mWorld = nullptr;
@@ -529,7 +548,6 @@ void OMW::Engine::createWindow()
     const Settings::WindowMode windowMode = Settings::video().mWindowMode;
     const bool windowBorder = Settings::video().mWindowBorder;
     const SDLUtil::VSyncMode vsync = Settings::video().mVsyncMode;
-    unsigned antialiasing = static_cast<unsigned>(Settings::video().mAntialiasing);
 
     int posX = SDL_WINDOWPOS_CENTERED_DISPLAY(screen);
     int posY = SDL_WINDOWPOS_CENTERED_DISPLAY(screen);
@@ -540,7 +558,7 @@ void OMW::Engine::createWindow()
         posY = SDL_WINDOWPOS_UNDEFINED_DISPLAY(screen);
     }
 
-    Uint32 flags = SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
+    Uint32 flags = SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
     if (windowMode == Settings::WindowMode::Fullscreen)
         flags |= SDL_WINDOW_FULLSCREEN;
     else if (windowMode == Settings::WindowMode::WindowedFullscreen)
@@ -554,6 +572,12 @@ void OMW::Engine::createWindow()
         flags |= SDL_WINDOW_BORDERLESS;
 
     SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, Settings::video().mMinimizeOnFocusLoss ? "1" : "0");
+
+#ifdef OPENMW_RENDERER_METAL
+    createMetalWindow(posX, posY, width, height, flags | SDL_WINDOW_METAL, vsync != SDLUtil::VSyncMode::Disabled);
+#else
+    flags |= SDL_WINDOW_OPENGL;
+    unsigned antialiasing = static_cast<unsigned>(Settings::video().mAntialiasing);
 
     checkSDLError(SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8));
     checkSDLError(SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8));
@@ -727,7 +751,53 @@ void OMW::Engine::createWindow()
 
     mViewer->getEventQueue()->getCurrentEventState()->setWindowRectangle(
         0, 0, graphicsWindow->getTraits()->width, graphicsWindow->getTraits()->height);
+#endif
 }
+
+#ifdef OPENMW_RENDERER_METAL
+void OMW::Engine::createMetalWindow(int posX, int posY, int width, int height, Uint32 flags, bool vsync)
+{
+    mWindow = SDL_CreateWindow("OpenMW", posX, posY, width, height, flags);
+    if (!mWindow)
+        throw std::runtime_error(std::string("Failed to create SDL window: ") + SDL_GetError());
+
+    auto renderer = std::make_unique<Metal::Renderer>(mWindow, mResDir / "shaders", vsync);
+    Log(Debug::Info) << "Metal device: " << renderer->getDeviceName();
+
+    // Since we use physical resolution internally, we have to create the window with scaled resolution,
+    // but we can't get the scale before the window exists, so instead we have to resize aftewards.
+    int w, h;
+    SDL_GetWindowSize(mWindow, &w, &h);
+    const osg::Vec2i drawableSize = renderer->getDrawableSize();
+    if (drawableSize.x() != w || drawableSize.y() != h)
+        SDL_SetWindowSize(mWindow, width / (drawableSize.x() / w), height / (drawableSize.y() / h));
+
+    setWindowIcon();
+
+    osg::ref_ptr<osg::GraphicsContext::Traits> traits = new osg::GraphicsContext::Traits;
+    SDL_GetWindowPosition(mWindow, &traits->x, &traits->y);
+    traits->width = renderer->getDrawableSize().x();
+    traits->height = renderer->getDrawableSize().y();
+    traits->windowName = SDL_GetWindowTitle(mWindow);
+    traits->windowDecoration = !(SDL_GetWindowFlags(mWindow) & SDL_WINDOW_BORDERLESS);
+    traits->screenNum = SDL_GetWindowDisplayIndex(mWindow);
+    traits->alpha = 0;
+
+    osg::ref_ptr<Metal::GraphicsWindow> graphicsWindow = new Metal::GraphicsWindow(traits);
+
+    osg::ref_ptr<osg::Camera> camera = mViewer->getCamera();
+    camera->setGraphicsContext(graphicsWindow);
+    camera->setViewport(0, 0, traits->width, traits->height);
+
+    static_cast<Metal::Viewer&>(*mViewer).setRenderer(std::move(renderer));
+    mViewer->realize();
+
+    // Metal allows more textures per stage, but the shaders are written for this limit.
+    mGlMaxTextureImageUnits = 16;
+
+    mViewer->getEventQueue()->getCurrentEventState()->setWindowRectangle(0, 0, traits->width, traits->height);
+}
+#endif
 
 void OMW::Engine::setWindowIcon()
 {
@@ -840,10 +910,9 @@ void OMW::Engine::prepareEngine()
     // gui needs our shaders path before everything else
     mResourceSystem->getSceneManager()->setShaderPath(mResDir / "shaders");
 
-    osg::GLExtensions& exts = SceneUtil::getGLExtensions();
-
-#if OSG_VERSION_LESS_THAN(3, 6, 6)
+#if OSG_VERSION_LESS_THAN(3, 6, 6) && !defined(OPENMW_RENDERER_METAL)
     // hack fix for https://github.com/openscenegraph/OpenSceneGraph/issues/1028
+    osg::GLExtensions& exts = SceneUtil::getGLExtensions();
     if (!osg::isGLExtensionSupported(exts.contextID, "NV_framebuffer_multisample_coverage"))
         exts.glRenderbufferStorageMultisampleCoverageNV = nullptr;
 #endif
@@ -991,7 +1060,11 @@ void OMW::Engine::go()
     mEncoder = std::make_unique<ToUTF8::Utf8Encoder>(mEncoding);
 
     // Setup viewer
+#ifdef OPENMW_RENDERER_METAL
+    mViewer = new Metal::Viewer;
+#else
     mViewer = new osgViewer::Viewer;
+#endif
     mViewer->getCamera()->getOrCreateStateSet()->removeAttribute(osg::StateAttribute::MATERIAL);
     SceneUtil::disableFFPStateForRenderer(static_cast<osgViewer::Renderer*>(mViewer->getCamera()->getRenderer()));
     mViewer->setReleaseContextAtEndOfFrameHint(false);
@@ -1029,7 +1102,17 @@ void OMW::Engine::go()
 
     initStatsHandler(*statsHandler);
 
+#ifdef OPENMW_RENDERER_METAL
+    // OSG's on-screen stats need OpenGL, so F3 shows the Metal overlay instead. The profiler switches off the
+    // engine stats while its own display is hidden, so it only runs when writing the stats file.
+    statsHandler->setKeyEventTogglesOnScreenStats(-1);
+    if (stats.is_open())
+        mViewer->addEventHandler(statsHandler);
+    mStatsOverlay = new StatsOverlay(static_cast<Metal::Viewer&>(*mViewer));
+    mViewer->addEventHandler(mStatsOverlay);
+#else
     mViewer->addEventHandler(statsHandler);
+#endif
 
     osg::ref_ptr<Resource::StatsHandler> resourcesHandler = new Resource::StatsHandler(stats.is_open(), *mVFS);
     mViewer->addEventHandler(resourcesHandler);

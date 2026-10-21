@@ -355,6 +355,23 @@ if (OPENMW_RENDERER_METAL)
     add_component_dir (shadercross
         shadercross
         )
+
+    add_component_dir (metal
+        blendfactor frameallocator geometrycache graphicswindow guirenderer renderer sceneenvironment scenerenderer
+        shaderlibrary texturecache viewer
+        )
+
+    set(METAL_OBJCXX_FILES
+        metal/frameallocator.mm
+        metal/geometrycache.mm
+        metal/guirenderer.mm
+        metal/renderer.mm
+        metal/scenerenderer.mm
+        metal/shaderlibrary.mm
+        metal/texturecache.mm
+        )
+    set_source_files_properties(${METAL_OBJCXX_FILES} PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    list(APPEND COMPONENT_FILES ${METAL_OBJCXX_FILES})
 endif()
 
 add_component_dir (myguiplatform
@@ -370,6 +387,7 @@ add_component_dir (fontloader
     )
 
 add_component_dir (sdlutil
+    drawablesize
     events
     gl4esinit
     imagetosurface
@@ -645,7 +663,8 @@ target_link_libraries(components ${BULLET_LIBRARIES})
 
 if (OPENMW_RENDERER_METAL)
     target_link_libraries(components glslang glslang-default-resource-limits spirv-cross-msl spirv-cross-glsl
-        spirv-cross-core)
+        spirv-cross-core "-framework Metal" "-framework QuartzCore" "-framework Foundation")
+    target_compile_definitions(components PUBLIC OPENMW_RENDERER_METAL)
 endif()
 
 if (USE_QT)
