@@ -8,9 +8,12 @@
 #include <map>
 #include <memory>
 #include <unordered_map>
+#include <vector>
 
-#include <osg/Matrixf>
+#include <osg/Matrixd>
 #include <osg/RenderInfo>
+#include <osg/Vec4f>
+#include <osg/observer_ptr>
 #include <osg/ref_ptr>
 
 namespace osg
@@ -27,9 +30,9 @@ namespace osg
     class Uniform;
 }
 
-namespace SceneUtil
+namespace osgParticle
 {
-    class Material;
+    class ParticleSystem;
 }
 
 namespace osgUtil
@@ -46,6 +49,17 @@ namespace osgViewer
     class Viewer;
 }
 
+namespace SceneUtil
+{
+    class Material;
+}
+
+namespace Terrain
+{
+    class CompositeMap;
+    class CompositeMapRenderer;
+}
+
 namespace Metal
 {
     class FrameAllocator;
@@ -54,7 +68,8 @@ namespace Metal
     struct SceneEnvironment;
 
     /// Draws the viewer's 3D scene: runs OSG's cull traversal, then turns each render leaf into a Metal draw call.
-    /// Render-to-texture cameras and custom drawables, such as particle systems, are not drawn yet.
+    /// Geometry, particle systems, terrain composite maps and render-to-texture cameras with a color attachment are
+    /// drawn. Depth-only cameras, such as shadow maps, are not yet.
     class SceneRenderer
     {
     public:
@@ -64,9 +79,18 @@ namespace Metal
 
         void cull(osgViewer::Viewer& viewer);
 
-        /// Returns the number of draw calls issued.
-        unsigned draw(id<MTLRenderCommandEncoder> encoder, FrameAllocator& allocator, TextureCache& textures,
-            const SceneEnvironment& environment, const osg::Matrixd& viewMatrix, unsigned frameNumber);
+        /// Sets this frame's lighting and fog. viewMatrix is the main camera's.
+        void beginFrame(unsigned frameNumber, const SceneEnvironment& environment, const osg::Matrixd& viewMatrix);
+
+        /// Renders the terrain composite maps due this frame, each in its own render pass. Call before draw.
+        void renderCompositeMaps(id<MTLCommandBuffer> commandBuffer, FrameAllocator& allocator, TextureCache& textures);
+
+        /// Renders the culled render-to-texture cameras (PRE_RENDER render stages). Call before draw.
+        void renderPreRenderStages(
+            id<MTLCommandBuffer> commandBuffer, FrameAllocator& allocator, TextureCache& textures);
+
+        /// Draws the culled scene. Returns the number of draw calls issued.
+        unsigned draw(id<MTLRenderCommandEncoder> encoder, FrameAllocator& allocator, TextureCache& textures);
 
         std::size_t getNumPipelines() const { return mPipelines.size(); }
 
@@ -74,9 +98,12 @@ namespace Metal
         enum class ShaderKind
         {
             Lit,
+            Terrain,
             Unlit,
             Sky,
             Water,
+            TerrainComposite,
+            GlobalMap,
         };
 
         template <class T>
@@ -92,7 +119,7 @@ namespace Metal
             unsigned mOverride = 0;
         };
 
-        /// The OSG state a render leaf is drawn with, accumulated along its state graph path.
+        /// The OSG state a draw uses, accumulated along its state graph path.
         struct ResolvedState
         {
             Slot<osg::Texture> mDiffuseMap;
@@ -127,7 +154,9 @@ namespace Metal
 
         struct PipelineKey
         {
-            std::array<VertexAttributeKey, 4> mAttributes;
+            std::array<VertexAttributeKey, 5> mAttributes;
+            MTLPixelFormat mColorFormat = MTLPixelFormatInvalid;
+            MTLPixelFormat mDepthFormat = MTLPixelFormatInvalid;
             bool mBlend = false;
             unsigned mSource = 0;
             unsigned mDestination = 0;
@@ -138,15 +167,42 @@ namespace Metal
             auto operator<=>(const PipelineKey&) const = default;
         };
 
+        struct FrameParameters
+        {
+            osg::Vec4f mSunDirection;
+            osg::Vec4f mSunDiffuse;
+            osg::Vec4f mSunAmbient;
+            osg::Vec4f mFogColor;
+            osg::Vec4f mFogRange;
+        };
+
         struct DrawContext;
 
+        static void applyStateSet(ResolvedState& state, const osg::StateSet& stateSet);
         const ResolvedState& resolve(const osgUtil::StateGraph& graph);
         ShaderKind getShaderKind(const osg::Program* program);
         id<MTLRenderPipelineState> getPipeline(const PipelineKey& key);
         id<MTLDepthStencilState> getDepthState(unsigned function, bool write);
 
+        void collectCompositeMapRenderers(const osgUtil::RenderBin& bin);
+        void renderCompositeMap(Terrain::CompositeMap& compositeMap, id<MTLCommandBuffer> commandBuffer,
+            FrameAllocator& allocator, TextureCache& textures);
+
+        void renderStageToTexture(const osgUtil::RenderStage& stage, id<MTLCommandBuffer> commandBuffer,
+            FrameAllocator& allocator, TextureCache& textures);
+        id<MTLTexture> getRenderTargetDepth(unsigned width, unsigned height);
+
         void drawBin(const osgUtil::RenderBin& bin, DrawContext& context);
         void drawLeaf(const osgUtil::RenderLeaf& leaf, DrawContext& context);
+        void drawGeometry(const osg::Geometry& geometry, const ResolvedState& state, const osg::Matrixd& modelView,
+            const osg::Matrixd& projection, DrawContext& context);
+        void drawParticles(const osgParticle::ParticleSystem& particles, const ResolvedState& state,
+            const osg::Matrixd& modelView, const osg::Matrixd& projection, DrawContext& context);
+
+        /// Sets the pipeline, depth, culling, uniforms and textures for a draw. Returns false if nothing would be
+        /// drawn. The vertex attributes of pipelineKey must already be filled in.
+        bool prepareDraw(const ResolvedState& state, PipelineKey& pipelineKey, bool hasVertexColors,
+            const osg::Matrixd& modelView, const osg::Matrixd& projection, DrawContext& context);
 
         id<MTLDevice> mDevice;
         MTLPixelFormat mColorFormat;
@@ -154,13 +210,16 @@ namespace Metal
         id<MTLFunction> mVertexFunction;
         id<MTLFunction> mFragmentFunction;
         id<MTLBuffer> mDefaultAttributes;
+        id<MTLTexture> mRenderTargetDepth;
 
         osg::ref_ptr<osgUtil::CullVisitor> mCullVisitor;
         osg::ref_ptr<osgUtil::StateGraph> mStateGraph;
         osg::ref_ptr<osgUtil::RenderStage> mRenderStage;
         osg::RenderInfo mRenderInfo;
 
+        FrameParameters mFrame;
         std::unique_ptr<GeometryCache> mGeometry;
+        std::vector<osg::observer_ptr<const Terrain::CompositeMapRenderer>> mCompositeMapRenderers;
         std::unordered_map<const osgUtil::StateGraph*, ResolvedState> mResolvedStates;
         std::unordered_map<const osg::Program*, ShaderKind> mShaderKinds;
         std::map<PipelineKey, id<MTLRenderPipelineState>> mPipelines;

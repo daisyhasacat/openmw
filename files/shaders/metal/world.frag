@@ -29,13 +29,13 @@ layout(std140, set = 0, binding = 0) uniform DrawUniforms
     vec4 atmosphereFade;
     // x: SceneUtil::VertexColorModes, y: lighting, z: diffuse texture, w: fog
     ivec4 flags;
-    // x: blend map, y: sky
+    // x: blend map, y: sky, z: terrain composite map pass
     ivec4 flags2;
 }
 u;
 
 layout(set = 0, binding = 1) uniform sampler2D diffuseMap;
-// The terrain blend map, or the moon's mask on the sky
+// The terrain blend map, the global map's alpha map, or the moon's mask on the sky
 layout(set = 0, binding = 2) uniform sampler2D blendMap;
 
 layout(location = 0) in vec2 passTexCoord;
@@ -136,6 +136,9 @@ void main()
     int colorMode = u.flags.x;
     vec4 diffuse = (colorMode == ColorMode_AmbientAndDiffuse || colorMode == ColorMode_Diffuse) ? passColor : u.materialDiffuse;
     vec4 texel = u.flags.z != 0 ? texture(diffuseMap, passTexCoord) : vec4(1.0);
+    // As in compatibility/terrain_composite.frag, layer textures are opaque and only the blend map adds coverage.
+    if (u.flags2.z != 0)
+        texel.a = 1.0;
 
     vec4 color = vec4(diffuse.rgb, diffuse.a * texel.a);
 

@@ -150,7 +150,7 @@ namespace Metal
 
     id<MTLTexture> TextureCache::getTexture(osg::Texture& texture)
     {
-        if (const auto target = mRenderTargets.find(&texture);
+        if (const auto target = mRenderTargets.find(static_cast<const osg::Object*>(&texture));
             target != mRenderTargets.end() && target->second.mSource.get() == &texture)
             return target->second.mTexture;
 
@@ -283,11 +283,14 @@ namespace Metal
     }
 
     id<MTLTexture> TextureCache::getRenderTarget(
-        const osg::Texture& texture, unsigned width, unsigned height, bool mipmapped)
+        const osg::Object& attachment, unsigned width, unsigned height, bool mipmapped, bool* created)
     {
-        RenderTarget& target = mRenderTargets[&texture];
-        if (target.mSource.get() == &texture && target.mTexture != nil && target.mTexture.width == width
-            && target.mTexture.height == height)
+        RenderTarget& target = mRenderTargets[&attachment];
+        const bool reuse = target.mSource.get() == &attachment && target.mTexture != nil
+            && target.mTexture.width == width && target.mTexture.height == height;
+        if (created != nullptr)
+            *created = !reuse;
+        if (reuse)
             return target.mTexture;
 
         unsigned levels = 1;
@@ -303,7 +306,7 @@ namespace Metal
         descriptor.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
         descriptor.storageMode = MTLStorageModePrivate;
 
-        target.mSource = &texture;
+        target.mSource = &attachment;
         target.mTexture = [mDevice newTextureWithDescriptor:descriptor];
         target.mTexture.label = @"Render target";
         return target.mTexture;

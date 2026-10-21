@@ -8,8 +8,11 @@
 #include <atomic>
 #include <chrono>
 #include <stdexcept>
+#include <vector>
 
 #include <SDL_metal.h>
+
+#include <osg/Image>
 
 #include <osgViewer/Viewer>
 
@@ -46,6 +49,8 @@ namespace Metal
         FrameStatistics mStatistics;
         // Written by command buffer completion handlers, which run on another thread.
         std::atomic<double> mGpuTime{ 0 };
+
+        std::vector<CaptureCallback> mCaptureRequests;
 
         ~Impl()
         {
@@ -126,6 +131,14 @@ namespace Metal
         return statistics;
     }
 
+    void Renderer::requestCapture(CaptureCallback callback)
+    {
+        // Drawables can only be read back when they are not framebuffer-only. Leave that off from now on, rather
+        // than recreating the drawable pool for every capture.
+        mImpl->mLayer.framebufferOnly = NO;
+        mImpl->mCaptureRequests.push_back(std::move(callback));
+    }
+
     void Renderer::renderFrame(osgViewer::Viewer& viewer)
     {
         Impl& impl = *mImpl;
@@ -176,6 +189,11 @@ namespace Metal
             id<MTLCommandBuffer> commandBuffer = [impl.mQueue commandBuffer];
             commandBuffer.label = @"Frame";
 
+            impl.mScene->beginFrame(
+                viewer.getFrameStamp()->getFrameNumber(), impl.mEnvironment, viewer.getCamera()->getViewMatrix());
+            impl.mScene->renderCompositeMaps(commandBuffer, *impl.mAllocator, *impl.mTextures);
+            impl.mScene->renderPreRenderStages(commandBuffer, *impl.mAllocator, *impl.mTextures);
+
             osg::Camera* camera = viewer.getCamera();
             const osg::Vec4 clearColor = camera->getClearColor();
             MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -191,11 +209,55 @@ namespace Metal
 
             id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
             [encoder setViewport:MTLViewport{ 0, 0, static_cast<double>(size.x()), static_cast<double>(size.y()), 0, 1 }];
-            impl.mStatistics.mDrawCalls = impl.mScene->draw(encoder, *impl.mAllocator, *impl.mTextures,
-                impl.mEnvironment, camera->getViewMatrix(), viewer.getFrameStamp()->getFrameNumber());
+            impl.mStatistics.mDrawCalls = impl.mScene->draw(encoder, *impl.mAllocator, *impl.mTextures);
             impl.mGui->draw(encoder, *impl.mAllocator, *impl.mTextures, static_cast<unsigned>(size.x()),
                 static_cast<unsigned>(size.y()));
             [encoder endEncoding];
+
+            // Drawables vended before framebufferOnly was cleared cannot be read; those requests wait a frame.
+            if (!impl.mCaptureRequests.empty() && !drawable.texture.framebufferOnly)
+            {
+                id<MTLTexture> texture = drawable.texture;
+                const NSUInteger width = texture.width;
+                const NSUInteger height = texture.height;
+                const NSUInteger bytesPerRow = width * 4;
+                id<MTLBuffer> readback = [impl.mDevice newBufferWithLength:bytesPerRow * height
+                                                                   options:MTLResourceStorageModeShared];
+
+                id<MTLBlitCommandEncoder> blit = [commandBuffer blitCommandEncoder];
+                [blit copyFromTexture:texture
+                                 sourceSlice:0
+                                 sourceLevel:0
+                                sourceOrigin:MTLOriginMake(0, 0, 0)
+                                  sourceSize:MTLSizeMake(width, height, 1)
+                                    toBuffer:readback
+                           destinationOffset:0
+                      destinationBytesPerRow:bytesPerRow
+                    destinationBytesPerImage:bytesPerRow * height];
+                [blit endEncoding];
+
+                std::vector<CaptureCallback> callbacks = std::move(impl.mCaptureRequests);
+                impl.mCaptureRequests.clear();
+                [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer>) {
+                    osg::ref_ptr<osg::Image> image = new osg::Image;
+                    image->allocateImage(static_cast<int>(width), static_cast<int>(height), 1, GL_RGB, GL_UNSIGNED_BYTE);
+                    const auto* source = static_cast<const std::uint8_t*>(readback.contents);
+                    for (NSUInteger y = 0; y < height; ++y)
+                    {
+                        // The drawable is BGRA with its top row first.
+                        const std::uint8_t* sourceRow = source + (height - 1 - y) * bytesPerRow;
+                        std::uint8_t* destinationRow = image->data(0, static_cast<unsigned>(y));
+                        for (NSUInteger x = 0; x < width; ++x)
+                        {
+                            destinationRow[x * 3 + 0] = sourceRow[x * 4 + 2];
+                            destinationRow[x * 3 + 1] = sourceRow[x * 4 + 1];
+                            destinationRow[x * 3 + 2] = sourceRow[x * 4 + 0];
+                        }
+                    }
+                    for (const CaptureCallback& callback : callbacks)
+                        callback(image);
+                }];
+            }
 
             impl.mTextures->flushMipmapGeneration();
 

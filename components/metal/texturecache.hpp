@@ -13,6 +13,7 @@
 namespace osg
 {
     class Image;
+    class Object;
     class Texture;
 }
 
@@ -30,8 +31,11 @@ namespace Metal
 
         id<MTLSamplerState> getSampler(const osg::Texture& texture);
 
-        /// The Metal texture that texture is rendered into, created on first use. From then on getTexture returns it.
-        id<MTLTexture> getRenderTarget(const osg::Texture& texture, unsigned width, unsigned height, bool mipmapped);
+        /// The Metal texture that a render-to-texture attachment (an osg::Texture or osg::Image) is rendered into,
+        /// created on first use or when its size changes, in which case created is set. Once a texture has a render
+        /// target, getTexture returns it.
+        id<MTLTexture> getRenderTarget(
+            const osg::Object& attachment, unsigned width, unsigned height, bool mipmapped, bool* created = nullptr);
 
         /// Opaque black, to sample in place of a missing texture.
         id<MTLTexture> getFallbackTexture() const { return mFallbackTexture; }
@@ -57,7 +61,7 @@ namespace Metal
 
         struct RenderTarget
         {
-            osg::observer_ptr<const osg::Texture> mSource;
+            osg::observer_ptr<const osg::Object> mSource;
             id<MTLTexture> mTexture = nil;
         };
 
@@ -71,7 +75,7 @@ namespace Metal
         id<MTLTexture> mFallbackTexture;
         id<MTLSamplerState> mFallbackSampler;
         std::unordered_map<const osg::Texture*, Entry> mTextures;
-        std::unordered_map<const osg::Texture*, RenderTarget> mRenderTargets;
+        std::unordered_map<const osg::Object*, RenderTarget> mRenderTargets;
         std::map<SamplerKey, id<MTLSamplerState>> mSamplers;
     };
 }

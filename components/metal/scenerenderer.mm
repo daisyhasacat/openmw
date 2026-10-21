@@ -1,5 +1,6 @@
 #include "scenerenderer.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <stdexcept>
 #include <string_view>
@@ -11,7 +12,9 @@
 #include <osg/Depth>
 #include <osg/Geometry>
 #include <osg/Program>
-#include <osg/Texture>
+#include <osg/Texture2D>
+
+#include <osgParticle/ParticleSystem>
 
 #include <osgUtil/CullVisitor>
 #include <osgUtil/RenderStage>
@@ -20,6 +23,7 @@
 #include <osgViewer/Viewer>
 
 #include <components/sceneutil/material.hpp>
+#include <components/terrain/compositemaprenderer.hpp>
 
 #include "blendfactor.hpp"
 #include "frameallocator.hpp"
@@ -32,9 +36,13 @@ namespace Metal
 {
     namespace
     {
-        // Attribute locations in world.vert: position, normal, color, texture coordinates.
+        // Attribute locations in world.vert: position, normal, color, and two texture coordinate sets.
+        constexpr std::size_t sPositionAttribute = 0;
+        constexpr std::size_t sNormalAttribute = 1;
         constexpr std::size_t sColorAttribute = 2;
-        constexpr std::size_t sNumAttributes = 4;
+        constexpr std::size_t sTexCoordAttribute = 3;
+        constexpr std::size_t sTexCoord1Attribute = 4;
+        constexpr std::size_t sNumAttributes = 5;
 
         // Vertex attribute i is read from buffer index sFirstVertexBuffer - i, above the indices SPIRV-Cross assigns
         // to shader resources.
@@ -44,6 +52,13 @@ namespace Metal
         constexpr NSUInteger sDefaultNormalOffset = 0;
         constexpr NSUInteger sDefaultColorOffset = 16;
         constexpr NSUInteger sDefaultTexCoordOffset = 32;
+
+        constexpr MTLPixelFormat sRenderTargetFormat = MTLPixelFormatRGBA8Unorm;
+        constexpr MTLPixelFormat sRenderTargetDepthFormat = MTLPixelFormatDepth32Float;
+
+        // Render targets keep OpenGL's row order, bottom row first, so that texture coordinates mean the same thing
+        // whichever API rendered them. Metal's render targets run top-down, hence a Y flip of clip space.
+        const osg::Matrixd sRenderTargetFlip = osg::Matrixd::scale(1.0, -1.0, 1.0);
 
         // Must match DrawUniforms in files/shaders/metal/world.vert and world.frag.
         struct DrawUniforms
@@ -71,6 +86,15 @@ namespace Metal
         };
         static_assert(sizeof(osg::Matrixf) == 64);
         static_assert(sizeof(DrawUniforms) == 4 * 64 + 14 * 16 + 2 * 16);
+
+        // Interleaved vertex for particle quads built on the CPU.
+        struct ParticleVertex
+        {
+            float mPosition[3];
+            float mColor[4];
+            float mTexCoord[2];
+        };
+        static_assert(sizeof(ParticleVertex) == 36);
 
         // From files/shaders/lib/sky/passes.glsl
         constexpr int sSunflashQueryPass = 5;
@@ -134,6 +158,11 @@ namespace Metal
             }
         }
 
+        bool usesMipmaps(osg::Texture::FilterMode filter)
+        {
+            return filter != osg::Texture::LINEAR && filter != osg::Texture::NEAREST;
+        }
+
         template <class T, class Slot>
         void applyAttribute(Slot& slot, const osg::Object* attribute, unsigned value)
         {
@@ -159,11 +188,14 @@ namespace Metal
         id<MTLRenderCommandEncoder> mEncoder;
         FrameAllocator& mAllocator;
         TextureCache& mTextures;
-        DrawUniforms mFrameUniforms;
+        MTLPixelFormat mColorFormat;
+        MTLPixelFormat mDepthFormat;
         id<MTLRenderPipelineState> mBoundPipeline = nil;
         id<MTLDepthStencilState> mBoundDepthState = nil;
         MTLCullMode mBoundCullMode = MTLCullModeNone;
         unsigned mDrawCalls = 0;
+        // Set when drawing into a render target; see sRenderTargetFlip.
+        bool mFlipY = false;
 
         void drawPrimitives(MTLPrimitiveType type, NSUInteger start, NSUInteger count)
         {
@@ -250,27 +282,31 @@ namespace Metal
 
         mRenderStage->sort();
         mStateGraph->prune();
+
+        mCompositeMapRenderers.clear();
+        collectCompositeMapRenderers(*mRenderStage);
     }
 
-    unsigned SceneRenderer::draw(id<MTLRenderCommandEncoder> encoder, FrameAllocator& allocator,
-        TextureCache& textures, const SceneEnvironment& environment, const osg::Matrixd& viewMatrix,
-        unsigned frameNumber)
+    void SceneRenderer::beginFrame(
+        unsigned frameNumber, const SceneEnvironment& environment, const osg::Matrixd& viewMatrix)
     {
         mGeometry->beginFrame(frameNumber);
         mResolvedStates.clear();
 
-        DrawContext context{ encoder, allocator, textures, {} };
-        DrawUniforms& frame = context.mFrameUniforms;
-
-        osg::Vec3f sunDirection(environment.mSunPosition.x(), environment.mSunPosition.y(),
-            environment.mSunPosition.z());
+        osg::Vec3f sunDirection(
+            environment.mSunPosition.x(), environment.mSunPosition.y(), environment.mSunPosition.z());
         sunDirection = osg::Matrixd::transform3x3(sunDirection, viewMatrix);
         sunDirection.normalize();
-        frame.mSunDirection = osg::Vec4f(sunDirection, 0.f);
-        frame.mSunDiffuse = environment.mSunDiffuse;
-        frame.mSunAmbient = environment.mSunAmbient;
-        frame.mFogColor = environment.mFogColor;
-        frame.mFogRange = osg::Vec4f(environment.mFogStart, environment.mFogEnd, 0.f, 0.f);
+        mFrame.mSunDirection = osg::Vec4f(sunDirection, 0.f);
+        mFrame.mSunDiffuse = environment.mSunDiffuse;
+        mFrame.mSunAmbient = environment.mSunAmbient;
+        mFrame.mFogColor = environment.mFogColor;
+        mFrame.mFogRange = osg::Vec4f(environment.mFogStart, environment.mFogEnd, 0.f, 0.f);
+    }
+
+    unsigned SceneRenderer::draw(id<MTLRenderCommandEncoder> encoder, FrameAllocator& allocator, TextureCache& textures)
+    {
+        DrawContext context{ encoder, allocator, textures, mColorFormat, mDepthFormat };
 
         [encoder pushDebugGroup:@"Scene"];
         [encoder setFrontFacingWinding:MTLWindingCounterClockwise];
@@ -283,6 +319,257 @@ namespace Metal
         mGeometry->collectGarbage();
 
         return context.mDrawCalls;
+    }
+
+    void SceneRenderer::collectCompositeMapRenderers(const osgUtil::RenderBin& bin)
+    {
+        const auto collect = [this](const osgUtil::RenderLeaf& leaf) {
+            const auto* renderer = dynamic_cast<const Terrain::CompositeMapRenderer*>(leaf.getDrawable());
+            if (renderer == nullptr)
+                return;
+            for (const auto& known : mCompositeMapRenderers)
+                if (known.get() == renderer)
+                    return;
+            mCompositeMapRenderers.emplace_back(renderer);
+        };
+
+        for (const auto& [number, child] : bin.getRenderBinList())
+            collectCompositeMapRenderers(*child);
+        for (const osgUtil::RenderLeaf* leaf : bin.getRenderLeafList())
+            collect(*leaf);
+        for (const osgUtil::StateGraph* graph : bin.getStateGraphList())
+            for (const osg::ref_ptr<osgUtil::RenderLeaf>& leaf : graph->_leaves)
+                collect(*leaf);
+    }
+
+    void SceneRenderer::renderCompositeMaps(
+        id<MTLCommandBuffer> commandBuffer, FrameAllocator& allocator, TextureCache& textures)
+    {
+        for (const auto& observer : mCompositeMapRenderers)
+        {
+            osg::ref_ptr<const Terrain::CompositeMapRenderer> renderer;
+            if (!observer.lock(renderer))
+                continue;
+            renderer->processCompileQueue([&](Terrain::CompositeMap& compositeMap) {
+                renderCompositeMap(compositeMap, commandBuffer, allocator, textures);
+            });
+        }
+    }
+
+    void SceneRenderer::renderCompositeMap(Terrain::CompositeMap& compositeMap, id<MTLCommandBuffer> commandBuffer,
+        FrameAllocator& allocator, TextureCache& textures)
+    {
+        // As in CompositeMapRenderer::compile: with no other references, the texture is no longer needed.
+        if (compositeMap.mTexture->referenceCount() <= 1)
+        {
+            compositeMap.mCompiled = compositeMap.mDrawables.size();
+            return;
+        }
+
+        const osg::Texture2D& texture = *compositeMap.mTexture;
+        const unsigned width = static_cast<unsigned>(std::max(texture.getTextureWidth(), 1));
+        const unsigned height = static_cast<unsigned>(std::max(texture.getTextureHeight(), 1));
+        const bool mipmapped = usesMipmaps(texture.getFilter(osg::Texture::MIN_FILTER));
+        id<MTLTexture> target = textures.getRenderTarget(texture, width, height, mipmapped);
+
+        MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+        pass.colorAttachments[0].texture = target;
+        pass.colorAttachments[0].loadAction = compositeMap.mCompiled == 0 ? MTLLoadActionClear : MTLLoadActionLoad;
+        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
+
+        id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
+        encoder.label = @"Terrain composite map";
+        [encoder setViewport:MTLViewport{ 0, 0, static_cast<double>(width), static_cast<double>(height), 0, 1 }];
+        // The Y flip mirrors the image, which reverses winding.
+        [encoder setFrontFacingWinding:MTLWindingClockwise];
+
+        DrawContext context{ encoder, allocator, textures, sRenderTargetFormat, MTLPixelFormatInvalid };
+
+        // The passes are quads already in clip space.
+        const osg::Matrixd modelView;
+        const osg::Matrixd& projection = sRenderTargetFlip;
+
+        for (std::size_t i = compositeMap.mCompiled; i < compositeMap.mDrawables.size(); ++i)
+        {
+            const osg::Drawable* drawable = compositeMap.mDrawables[i].get();
+            if (const osg::Geometry* geometry = drawable != nullptr ? drawable->asGeometry() : nullptr)
+            {
+                ResolvedState state;
+                if (const osg::StateSet* stateSet = geometry->getStateSet())
+                    applyStateSet(state, *stateSet);
+                drawGeometry(*geometry, state, modelView, projection, context);
+            }
+            compositeMap.mDrawables[i] = nullptr;
+            ++compositeMap.mCompiled;
+        }
+        if (compositeMap.mCompiled == compositeMap.mDrawables.size())
+            compositeMap.mDrawables = std::vector<osg::ref_ptr<osg::Drawable>>();
+
+        [encoder endEncoding];
+
+        if (mipmapped)
+        {
+            id<MTLBlitCommandEncoder> blit = [commandBuffer blitCommandEncoder];
+            [blit generateMipmapsForTexture:target];
+            [blit endEncoding];
+        }
+    }
+
+    void SceneRenderer::renderPreRenderStages(
+        id<MTLCommandBuffer> commandBuffer, FrameAllocator& allocator, TextureCache& textures)
+    {
+        for (const auto& [order, stage] : mRenderStage->getPreRenderList())
+            renderStageToTexture(*stage, commandBuffer, allocator, textures);
+    }
+
+    id<MTLTexture> SceneRenderer::getRenderTargetDepth(unsigned width, unsigned height)
+    {
+        if (mRenderTargetDepth != nil && mRenderTargetDepth.width >= width && mRenderTargetDepth.height >= height)
+            return mRenderTargetDepth;
+
+        width = std::max(width, mRenderTargetDepth != nil ? static_cast<unsigned>(mRenderTargetDepth.width) : 0u);
+        height = std::max(height, mRenderTargetDepth != nil ? static_cast<unsigned>(mRenderTargetDepth.height) : 0u);
+        MTLTextureDescriptor* descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:sRenderTargetDepthFormat
+                                                                                              width:width
+                                                                                             height:height
+                                                                                          mipmapped:NO];
+        descriptor.usage = MTLTextureUsageRenderTarget;
+        descriptor.storageMode = MTLStorageModePrivate;
+        mRenderTargetDepth = [mDevice newTextureWithDescriptor:descriptor];
+        mRenderTargetDepth.label = @"Render target depth";
+        return mRenderTargetDepth;
+    }
+
+    void SceneRenderer::renderStageToTexture(const osgUtil::RenderStage& stage, id<MTLCommandBuffer> commandBuffer,
+        FrameAllocator& allocator, TextureCache& textures)
+    {
+        // Nested render-to-texture cameras render first, as in osgUtil::RenderStage::drawPreRenderStages.
+        for (const auto& [order, nested] : stage.getPreRenderList())
+            renderStageToTexture(*nested, commandBuffer, allocator, textures);
+
+        const osg::Camera* camera = stage.getCamera();
+        if (camera == nullptr)
+            return;
+
+        const osg::Camera::BufferAttachmentMap& attachments = camera->getBufferAttachmentMap();
+        auto found = attachments.find(osg::Camera::COLOR_BUFFER);
+        if (found == attachments.end())
+            found = attachments.find(osg::Camera::COLOR_BUFFER0);
+        if (found == attachments.end())
+            return;
+
+        // A camera can render into a texture, an image, or both, such as GlobalMap's overlay updates with a CPU copy.
+        const osg::Camera::Attachment& colorAttachment = found->second;
+        const osg::Texture* texture = colorAttachment._texture.get();
+        osg::Image* image = colorAttachment._image.get();
+        if (texture == nullptr && image == nullptr)
+            return;
+
+        const osg::Viewport* viewport = stage.getViewport();
+        unsigned width = static_cast<unsigned>(std::max(colorAttachment.width(), 0));
+        unsigned height = static_cast<unsigned>(std::max(colorAttachment.height(), 0));
+        if ((width == 0 || height == 0) && viewport != nullptr)
+        {
+            width = static_cast<unsigned>(viewport->x() + viewport->width());
+            height = static_cast<unsigned>(viewport->y() + viewport->height());
+        }
+        if (width == 0 || height == 0)
+            return;
+
+        const bool mipmapped = texture != nullptr && usesMipmaps(texture->getFilter(osg::Texture::MIN_FILTER));
+        bool created = false;
+        id<MTLTexture> target = texture != nullptr
+            ? textures.getRenderTarget(*texture, width, height, mipmapped, &created)
+            : textures.getRenderTarget(*image, width, height, false, &created);
+
+        const GLbitfield clearMask = stage.getClearMask();
+        const osg::Vec4& clearColor = stage.getClearColor();
+
+        MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+        pass.colorAttachments[0].texture = target;
+        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        if (clearMask & GL_COLOR_BUFFER_BIT)
+        {
+            pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+            pass.colorAttachments[0].clearColor
+                = MTLClearColorMake(clearColor.r(), clearColor.g(), clearColor.b(), clearColor.a());
+        }
+        else if (created)
+        {
+            // A fresh texture has undefined contents; OpenGL's would read as transparent black.
+            pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+            pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+        }
+        else
+            pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
+
+        pass.depthAttachment.texture = getRenderTargetDepth(width, height);
+        pass.depthAttachment.loadAction = MTLLoadActionClear;
+        pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+        pass.depthAttachment.clearDepth = stage.getClearDepth();
+
+        id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
+        encoder.label = camera->getName().empty() ? @"Render to texture"
+                                                  : [NSString stringWithUTF8String:camera->getName().c_str()];
+
+        // With rows kept in OpenGL order, an OpenGL viewport's bottom-left origin is the Metal viewport's origin.
+        if (viewport != nullptr)
+            [encoder setViewport:MTLViewport{ viewport->x(), viewport->y(), viewport->width(), viewport->height(), 0,
+                                     1 }];
+        else
+            [encoder setViewport:MTLViewport{ 0, 0, static_cast<double>(width), static_cast<double>(height), 0, 1 }];
+        [encoder setFrontFacingWinding:MTLWindingClockwise];
+
+        DrawContext context{ encoder, allocator, textures, sRenderTargetFormat, sRenderTargetDepthFormat };
+        context.mFlipY = true;
+        drawBin(stage, context);
+
+        [encoder endEncoding];
+
+        if (mipmapped)
+        {
+            id<MTLBlitCommandEncoder> blit = [commandBuffer blitCommandEncoder];
+            [blit generateMipmapsForTexture:target];
+            [blit endEncoding];
+        }
+
+        if (image != nullptr && image->getDataType() == GL_UNSIGNED_BYTE
+            && (image->getPixelFormat() == GL_RGBA || image->getPixelFormat() == GL_RGB))
+        {
+            // Copy back to the CPU. Fill the image when the GPU is done; callers such as GlobalMap wait a couple of
+            // frames before reading it, as they would for OpenGL's draw thread.
+            const GLenum pixelFormat = image->getPixelFormat();
+            image->allocateImage(static_cast<int>(width), static_cast<int>(height), 1, pixelFormat, GL_UNSIGNED_BYTE);
+
+            const NSUInteger bytesPerRow = width * 4;
+            id<MTLBuffer> readback = [mDevice newBufferWithLength:bytesPerRow * height
+                                                          options:MTLResourceStorageModeShared];
+            id<MTLBlitCommandEncoder> blit = [commandBuffer blitCommandEncoder];
+            [blit copyFromTexture:target
+                             sourceSlice:0
+                             sourceLevel:0
+                            sourceOrigin:MTLOriginMake(0, 0, 0)
+                              sourceSize:MTLSizeMake(width, height, 1)
+                                toBuffer:readback
+                       destinationOffset:0
+                  destinationBytesPerRow:bytesPerRow
+                destinationBytesPerImage:bytesPerRow * height];
+            [blit endEncoding];
+
+            osg::ref_ptr<osg::Image> destination = image;
+            [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer>) {
+                const auto* source = static_cast<const std::uint8_t*>(readback.contents);
+                const unsigned channels = pixelFormat == GL_RGBA ? 4 : 3;
+                for (unsigned y = 0; y < height; ++y)
+                {
+                    std::uint8_t* row = destination->data(0, y);
+                    for (unsigned x = 0; x < width; ++x)
+                        std::memcpy(row + x * channels, source + y * bytesPerRow + x * 4, channels);
+                }
+                destination->dirty();
+            }];
+        }
     }
 
     void SceneRenderer::drawBin(const osgUtil::RenderBin& bin, DrawContext& context)
@@ -304,6 +591,91 @@ namespace Metal
                 drawBin(*child, context);
     }
 
+    void SceneRenderer::applyStateSet(ResolvedState& state, const osg::StateSet& stateSet)
+    {
+        for (const auto& [key, value] : stateSet.getAttributeList())
+        {
+            // Indexed attributes such as osg::ColorMaski and osg::BlendFunci target other render targets, which are
+            // not used yet.
+            if (key.second != 0)
+                continue;
+            const osg::StateAttribute* attribute = value.first.get();
+            switch (key.first)
+            {
+                case osg::StateAttribute::PROGRAM:
+                    applyAttribute<osg::Program>(state.mProgram, attribute, value.second);
+                    break;
+                case osg::StateAttribute::MATERIAL:
+                    applyAttribute<SceneUtil::Material>(state.mMaterial, attribute, value.second);
+                    break;
+                case osg::StateAttribute::BLENDFUNC:
+                    applyAttribute<osg::BlendFunc>(state.mBlendFunc, attribute, value.second);
+                    break;
+                case osg::StateAttribute::DEPTH:
+                    applyAttribute<osg::Depth>(state.mDepth, attribute, value.second);
+                    break;
+                case osg::StateAttribute::CULLFACE:
+                    applyAttribute<osg::CullFace>(state.mCullFace, attribute, value.second);
+                    break;
+                case osg::StateAttribute::ALPHAFUNC:
+                    applyAttribute<osg::AlphaFunc>(state.mAlphaFunc, attribute, value.second);
+                    break;
+                case osg::StateAttribute::COLORMASK:
+                    applyAttribute<osg::ColorMask>(state.mColorMask, attribute, value.second);
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        for (const auto& [mode, value] : stateSet.getModeList())
+        {
+            switch (mode)
+            {
+                case GL_BLEND:
+                    applyMode(state.mBlend, value);
+                    break;
+                case GL_DEPTH_TEST:
+                    applyMode(state.mDepthTest, value);
+                    break;
+                case GL_CULL_FACE:
+                    applyMode(state.mCullFaceMode, value);
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        const osg::StateSet::TextureAttributeList& textures = stateSet.getTextureAttributeList();
+        for (std::size_t unit = 0; unit < std::min<std::size_t>(textures.size(), 2); ++unit)
+        {
+            const auto texture
+                = textures[unit].find(osg::StateAttribute::TypeMemberPair(osg::StateAttribute::TEXTURE, 0));
+            if (texture == textures[unit].end())
+                continue;
+            applyAttribute<osg::Texture>(unit == 0 ? state.mDiffuseMap : state.mBlendMap, texture->second.first.get(),
+                texture->second.second);
+        }
+
+        for (const auto& [name, value] : stateSet.getUniformList())
+        {
+            if (name == "texMat0")
+                applyAttribute<osg::Uniform>(state.mDiffuseTexMatrix, value.first.get(), value.second);
+            else if (name == "texMat1")
+                applyAttribute<osg::Uniform>(state.mBlendMapTexMatrix, value.first.get(), value.second);
+            else if (name == "pass")
+                applyAttribute<osg::Uniform>(state.mSkyPass, value.first.get(), value.second);
+            else if (name == "diffuseColor")
+                applyAttribute<osg::Uniform>(state.mSkyColor, value.first.get(), value.second);
+            else if (name == "opacity")
+                applyAttribute<osg::Uniform>(state.mSkyOpacity, value.first.get(), value.second);
+            else if (name == "moonBlend")
+                applyAttribute<osg::Uniform>(state.mMoonBlend, value.first.get(), value.second);
+            else if (name == "atmosphereFade")
+                applyAttribute<osg::Uniform>(state.mAtmosphereFade, value.first.get(), value.second);
+        }
+    }
+
     const SceneRenderer::ResolvedState& SceneRenderer::resolve(const osgUtil::StateGraph& graph)
     {
         const auto found = mResolvedStates.find(&graph);
@@ -311,86 +683,8 @@ namespace Metal
             return found->second;
 
         ResolvedState state = graph._parent != nullptr ? resolve(*graph._parent) : ResolvedState{};
-
         if (const osg::StateSet* stateSet = graph.getStateSet())
-        {
-            for (const auto& [key, value] : stateSet->getAttributeList())
-            {
-                const osg::StateAttribute* attribute = value.first.get();
-                switch (key.first)
-                {
-                    case osg::StateAttribute::PROGRAM:
-                        applyAttribute<osg::Program>(state.mProgram, attribute, value.second);
-                        break;
-                    case osg::StateAttribute::MATERIAL:
-                        applyAttribute<SceneUtil::Material>(state.mMaterial, attribute, value.second);
-                        break;
-                    case osg::StateAttribute::BLENDFUNC:
-                        applyAttribute<osg::BlendFunc>(state.mBlendFunc, attribute, value.second);
-                        break;
-                    case osg::StateAttribute::DEPTH:
-                        applyAttribute<osg::Depth>(state.mDepth, attribute, value.second);
-                        break;
-                    case osg::StateAttribute::CULLFACE:
-                        applyAttribute<osg::CullFace>(state.mCullFace, attribute, value.second);
-                        break;
-                    case osg::StateAttribute::ALPHAFUNC:
-                        applyAttribute<osg::AlphaFunc>(state.mAlphaFunc, attribute, value.second);
-                        break;
-                    case osg::StateAttribute::COLORMASK:
-                        applyAttribute<osg::ColorMask>(state.mColorMask, attribute, value.second);
-                        break;
-                    default:
-                        break;
-                }
-            }
-
-            for (const auto& [mode, value] : stateSet->getModeList())
-            {
-                switch (mode)
-                {
-                    case GL_BLEND:
-                        applyMode(state.mBlend, value);
-                        break;
-                    case GL_DEPTH_TEST:
-                        applyMode(state.mDepthTest, value);
-                        break;
-                    case GL_CULL_FACE:
-                        applyMode(state.mCullFaceMode, value);
-                        break;
-                    default:
-                        break;
-                }
-            }
-
-            const osg::StateSet::TextureAttributeList& textures = stateSet->getTextureAttributeList();
-            for (std::size_t unit = 0; unit < std::min<std::size_t>(textures.size(), 2); ++unit)
-            {
-                const auto texture = textures[unit].find(osg::StateAttribute::TypeMemberPair(osg::StateAttribute::TEXTURE, 0));
-                if (texture == textures[unit].end())
-                    continue;
-                applyAttribute<osg::Texture>(unit == 0 ? state.mDiffuseMap : state.mBlendMap,
-                    texture->second.first.get(), texture->second.second);
-            }
-
-            for (const auto& [name, value] : stateSet->getUniformList())
-            {
-                if (name == "texMat0")
-                    applyAttribute<osg::Uniform>(state.mDiffuseTexMatrix, value.first.get(), value.second);
-                else if (name == "texMat1")
-                    applyAttribute<osg::Uniform>(state.mBlendMapTexMatrix, value.first.get(), value.second);
-                else if (name == "pass")
-                    applyAttribute<osg::Uniform>(state.mSkyPass, value.first.get(), value.second);
-                else if (name == "diffuseColor")
-                    applyAttribute<osg::Uniform>(state.mSkyColor, value.first.get(), value.second);
-                else if (name == "opacity")
-                    applyAttribute<osg::Uniform>(state.mSkyOpacity, value.first.get(), value.second);
-                else if (name == "moonBlend")
-                    applyAttribute<osg::Uniform>(state.mMoonBlend, value.first.get(), value.second);
-                else if (name == "atmosphereFade")
-                    applyAttribute<osg::Uniform>(state.mAtmosphereFade, value.first.get(), value.second);
-            }
-        }
+            applyStateSet(state, *stateSet);
 
         return mResolvedStates.emplace(&graph, state).first->second;
     }
@@ -409,7 +703,13 @@ namespace Metal
         for (unsigned i = 0; i < program->getNumShaders(); ++i)
         {
             const std::string_view name = program->getShader(i)->getName();
-            if (name.find("water") != std::string_view::npos)
+            if (name.find("terrain_composite") != std::string_view::npos)
+                kind = ShaderKind::TerrainComposite;
+            else if (name.find("terrain") != std::string_view::npos)
+                kind = ShaderKind::Terrain;
+            else if (name.find("globalmap") != std::string_view::npos)
+                kind = ShaderKind::GlobalMap;
+            else if (name.find("water") != std::string_view::npos)
                 kind = ShaderKind::Water;
             else if (name.find("sky") != std::string_view::npos)
                 kind = ShaderKind::Sky;
@@ -448,10 +748,10 @@ namespace Metal
         descriptor.vertexFunction = mVertexFunction;
         descriptor.fragmentFunction = mFragmentFunction;
         descriptor.vertexDescriptor = vertexDescriptor;
-        descriptor.depthAttachmentPixelFormat = mDepthFormat;
+        descriptor.depthAttachmentPixelFormat = key.mDepthFormat;
 
         MTLRenderPipelineColorAttachmentDescriptor* color = descriptor.colorAttachments[0];
-        color.pixelFormat = mColorFormat;
+        color.pixelFormat = key.mColorFormat;
         color.writeMask = static_cast<MTLColorWriteMask>(key.mColorMask);
         color.blendingEnabled = key.mBlend;
         color.sourceRGBBlendFactor = toBlendFactor(key.mSource);
@@ -486,18 +786,31 @@ namespace Metal
 
     void SceneRenderer::drawLeaf(const osgUtil::RenderLeaf& leaf, DrawContext& context)
     {
-        const osg::Geometry* geometry = leaf.getDrawable() != nullptr ? leaf.getDrawable()->asGeometry() : nullptr;
-        if (geometry == nullptr || leaf._parent == nullptr || !leaf._modelview || !leaf._projection)
+        const osg::Drawable* drawable = leaf.getDrawable();
+        if (drawable == nullptr || leaf._parent == nullptr || !leaf._modelview || !leaf._projection)
             return;
 
-        const osg::Array* vertices = geometry->getVertexArray();
-        if (vertices == nullptr || vertices->getNumElements() == 0 || toVertexFormat(*vertices) != MTLVertexFormatFloat3)
-            return;
+        const osg::Matrixd projection = context.mFlipY ? *leaf._projection * sRenderTargetFlip : *leaf._projection;
+        if (const osg::Geometry* geometry = drawable->asGeometry())
+            drawGeometry(*geometry, resolve(*leaf._parent), *leaf._modelview, projection, context);
+        else if (const auto* particles = dynamic_cast<const osgParticle::ParticleSystem*>(drawable))
+            drawParticles(*particles, resolve(*leaf._parent), *leaf._modelview, projection, context);
+    }
 
-        const ResolvedState& state = resolve(*leaf._parent);
+    bool SceneRenderer::prepareDraw(const ResolvedState& state, PipelineKey& pipelineKey, bool hasVertexColors,
+        const osg::Matrixd& modelView, const osg::Matrixd& projection, DrawContext& context)
+    {
         const ShaderKind kind = getShaderKind(state.mProgram.mValue);
 
-        PipelineKey pipelineKey;
+        int skyPass = 0;
+        if (kind == ShaderKind::Sky && state.mSkyPass.mValue != nullptr)
+            state.mSkyPass.mValue->get(skyPass);
+        if (skyPass == sSunflashQueryPass)
+            return false;
+
+        pipelineKey.mColorFormat = context.mColorFormat;
+        pipelineKey.mDepthFormat = context.mDepthFormat;
+
         if (state.mColorMask.mValue != nullptr)
         {
             const osg::ColorMask& mask = *state.mColorMask.mValue;
@@ -517,14 +830,151 @@ namespace Metal
             pipelineKey.mDestinationAlpha = state.mBlendFunc.mValue->getDestinationAlpha();
         }
 
+        id<MTLRenderPipelineState> pipeline = getPipeline(pipelineKey);
+        if (pipeline != context.mBoundPipeline)
+        {
+            [context.mEncoder setRenderPipelineState:pipeline];
+            context.mBoundPipeline = pipeline;
+        }
+
+        // Disabling the depth test also disables depth writes, as in OpenGL.
+        const bool depthTest = state.mDepthTest.mEnabled && context.mDepthFormat != MTLPixelFormatInvalid;
+        const unsigned depthFunction
+            = !depthTest ? GL_ALWAYS : (state.mDepth.mValue ? state.mDepth.mValue->getFunction() : GL_LESS);
+        const bool depthWrite = depthTest && (state.mDepth.mValue ? state.mDepth.mValue->getWriteMask() : true);
+        id<MTLDepthStencilState> depthState = getDepthState(depthFunction, depthWrite);
+        if (depthState != context.mBoundDepthState)
+        {
+            [context.mEncoder setDepthStencilState:depthState];
+            context.mBoundDepthState = depthState;
+        }
+
+        MTLCullMode cullMode = MTLCullModeNone;
+        if (state.mCullFaceMode.mEnabled)
+        {
+            const osg::CullFace::Mode mode
+                = state.mCullFace.mValue ? state.mCullFace.mValue->getMode() : osg::CullFace::BACK;
+            if (mode == osg::CullFace::FRONT_AND_BACK)
+                return false;
+            cullMode = mode == osg::CullFace::FRONT ? MTLCullModeFront : MTLCullModeBack;
+        }
+        if (cullMode != context.mBoundCullMode)
+        {
+            [context.mEncoder setCullMode:cullMode];
+            context.mBoundCullMode = cullMode;
+        }
+
+        DrawUniforms uniforms{};
+        uniforms.mSunDirection = mFrame.mSunDirection;
+        uniforms.mSunDiffuse = mFrame.mSunDiffuse;
+        uniforms.mSunAmbient = mFrame.mSunAmbient;
+        uniforms.mFogColor = mFrame.mFogColor;
+        uniforms.mFogRange = mFrame.mFogRange;
+        uniforms.mModelView = modelView;
+        uniforms.mModelViewProjection = modelView * projection;
+        if (state.mDiffuseTexMatrix.mValue != nullptr)
+            state.mDiffuseTexMatrix.mValue->get(uniforms.mDiffuseTexMatrix);
+        if (state.mBlendMapTexMatrix.mValue != nullptr)
+            state.mBlendMapTexMatrix.mValue->get(uniforms.mBlendMapTexMatrix);
+
+        const bool lit = kind == ShaderKind::Lit || kind == ShaderKind::Terrain;
+        // Only these shaders read a second texture unit as a coverage mask; others use it for detail or glow maps.
+        const bool usesBlendMap = kind == ShaderKind::Terrain || kind == ShaderKind::TerrainComposite
+            || kind == ShaderKind::GlobalMap;
+        // Vertex colors only take part through the material's color mode. Without a material, they are the color.
+        SceneUtil::VertexColorModes colorMode
+            = hasVertexColors ? SceneUtil::VertexColorModes::AmbientAndDiffuse : SceneUtil::VertexColorModes::None;
+        if (const SceneUtil::Material* material = state.mMaterial.mValue)
+        {
+            uniforms.mMaterialDiffuse = material->getDiffuse();
+            uniforms.mMaterialAmbient = material->getAmbient();
+            uniforms.mMaterialEmission = material->getEmission();
+            uniforms.mMaterialParams = osg::Vec4f(material->getEmissiveMultiplier(), 0.f, 0.f, 0.f);
+            colorMode = hasVertexColors ? material->getVertexColorMode() : SceneUtil::VertexColorModes::None;
+        }
+        else
+        {
+            uniforms.mMaterialDiffuse = osg::Vec4f(1.f, 1.f, 1.f, 1.f);
+            uniforms.mMaterialAmbient = osg::Vec4f(1.f, 1.f, 1.f, 1.f);
+            uniforms.mMaterialEmission = osg::Vec4f(0.f, 0.f, 0.f, 1.f);
+            uniforms.mMaterialParams = osg::Vec4f(1.f, 0.f, 0.f, 0.f);
+        }
+
+        if (kind == ShaderKind::Sky)
+        {
+            float opacity = 1.f;
+            if (state.mSkyOpacity.mValue != nullptr)
+                state.mSkyOpacity.mValue->get(opacity);
+            if (state.mSkyColor.mValue != nullptr)
+                state.mSkyColor.mValue->get(uniforms.mSkyColor);
+            if (state.mMoonBlend.mValue != nullptr)
+                state.mMoonBlend.mValue->get(uniforms.mMoonBlend);
+            if (state.mAtmosphereFade.mValue != nullptr)
+                state.mAtmosphereFade.mValue->get(uniforms.mAtmosphereFade);
+            uniforms.mSkyParams = osg::Vec4f(static_cast<float>(skyPass), opacity, 0.f, 0.f);
+        }
+
+        if (const osg::AlphaFunc* alphaFunc = state.mAlphaFunc.mValue)
+            uniforms.mAlphaTest = osg::Vec4f(
+                alphaFunc->getReferenceValue(), static_cast<float>(alphaFunc->getFunction() - GL_NEVER), 0.f, 0.f);
+        else
+            uniforms.mAlphaTest = osg::Vec4f(0.f, static_cast<float>(GL_ALWAYS - GL_NEVER), 0.f, 0.f);
+
+        osg::Texture* diffuseMap = const_cast<osg::Texture*>(state.mDiffuseMap.mValue);
+        id<MTLTexture> diffuseTexture = diffuseMap != nullptr ? context.mTextures.getTexture(*diffuseMap) : nil;
+        osg::Texture* blendMap = const_cast<osg::Texture*>(state.mBlendMap.mValue);
+        id<MTLTexture> blendTexture = blendMap != nullptr ? context.mTextures.getTexture(*blendMap) : nil;
+
+        uniforms.mFlags[0] = static_cast<std::int32_t>(colorMode);
+        uniforms.mFlags[1] = lit ? 1 : 0;
+        uniforms.mFlags[2] = diffuseTexture != nil ? 1 : 0;
+        uniforms.mFlags[3] = lit || kind == ShaderKind::Water ? 1 : 0;
+        uniforms.mFlags2[0] = blendTexture != nil && usesBlendMap ? 1 : 0;
+        uniforms.mFlags2[1] = kind == ShaderKind::Sky ? 1 : 0;
+        uniforms.mFlags2[2] = kind == ShaderKind::TerrainComposite ? 1 : 0;
+
+        if (kind == ShaderKind::Water)
+        {
+            uniforms.mMaterialDiffuse = sWaterColor;
+            uniforms.mFlags[0] = 0;
+            uniforms.mFlags[2] = 0;
+        }
+
+        [context.mEncoder setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:0];
+        [context.mEncoder setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
+
+        [context.mEncoder setFragmentTexture:diffuseTexture != nil ? diffuseTexture : context.mTextures.getFallbackTexture()
+                                     atIndex:0];
+        [context.mEncoder setFragmentSamplerState:diffuseTexture != nil ? context.mTextures.getSampler(*diffuseMap)
+                                                                        : context.mTextures.getFallbackSampler()
+                                          atIndex:0];
+        [context.mEncoder setFragmentTexture:blendTexture != nil ? blendTexture : context.mTextures.getFallbackTexture()
+                                     atIndex:1];
+        [context.mEncoder setFragmentSamplerState:blendTexture != nil ? context.mTextures.getSampler(*blendMap)
+                                                                      : context.mTextures.getFallbackSampler()
+                                          atIndex:1];
+        return true;
+    }
+
+    void SceneRenderer::drawGeometry(const osg::Geometry& geometry, const ResolvedState& state,
+        const osg::Matrixd& modelView, const osg::Matrixd& projection, DrawContext& context)
+    {
+        const osg::Array* vertices = geometry.getVertexArray();
+        if (vertices == nullptr || vertices->getNumElements() == 0
+            || toVertexFormat(*vertices) != MTLVertexFormatFloat3)
+            return;
+
         // Bind vertex attributes. Missing or per-primitive attributes read a single default value.
+        PipelineKey pipelineKey;
         const unsigned vertexCount = vertices->getNumElements();
-        const osg::Array* arrays[sNumAttributes] = { vertices, geometry->getNormalArray(), geometry->getColorArray(),
-            geometry->getTexCoordArray(0) };
-        const NSUInteger defaultOffsets[sNumAttributes] = { 0, sDefaultNormalOffset, sDefaultColorOffset,
-            sDefaultTexCoordOffset };
-        const MTLVertexFormat defaultFormats[sNumAttributes]
-            = { MTLVertexFormatFloat3, MTLVertexFormatFloat3, MTLVertexFormatFloat4, MTLVertexFormatFloat2 };
+        const osg::Array* texCoords = geometry.getTexCoordArray(0);
+        const osg::Array* texCoords1 = geometry.getTexCoordArray(1) != nullptr ? geometry.getTexCoordArray(1) : texCoords;
+        const osg::Array* arrays[sNumAttributes]
+            = { vertices, geometry.getNormalArray(), geometry.getColorArray(), texCoords, texCoords1 };
+        const NSUInteger defaultOffsets[sNumAttributes]
+            = { 0, sDefaultNormalOffset, sDefaultColorOffset, sDefaultTexCoordOffset, sDefaultTexCoordOffset };
+        const MTLVertexFormat defaultFormats[sNumAttributes] = { MTLVertexFormatFloat3, MTLVertexFormatFloat3,
+            MTLVertexFormatFloat4, MTLVertexFormatFloat2, MTLVertexFormatFloat2 };
         bool hasVertexColors = false;
 
         for (std::size_t i = 0; i < sNumAttributes; ++i)
@@ -555,131 +1005,12 @@ namespace Metal
                 hasVertexColors = true;
         }
 
-        id<MTLRenderPipelineState> pipeline = getPipeline(pipelineKey);
-        if (pipeline != context.mBoundPipeline)
+        if (!prepareDraw(state, pipelineKey, hasVertexColors, modelView, projection, context))
+            return;
+
+        for (unsigned i = 0; i < geometry.getNumPrimitiveSets(); ++i)
         {
-            [context.mEncoder setRenderPipelineState:pipeline];
-            context.mBoundPipeline = pipeline;
-        }
-
-        // Disabling the depth test also disables depth writes, as in OpenGL.
-        const bool depthTest = state.mDepthTest.mEnabled;
-        const unsigned depthFunction
-            = !depthTest ? GL_ALWAYS : (state.mDepth.mValue ? state.mDepth.mValue->getFunction() : GL_LESS);
-        const bool depthWrite = depthTest && (state.mDepth.mValue ? state.mDepth.mValue->getWriteMask() : true);
-        id<MTLDepthStencilState> depthState = getDepthState(depthFunction, depthWrite);
-        if (depthState != context.mBoundDepthState)
-        {
-            [context.mEncoder setDepthStencilState:depthState];
-            context.mBoundDepthState = depthState;
-        }
-
-        MTLCullMode cullMode = MTLCullModeNone;
-        if (state.mCullFaceMode.mEnabled)
-        {
-            const osg::CullFace::Mode mode
-                = state.mCullFace.mValue ? state.mCullFace.mValue->getMode() : osg::CullFace::BACK;
-            if (mode == osg::CullFace::FRONT_AND_BACK)
-                return;
-            cullMode = mode == osg::CullFace::FRONT ? MTLCullModeFront : MTLCullModeBack;
-        }
-        if (cullMode != context.mBoundCullMode)
-        {
-            [context.mEncoder setCullMode:cullMode];
-            context.mBoundCullMode = cullMode;
-        }
-
-        // Per-draw uniforms
-        DrawUniforms uniforms = context.mFrameUniforms;
-        const osg::Matrixd& modelView = *leaf._modelview;
-        uniforms.mModelView = modelView;
-        uniforms.mModelViewProjection = modelView * *leaf._projection;
-        if (state.mDiffuseTexMatrix.mValue != nullptr)
-            state.mDiffuseTexMatrix.mValue->get(uniforms.mDiffuseTexMatrix);
-        if (state.mBlendMapTexMatrix.mValue != nullptr)
-            state.mBlendMapTexMatrix.mValue->get(uniforms.mBlendMapTexMatrix);
-
-        const bool lit = kind == ShaderKind::Lit;
-        // Vertex colors only take part through the material's color mode. Without a material, they are the color.
-        SceneUtil::VertexColorModes colorMode
-            = hasVertexColors ? SceneUtil::VertexColorModes::AmbientAndDiffuse : SceneUtil::VertexColorModes::None;
-        if (const SceneUtil::Material* material = state.mMaterial.mValue)
-        {
-            uniforms.mMaterialDiffuse = material->getDiffuse();
-            uniforms.mMaterialAmbient = material->getAmbient();
-            uniforms.mMaterialEmission = material->getEmission();
-            uniforms.mMaterialParams = osg::Vec4f(material->getEmissiveMultiplier(), 0.f, 0.f, 0.f);
-            colorMode = hasVertexColors ? material->getVertexColorMode() : SceneUtil::VertexColorModes::None;
-        }
-        else
-        {
-            uniforms.mMaterialDiffuse = osg::Vec4f(1.f, 1.f, 1.f, 1.f);
-            uniforms.mMaterialAmbient = osg::Vec4f(1.f, 1.f, 1.f, 1.f);
-            uniforms.mMaterialEmission = osg::Vec4f(0.f, 0.f, 0.f, 1.f);
-            uniforms.mMaterialParams = osg::Vec4f(1.f, 0.f, 0.f, 0.f);
-        }
-
-        if (kind == ShaderKind::Sky)
-        {
-            int pass = 0;
-            float opacity = 1.f;
-            if (state.mSkyPass.mValue != nullptr)
-                state.mSkyPass.mValue->get(pass);
-            if (pass == sSunflashQueryPass)
-                return;
-            if (state.mSkyOpacity.mValue != nullptr)
-                state.mSkyOpacity.mValue->get(opacity);
-            if (state.mSkyColor.mValue != nullptr)
-                state.mSkyColor.mValue->get(uniforms.mSkyColor);
-            if (state.mMoonBlend.mValue != nullptr)
-                state.mMoonBlend.mValue->get(uniforms.mMoonBlend);
-            if (state.mAtmosphereFade.mValue != nullptr)
-                state.mAtmosphereFade.mValue->get(uniforms.mAtmosphereFade);
-            uniforms.mSkyParams = osg::Vec4f(static_cast<float>(pass), opacity, 0.f, 0.f);
-        }
-
-        if (const osg::AlphaFunc* alphaFunc = state.mAlphaFunc.mValue)
-            uniforms.mAlphaTest = osg::Vec4f(alphaFunc->getReferenceValue(),
-                static_cast<float>(alphaFunc->getFunction() - GL_NEVER), 0.f, 0.f);
-        else
-            uniforms.mAlphaTest = osg::Vec4f(0.f, static_cast<float>(GL_ALWAYS - GL_NEVER), 0.f, 0.f);
-
-        osg::Texture* diffuseMap = const_cast<osg::Texture*>(state.mDiffuseMap.mValue);
-        id<MTLTexture> diffuseTexture = diffuseMap != nullptr ? context.mTextures.getTexture(*diffuseMap) : nil;
-        osg::Texture* blendMap = const_cast<osg::Texture*>(state.mBlendMap.mValue);
-        id<MTLTexture> blendTexture = blendMap != nullptr ? context.mTextures.getTexture(*blendMap) : nil;
-
-        uniforms.mFlags[0] = static_cast<std::int32_t>(colorMode);
-        uniforms.mFlags[1] = lit ? 1 : 0;
-        uniforms.mFlags[2] = diffuseTexture != nil ? 1 : 0;
-        uniforms.mFlags[3] = kind == ShaderKind::Lit || kind == ShaderKind::Water ? 1 : 0;
-        uniforms.mFlags2[0] = blendTexture != nil && kind != ShaderKind::Sky ? 1 : 0;
-        uniforms.mFlags2[1] = kind == ShaderKind::Sky ? 1 : 0;
-
-        if (kind == ShaderKind::Water)
-        {
-            uniforms.mMaterialDiffuse = sWaterColor;
-            uniforms.mFlags[0] = 0;
-            uniforms.mFlags[2] = 0;
-        }
-
-        [context.mEncoder setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:0];
-        [context.mEncoder setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
-
-        [context.mEncoder setFragmentTexture:diffuseTexture != nil ? diffuseTexture : context.mTextures.getFallbackTexture()
-                                     atIndex:0];
-        [context.mEncoder setFragmentSamplerState:diffuseTexture != nil ? context.mTextures.getSampler(*diffuseMap)
-                                                                        : context.mTextures.getFallbackSampler()
-                                          atIndex:0];
-        [context.mEncoder setFragmentTexture:blendTexture != nil ? blendTexture : context.mTextures.getFallbackTexture()
-                                     atIndex:1];
-        [context.mEncoder setFragmentSamplerState:blendTexture != nil ? context.mTextures.getSampler(*blendMap)
-                                                                      : context.mTextures.getFallbackSampler()
-                                          atIndex:1];
-
-        for (unsigned i = 0; i < geometry->getNumPrimitiveSets(); ++i)
-        {
-            const osg::PrimitiveSet* primitiveSet = geometry->getPrimitiveSet(i);
+            const osg::PrimitiveSet* primitiveSet = geometry.getPrimitiveSet(i);
             const GLenum mode = primitiveSet->getMode();
 
             MTLPrimitiveType primitiveType;
@@ -761,5 +1092,112 @@ namespace Metal
                     break;
             }
         }
+    }
+
+    void SceneRenderer::drawParticles(const osgParticle::ParticleSystem& particles, const ResolvedState& state,
+        const osg::Matrixd& modelView, const osg::Matrixd& projection, DrawContext& context)
+    {
+        osgParticle::ParticleSystem::ScopedReadLock lock(*particles.getReadWriteMutex());
+
+        const int numParticles = particles.numParticles();
+        if (numParticles == 0 || particles.areAllParticlesDead())
+            return;
+
+        // Quad axes in the particle system's space, as osgParticle::ParticleSystem computes them.
+        osg::Vec3 xAxis = particles.getAlignVectorX();
+        osg::Vec3 yAxis = particles.getAlignVectorY();
+        if (particles.getParticleAlignment() == osgParticle::ParticleSystem::BILLBOARD)
+        {
+            xAxis = osg::Matrixd::transform3x3(modelView, xAxis);
+            yAxis = osg::Matrixd::transform3x3(modelView, yAxis);
+            xAxis.normalize();
+            yAxis.normalize();
+        }
+
+        const FrameAllocator::Allocation allocation
+            = context.mAllocator.allocate(static_cast<std::size_t>(numParticles) * 6 * sizeof(ParticleVertex));
+        auto* vertices = static_cast<ParticleVertex*>(allocation.mData);
+        NSUInteger vertexCount = 0;
+
+        for (int i = 0; i < numParticles; ++i)
+        {
+            const osgParticle::Particle* particle = particles.getParticle(i);
+            if (!particle->isAlive())
+                continue;
+
+            osg::Vec3 particleX = xAxis;
+            osg::Vec3 particleY = yAxis;
+            const osg::Vec3& angle = particle->getAngle();
+            if (angle.x() != 0.f || angle.y() != 0.f || angle.z() != 0.f)
+            {
+                osg::Matrix rotation;
+                rotation.makeRotate(angle.x(), xAxis, angle.y(), yAxis, angle.z(), xAxis ^ yAxis);
+                particleX = osg::Matrixd::transform3x3(xAxis, rotation);
+                particleY = osg::Matrixd::transform3x3(yAxis, rotation);
+            }
+
+            const float halfSize = particle->getCurrentSize() * 0.5f;
+            const osg::Vec3 halfX = particleX * halfSize;
+            const osg::Vec3 halfY = particleY * halfSize;
+            const osg::Vec3& center = particle->getPosition();
+
+            const osg::Vec4& color = particle->getCurrentColor();
+            const float alpha = color.a() * particle->getCurrentAlpha();
+            const float s = particle->getSTexCoord();
+            const float t = particle->getTTexCoord();
+            const float sTile = particle->getSTexTile();
+            const float tTile = particle->getTTexTile();
+
+            const auto corner = [&](const osg::Vec3& position, float u, float v) {
+                ParticleVertex& vertex = vertices[vertexCount++];
+                vertex.mPosition[0] = position.x();
+                vertex.mPosition[1] = position.y();
+                vertex.mPosition[2] = position.z();
+                vertex.mColor[0] = color.r();
+                vertex.mColor[1] = color.g();
+                vertex.mColor[2] = color.b();
+                vertex.mColor[3] = alpha;
+                vertex.mTexCoord[0] = u;
+                vertex.mTexCoord[1] = v;
+            };
+
+            corner(center - halfX - halfY, s, t);
+            corner(center + halfX - halfY, s + sTile, t);
+            corner(center + halfX + halfY, s + sTile, t + tTile);
+            corner(center - halfX - halfY, s, t);
+            corner(center + halfX + halfY, s + sTile, t + tTile);
+            corner(center - halfX + halfY, s, t + tTile);
+        }
+
+        if (vertexCount == 0)
+            return;
+
+        PipelineKey pipelineKey;
+        pipelineKey.mAttributes[sPositionAttribute] = VertexAttributeKey{ MTLVertexFormatFloat3, 36, false };
+        pipelineKey.mAttributes[sNormalAttribute] = VertexAttributeKey{ MTLVertexFormatFloat3, 16, true };
+        pipelineKey.mAttributes[sColorAttribute] = VertexAttributeKey{ MTLVertexFormatFloat4, 36, false };
+        pipelineKey.mAttributes[sTexCoordAttribute] = VertexAttributeKey{ MTLVertexFormatFloat2, 36, false };
+        pipelineKey.mAttributes[sTexCoord1Attribute] = VertexAttributeKey{ MTLVertexFormatFloat2, 36, false };
+
+        [context.mEncoder setVertexBuffer:allocation.mBuffer
+                                   offset:allocation.mOffset + offsetof(ParticleVertex, mPosition)
+                                  atIndex:sFirstVertexBuffer - sPositionAttribute];
+        [context.mEncoder setVertexBuffer:mDefaultAttributes
+                                   offset:sDefaultNormalOffset
+                                  atIndex:sFirstVertexBuffer - sNormalAttribute];
+        [context.mEncoder setVertexBuffer:allocation.mBuffer
+                                   offset:allocation.mOffset + offsetof(ParticleVertex, mColor)
+                                  atIndex:sFirstVertexBuffer - sColorAttribute];
+        [context.mEncoder setVertexBuffer:allocation.mBuffer
+                                   offset:allocation.mOffset + offsetof(ParticleVertex, mTexCoord)
+                                  atIndex:sFirstVertexBuffer - sTexCoordAttribute];
+        [context.mEncoder setVertexBuffer:allocation.mBuffer
+                                   offset:allocation.mOffset + offsetof(ParticleVertex, mTexCoord)
+                                  atIndex:sFirstVertexBuffer - sTexCoord1Attribute];
+
+        if (!prepareDraw(state, pipelineKey, true, modelView, projection, context))
+            return;
+
+        context.drawPrimitives(MTLPrimitiveTypeTriangle, 0, vertexCount);
     }
 }

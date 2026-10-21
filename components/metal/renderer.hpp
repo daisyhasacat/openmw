@@ -3,12 +3,19 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 
 #include <osg/Vec2i>
+#include <osg/ref_ptr>
 
 struct SDL_Window;
+
+namespace osg
+{
+    class Image;
+}
 
 namespace osgViewer
 {
@@ -56,6 +63,13 @@ namespace Metal
         void renderFrame(osgViewer::Viewer& viewer);
 
         FrameStatistics getFrameStatistics() const;
+
+        /// Receives a presented frame as an RGB image in OpenGL row order (bottom row first). Called on a Metal
+        /// completion thread.
+        using CaptureCallback = std::function<void(osg::ref_ptr<osg::Image> image)>;
+
+        /// Captures the next frame that can be read back and passes it to callback.
+        void requestCapture(CaptureCallback callback);
 
     private:
         struct Impl;

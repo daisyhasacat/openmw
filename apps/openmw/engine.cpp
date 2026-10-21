@@ -929,8 +929,15 @@ void OMW::Engine::prepareEngine()
     mEnvironment.setWindowManager(*mWindowManager);
 
     auto takeScreenshot = [this] {
+#ifdef OPENMW_RENDERER_METAL
+        // osgViewer::ScreenCaptureHandler reads the frame back through OpenGL.
+        osg::ref_ptr<SceneUtil::AsyncScreenCaptureOperation> operation = mScreenCaptureOperation;
+        static_cast<Metal::Viewer&>(*mViewer).getRenderer()->requestCapture(
+            [operation](osg::ref_ptr<osg::Image> image) { (*operation)(*image, 0); });
+#else
         mScreenCaptureHandler->setFramesToCapture(1);
         mScreenCaptureHandler->captureNextFrame(*mViewer);
+#endif
     };
     mInputManager = std::make_unique<MWInput::InputManager>(mWindow,
         std::make_unique<SDLUtil::InputWrapper>(mWindow, mViewer, mGrab), takeScreenshot, keybinderUser,
