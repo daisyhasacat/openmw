@@ -184,6 +184,7 @@ namespace Metal
         id<MTLRenderPipelineState> getPipeline(const PipelineKey& key);
         id<MTLDepthStencilState> getDepthState(unsigned function, bool write);
 
+        void collectCompositeMapRenderers(const osgUtil::RenderStage& stage);
         void collectCompositeMapRenderers(const osgUtil::RenderBin& bin);
         void renderCompositeMap(Terrain::CompositeMap& compositeMap, id<MTLCommandBuffer> commandBuffer,
             FrameAllocator& allocator, TextureCache& textures);

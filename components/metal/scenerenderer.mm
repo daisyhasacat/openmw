@@ -321,6 +321,17 @@ namespace Metal
         return context.mDrawCalls;
     }
 
+    void SceneRenderer::collectCompositeMapRenderers(const osgUtil::RenderStage& stage)
+    {
+        // Terrain's compile camera is a PRE_RENDER stage without a color attachment. Its drawable must still
+        // be collected: renderStageToTexture deliberately skips cameras without an attachment.
+        for (const auto& [order, child] : stage.getPreRenderList())
+            collectCompositeMapRenderers(*child);
+        collectCompositeMapRenderers(static_cast<const osgUtil::RenderBin&>(stage));
+        for (const auto& [order, child] : stage.getPostRenderList())
+            collectCompositeMapRenderers(*child);
+    }
+
     void SceneRenderer::collectCompositeMapRenderers(const osgUtil::RenderBin& bin)
     {
         const auto collect = [this](const osgUtil::RenderLeaf& leaf) {
