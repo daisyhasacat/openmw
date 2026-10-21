@@ -351,6 +351,12 @@ add_component_dir (loadinglistener
     loadinglistener asynclistener
     )
 
+if (OPENMW_RENDERER_METAL)
+    add_component_dir (shadercross
+        shadercross
+        )
+endif()
+
 add_component_dir (myguiplatform
     myguirendermanager myguidatamanager myguiplatform myguitexture myguiloglistener additivelayer scalinglayer
     )
@@ -636,6 +642,11 @@ else()
 endif()
 
 target_link_libraries(components ${BULLET_LIBRARIES})
+
+if (OPENMW_RENDERER_METAL)
+    target_link_libraries(components glslang glslang-default-resource-limits spirv-cross-msl spirv-cross-glsl
+        spirv-cross-core)
+endif()
 
 if (USE_QT)
     add_library(components_qt STATIC ${COMPONENT_QT_FILES})

@@ -110,6 +110,10 @@ target_link_libraries(components-tests
     components
 )
 
+if (OPENMW_RENDERER_METAL)
+    target_sources(components-tests PRIVATE shadercross/testshadercross.cpp)
+endif()
+
 if (USE_QT)
     target_sources(components-tests PRIVATE config/testlaunchersettings.cpp)
     target_link_libraries(components-tests components_qt)
