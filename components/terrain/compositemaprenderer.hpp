@@ -3,6 +3,7 @@
 
 #include <osg/Drawable>
 
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -38,6 +39,12 @@ namespace Terrain
         void drawImplementation(osg::RenderInfo& renderInfo) const override;
 
         void compile(CompositeMap& compositeMap, osg::RenderInfo& renderInfo) const;
+
+        /// Runs compileMap on the composite maps due this frame: every immediate one, then the others until the time
+        /// set aside for compiling runs out. compileMap renders some or all of a map's remaining drawables and
+        /// advances mCompiled; maps it leaves incomplete are continued next frame. Renderers that do not draw through
+        /// OSG call this instead of drawing the CompositeMapRenderer.
+        void processCompileQueue(const std::function<void(CompositeMap&)>& compileMap) const;
 
         /// Set the available time in seconds for compiling (non-immediate) composite maps each frame
         void setMinimumTimeAvailableForCompile(double time);

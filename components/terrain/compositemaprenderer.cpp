@@ -23,6 +23,11 @@ namespace Terrain
 
     void CompositeMapRenderer::drawImplementation(osg::RenderInfo& renderInfo) const
     {
+        processCompileQueue([&](CompositeMap& compositeMap) { compile(compositeMap, renderInfo); });
+    }
+
+    void CompositeMapRenderer::processCompileQueue(const std::function<void(CompositeMap&)>& compileMap) const
+    {
         double dt = mTimer.time_s();
         dt = std::min(dt, 0.2);
         mTimer.setStartTick();
@@ -41,7 +46,7 @@ namespace Terrain
             mImmediateCompileSet.erase(node);
 
             mMutex.unlock();
-            compile(*node, renderInfo);
+            compileMap(*node);
             mMutex.lock();
         }
 
@@ -52,7 +57,7 @@ namespace Terrain
             mCompileSet.erase(node);
 
             mMutex.unlock();
-            compile(*node, renderInfo);
+            compileMap(*node);
             mMutex.lock();
 
             if (node->mCompiled < node->mDrawables.size())
