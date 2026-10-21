@@ -62,6 +62,9 @@ namespace MWGui
 
         void executeFile(const std::filesystem::path& path);
 
+        /// Poll the optional local command directory on the game thread, even while hidden.
+        void processExternalCommands();
+
         void updateSelectedObjectPtr(const MWWorld::Ptr& currentPtr, const MWWorld::Ptr& newPtr);
 
         void onFrame(float dt) override { checkReferenceAvailable(); }
@@ -76,6 +79,9 @@ namespace MWGui
         void onReferenceUnavailable() override;
 
     private:
+        std::filesystem::path mExternalDirectory;
+        std::ofstream mExternalOutput;
+
         std::string mConsoleMode;
 
         void updateConsoleTitle();

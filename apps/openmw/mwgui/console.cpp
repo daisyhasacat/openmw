@@ -5,9 +5,13 @@
 #include <MyGUI_InputManager.h>
 #include <MyGUI_LayerManager.h>
 
+#include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <regex>
+#include <stdexcept>
 
 #include <components/compiler/exception.hpp>
 #include <components/compiler/extensions0.hpp>
@@ -191,6 +195,18 @@ namespace MWGui
 
         // command history file
         initConsoleHistory();
+
+        // The launcher/client creates a private directory before enabling the interface.
+        if (const char* directory = std::getenv("OPENMW_CONSOLE_DIR"); directory && *directory)
+        {
+            mExternalDirectory = Files::pathFromUnicodeString(directory);
+            if (!std::filesystem::is_directory(mExternalDirectory))
+                throw std::runtime_error("OPENMW_CONSOLE_DIR must name an existing private directory");
+            mExternalOutput.open(mExternalDirectory / "output.log", std::ios::app);
+            if (!mExternalOutput)
+                throw std::runtime_error("Unable to open external console output.log");
+            Log(Debug::Info) << "External console enabled in " << mExternalDirectory;
+        }
     }
 
     Console::~Console()
@@ -210,6 +226,11 @@ namespace MWGui
     void Console::print(const std::string& msg, std::string_view color)
     {
         mHistory->addText(std::string(color) + MyGUI::TextIterator::toTagsString(msg));
+        if (mExternalOutput.is_open())
+        {
+            mExternalOutput << msg;
+            mExternalOutput.flush();
+        }
     }
 
     void Console::printOK(const std::string& msg)
@@ -259,6 +280,71 @@ namespace MWGui
             {
                 printError(std::string("Error: ") + error.what());
             }
+        }
+    }
+
+    void Console::processExternalCommands()
+    {
+        if (mExternalDirectory.empty())
+            return;
+
+        try
+        {
+            // One request per frame allows queued Lua mode changes to take effect before the next command.
+            std::vector<std::filesystem::path> requests;
+            for (const auto& entry : std::filesystem::directory_iterator(mExternalDirectory))
+                if (entry.is_regular_file() && entry.path().extension() == ".command")
+                    requests.push_back(entry.path());
+            if (requests.empty())
+                return;
+            std::sort(requests.begin(), requests.end());
+            const auto& request = requests.front();
+            std::string response;
+            try
+            {
+                constexpr std::uintmax_t maxCommandSize = 1024 * 1024;
+                if (std::filesystem::file_size(request) > maxCommandSize)
+                    throw std::runtime_error("External console command exceeds 1 MiB");
+                std::ifstream input(request, std::ios::binary);
+                if (!input)
+                    throw std::runtime_error("Unable to read external console command");
+                std::string mode;
+                std::getline(input, mode);
+                const std::string command((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+                if (mode != "console" && mode != "mwscript")
+                    throw std::runtime_error("Expected console or mwscript on the first line");
+                if (command.empty())
+                    throw std::runtime_error("Empty external console command");
+                checkReferenceAvailable();
+                if (mode == "mwscript")
+                    setConsoleMode("");
+                execute(command);
+                response = "dispatched\n";
+            }
+            catch (const std::exception& e)
+            {
+                response = std::string("error: ") + e.what() + "\n";
+            }
+            auto reply = request;
+            reply.replace_extension(".reply");
+            auto temporary = reply;
+            temporary += ".tmp";
+            {
+                std::ofstream output(temporary, std::ios::binary);
+                output << response;
+                output.close();
+                if (!output)
+                    throw std::runtime_error("Unable to write external console reply");
+            }
+            // Remove before publishing the reply so a failed write cannot execute the request twice.
+            std::filesystem::remove(request);
+            std::filesystem::rename(temporary, reply);
+        }
+        catch (const std::exception& e)
+        {
+            Log(Debug::Error) << "External console: " << e.what();
+            // Disable polling on filesystem failure, rather than retrying a possibly executed command.
+            mExternalDirectory.clear();
         }
     }
 

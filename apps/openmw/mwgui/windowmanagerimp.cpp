@@ -1055,6 +1055,8 @@ namespace MWGui
 
         mDebugWindow->onFrame(frameDuration);
 
+        mConsole->processExternalCommands();
+
         if (isConsoleMode())
             mConsole->onFrame(frameDuration);
 
