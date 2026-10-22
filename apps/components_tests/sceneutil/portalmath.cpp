@@ -413,3 +413,27 @@ namespace
         EXPECT_NO_THROW(view->accept(cull));
     }
 }
+
+namespace
+{
+    TEST(PortalMath, CrossCellBodyHalvesMeetAtTheSameViewPosition)
+    {
+        const auto entrance = SceneUtil::portalFrame({ 102400, 110732, 884 }, osg::PIf);
+        const auto exit = SceneUtil::portalFrame({ -253, 88, 91 }, 0.7f);
+        const SceneUtil::PortalTransform mapping(entrance, exit);
+        const auto ownerView = osg::Matrixd::lookAt(osg::Vec3d(102500, 110500, 990),
+            osg::Vec3d(102400, 110732, 884), osg::Vec3d(0, 0, 1));
+        const auto destinationView = mapping.view() * ownerView;
+        const auto sourcePlane = SceneUtil::portalExitPlane(entrance);
+        const auto destinationPlane = SceneUtil::portalExitPlane(exit);
+        for (float distance : { -12.f, -1.f, 0.f, 1.f, 12.f })
+        {
+            const osg::Vec3d point = osg::Vec3d(8, distance, 20) * osg::Matrixd(entrance);
+            const auto copy = mapping.point(point);
+            EXPECT_NEAR((point * ownerView - copy * destinationView).length(), 0, 1e-8);
+            EXPECT_NEAR(sourcePlane.distance(point), -destinationPlane.distance(copy), 0.02);
+            // Every point belongs to one visible half; neither half moves the skeleton.
+            EXPECT_TRUE(sourcePlane.distance(point) >= -0.02 || destinationPlane.distance(copy) >= -0.02);
+        }
+    }
+}

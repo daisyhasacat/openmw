@@ -102,6 +102,7 @@ namespace MWRender
         {
             osg::ref_ptr<osg::Group> mSurface;
             osg::ref_ptr<osg::Switch> mDestinationView;
+            osg::ref_ptr<osg::Group> mDestinationBodies;
             MWWorld::CellStore* mCell;
             MWWorld::CellStore* mDestinationCell;
             PortalDefinition mDefinition;

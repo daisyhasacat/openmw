@@ -227,6 +227,7 @@ namespace MWRender
             std::unique_ptr<Terrain::TerrainGrid> mTerrain;
             std::vector<MWWorld::CellStore*> mStores;
             osg::ref_ptr<osg::Group> mActors = new osg::Group;
+            osg::ref_ptr<osg::Group> mBodies = new osg::Group;
 
             DestinationScene(MWWorld::CellStore& cell, Resource::ResourceSystem* resources, Terrain::Storage* storage,
                 osg::Group* liveScene)
@@ -245,6 +246,8 @@ namespace MWRender
                 // Their containers must reach the shared actor's own cull traversal.
                 mActors->setCullingActive(false);
                 mRoot->addChild(mActors);
+                mBodies->setCullingActive(false);
+                mRoot->addChild(mBodies);
                 mView->addChild(new PortalScene(liveScene), false);
                 mView->addChild(mRoot, true);
                 // Use the same shader uniforms and double-buffered state as the live scene.
@@ -614,6 +617,7 @@ namespace MWRender
         osg::observer_ptr<osg::Group> mParent;
         osg::ref_ptr<osg::Group> mSource;
         osg::ref_ptr<osg::MatrixTransform> mCopy;
+        osg::ref_ptr<osg::Group> mCopyParent;
     };
 
     void PortalDefinition::validate() const
@@ -660,7 +664,8 @@ namespace MWRender
         remove(id);
         mScene->addChild(surface);
         mEntries.emplace(id,
-            Entry{ surface, destinationScene ? destinationScene->mView : nullptr, cell, destinationCell, definition,
+            Entry{ surface, destinationScene ? destinationScene->mView : nullptr,
+                destinationScene ? destinationScene->mBodies : nullptr, cell, destinationCell, definition,
                 [destinationScene](float dt, osg::FrameStamp* stamp, float nightEyeFactor) {
                     if (destinationScene)
                         destinationScene->update(dt, stamp, nightEyeFactor);
@@ -860,7 +865,7 @@ namespace MWRender
     bool Portals::hasContinuousPortals() const
     {
         return std::any_of(mEntries.begin(), mEntries.end(), [](const auto& item) {
-            return item.second.mDefinition.mContinuous && item.second.mDefinition.mWalkThrough;
+            return item.second.mDefinition.mWalkThrough;
         });
     }
 
@@ -870,7 +875,8 @@ namespace MWRender
         for (const auto& [id, other] : mEntries)
         {
             const auto& q = other.mDefinition;
-            if (&other != &entry && q.mContinuous && q.mWalkThrough && other.mCell == entry.mCell
+            if (&other != &entry && q.mWalkThrough && other.mCell == entry.mDestinationCell
+                && other.mDestinationCell == entry.mCell
                 && (q.mPosition - p.mDestination).length2() < 0.0001f
                 && (q.mDestination - p.mPosition).length2() < 0.0001f
                 && std::cos(q.mYaw - p.mDestinationYaw) > 0.99999f
@@ -965,7 +971,7 @@ namespace MWRender
     {
         for (auto& item : mStraddlers)
         {
-            mScene->removeChild(item->mCopy);
+            item->mCopyParent->removeChild(item->mCopy);
             osg::ref_ptr<osg::Group> parent;
             if (item->mParent.lock(parent))
             {
@@ -999,7 +1005,7 @@ namespace MWRender
             {
                 const auto& p = entry.mDefinition;
                 const auto* destination = continuousExit(entry);
-                if (entry.mCell != cell || !p.mContinuous || !p.mWalkThrough || !destination)
+                if (entry.mCell != ptr.getCell() || !p.mWalkThrough || !p.mTriangles.empty() || !destination)
                     continue;
                 const auto entrance = SceneUtil::portalFrame(p.mPosition, p.mYaw);
                 const auto inverse = osg::Matrix::inverse(entrance);
@@ -1017,24 +1023,18 @@ namespace MWRender
                 const auto half = SceneUtil::portalHalfExtents(
                     (bounds.mBoundingBox._max - bounds.mBoundingBox._min) * 0.5f, p.mYaw);
                 auto bodyCenter = center;
-                auto bodyHalf = half;
                 if (ptr.getClass().isActor())
                 {
                     const auto collisionHalf = MWBase::Environment::get().getWorld()->getHalfExtents(ptr);
                     bodyCenter = (ptr.getRefData().getPosition().asVec3()
                         + osg::Vec3f(0, 0, collisionHalf.z())) * inverse;
-                    const auto shape = Settings::game().mActorCollisionShapeType.get();
-                    const float bodyYaw = shape == DetourNavigator::CollisionShapeType::RotatingBox
-                        ? ptr.getRefData().getPosition().rot[2] : 0;
-                    bodyHalf = SceneUtil::portalBodyHalfExtents(collisionHalf, p.mYaw - bodyYaw,
-                        shape == DetourNavigator::CollisionShapeType::Cylinder);
                 }
                 // Ownership follows the collision body, not the animated bounds:
                 // leaning forward must not make both halves disappear early.
-                // Oversized world geometry must never be copied through an opening.
+                // Visual overlap is independent of the physics aperture-fit test.
                 if (!SceneUtil::portalBodyStraddles(bodyCenter.y(), center.y(), half.y())
-                    || !SceneUtil::portalFits(bodyCenter, bodyHalf, p.mSize)
-                    || !SceneUtil::portalFits(bodyCenter, bodyHalf, destination->mDefinition.mSize))
+                    || !SceneUtil::portalFits(bodyCenter, osg::Vec3f(), p.mSize)
+                    || !SceneUtil::portalFits(bodyCenter, osg::Vec3f(), destination->mDefinition.mSize))
                     continue;
                 auto item = std::make_unique<Straddler>();
                 item->mObject = node;
@@ -1059,7 +1059,9 @@ namespace MWRender
                 clipped->setCullCallback(new PortalBodyClip(osg::Plane(-plane.asVec4())));
                 clipped->addChild(new SceneUtil::PortalObjectView(node));
                 item->mCopy->addChild(clipped);
-                mScene->addChild(item->mCopy);
+                item->mCopyParent = entry.mDestinationBodies && !isVisible(entry.mDestinationCell, cell)
+                    ? entry.mDestinationBodies.get() : mScene;
+                item->mCopyParent->addChild(item->mCopy);
                 mStraddlers.push_back(std::move(item));
                 break;
             }

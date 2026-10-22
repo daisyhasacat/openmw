@@ -97,15 +97,20 @@ The retained render path restores actor masks and active skinning because ordina
 actor-distance processing uses the player's unrelated world coordinates. Mechanics,
 AI, and remote root-motion integration remain suspended.
 
-Cross-cell body splitting remains disabled: the trial destination-copy routing
-still produced a missing body section in the halfway-player screenshot. Existing
-same-cell third-person splitting is retained. First-person still uses hands and
-equipment rather than a full third-person body. These limitations are unresolved.
+Reciprocal rectangular walk-through pairs now split the third-person player model
+across retained cells. Source halves stay in the live scene; mapped halves are
+routed into the remote destination view (or live scene when appropriate). The
+visual split tests the collision center against the opening rather than requiring
+all collision extents to fit; collision traversal still performs its own fit checks.
+This keeps limbs and equipment extending across the boundary visible. Both halves
+share one skeleton and animation state. First-person still uses hands/equipment,
+not a separate full third-person body.
 
-Validation: a vanilla Vos-to-Guild runtime screenshot shows Galbedir through the
-portal, and external-console samples show her idle track advancing while the Guild
-is inactive. The engine builds and all 50 selected regression tests pass. The test
-instance exited with status 0, and its isolated profile was removed.
+Validation: private vanilla Vos-to-Guild screenshots show a stopped, straddling
+third-person character from straight and oblique views. Crossing into the Guild,
+removing the pair and shutdown completed without frame errors (exit status 0).
+A regression test checks complementary half planes and matching view-space poses
+at large exterior coordinates. The prior remote NPC animation checks also remain.
 
 ## Required next engine changes, in dependency order
 
