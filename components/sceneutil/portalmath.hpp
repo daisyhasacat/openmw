@@ -64,6 +64,16 @@ namespace SceneUtil
         return t;
     }
 
+    // The eye can cross before (or remain behind after) the owning body. Render
+    // from the eye's space without moving the gameplay entity a second time.
+    inline std::optional<osg::Matrixd> portalCameraTransform(const osg::Vec3f& owner,
+        const osg::Vec3f& eye, const osg::Matrix& entrance, const osg::Matrix& exit, const osg::Vec2f& size)
+    {
+        if (!portalCrossing(owner, eye, entrance, size))
+            return std::nullopt;
+        return PortalTransform(entrance, exit).movement();
+    }
+
     inline osg::Plane portalExitPlane(const osg::Matrix& exit)
     {
         osg::Plane plane(osg::Vec3d(0, 1, 0), osg::Vec3d(0, 0, 0));

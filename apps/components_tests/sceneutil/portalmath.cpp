@@ -293,3 +293,71 @@ namespace
         EXPECT_NEAR((point - original).length(), 0, 1e-8);
     }
 }
+
+namespace
+{
+    TEST(PortalMath, EyeCanCrossBeforeBodyAndReverseWithoutDelay)
+    {
+        const auto entrance = SceneUtil::portalFrame({ 0, 0, 90 }, 0);
+        const auto exit = SceneUtil::portalFrame({ 1000, 400, 200 }, 0.8f);
+        const osg::Vec2f size(128, 180);
+        const osg::Vec3f owner(0, 2, 1);
+        const osg::Vec3f eye(0, -3, 130);
+        const auto mapped = SceneUtil::portalCameraTransform(owner, eye, entrance, exit, size);
+        ASSERT_TRUE(mapped);
+        EXPECT_FALSE(SceneUtil::portalCameraTransform(owner, { 0, 1, 130 }, entrance, exit, size));
+        EXPECT_FALSE(SceneUtil::portalCameraTransform(owner, { 0, 0, 130 }, entrance, exit, size));
+        // Merely backing the eye out switches back immediately; no timer or body transfer.
+        EXPECT_FALSE(SceneUtil::portalCameraTransform(owner, { 0, 3, 130 }, entrance, exit, size));
+        const osg::Vec3d expected = SceneUtil::PortalTransform(entrance, exit).point(osg::Vec3d(eye));
+        EXPECT_NEAR((osg::Vec3d(eye) * *mapped - expected).length(), 0, 1e-9);
+    }
+
+    TEST(PortalMath, EyeCanRemainBehindAfterBodyCrosses)
+    {
+        const auto entrance = SceneUtil::portalFrame({ 0, 0, 90 }, 0);
+        const auto exit = SceneUtil::portalFrame({ 1000, 400, 200 }, 0.8f);
+        const osg::Vec2f size(128, 180);
+        const SceneUtil::PortalTransform movement(entrance, exit);
+        const osg::Vec3d owner = movement.point({ 0, -2, 1 });
+        const osg::Vec3d eye = movement.point({ 0, 3, 130 });
+        const auto mapped = SceneUtil::portalCameraTransform(owner, eye, exit, entrance, size);
+        ASSERT_TRUE(mapped);
+        EXPECT_NEAR((eye * *mapped - osg::Vec3d(0, 3, 130)).length(), 0, 1e-4);
+        // Once both eye and body are on the destination side, use its ordinary view.
+        EXPECT_FALSE(SceneUtil::portalCameraTransform(owner,
+            movement.point({ 0, -3, 130 }), exit, entrance, size));
+    }
+
+    TEST(PortalMath, EyeMappingRequiresIntersectionInsideOpening)
+    {
+        const auto entrance = SceneUtil::portalFrame({}, 0);
+        const auto exit = SceneUtil::portalFrame({ 1000, 0, 0 }, 0);
+        EXPECT_FALSE(SceneUtil::portalCameraTransform({ 100, 1, 0 }, { 100, -1, 0 },
+            entrance, exit, { 128, 180 }));
+        EXPECT_FALSE(SceneUtil::portalCameraTransform({ 0, 1, 100 }, { 0, -1, 100 },
+            entrance, exit, { 128, 180 }));
+    }
+
+    TEST(PortalMath, EyeMappingPreservesPerspectiveAndFirstPersonEquipmentPose)
+    {
+        const auto entrance = SceneUtil::portalFrame({ 0, 0, 90 }, 0);
+        const auto exit = SceneUtil::portalFrame({ 1000, 400, 200 }, 0.8f);
+        const SceneUtil::PortalTransform movement(entrance, exit);
+        const osg::Vec3d eye(0, -3, 130), forward(0.2, -1, 0.3), up(0, 0, 1);
+        const auto sourceView = osg::Matrixd::lookAt(eye, eye + forward, up);
+        const auto mappedEye = movement.point(eye);
+        const auto destinationView = osg::Matrixd::lookAt(mappedEye,
+            mappedEye + movement.direction(forward), movement.direction(up));
+        const osg::Vec3d worldPoint(12, -80, 110);
+        EXPECT_NEAR((movement.point(worldPoint) * destinationView - worldPoint * sourceView).length(), 0, 1e-8);
+        const auto correction = osg::Matrixd::inverse(destinationView) * sourceView;
+        const auto handPose = osg::Matrixd::rotate(0.2, osg::Vec3d(1, 0, 0))
+            * osg::Matrixd::translate(8, -15, 110);
+        const auto expected = handPose * sourceView;
+        const auto actual = handPose * destinationView * correction;
+        for (unsigned row = 0; row < 4; ++row)
+            for (unsigned column = 0; column < 4; ++column)
+                EXPECT_NEAR(actual(row, column), expected(row, column), 1e-8);
+    }
+}

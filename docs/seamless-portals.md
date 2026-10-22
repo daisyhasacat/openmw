@@ -39,6 +39,18 @@ it is not a claim that the acceptance criteria have been met.
   invalid inputs, inverse render/simulation mappings, exact-plane stops,
   immediate reverse sweeps, high-speed sweeps, body fit and repeated round trips.
 
+## First-person eye crossing follow-up
+
+For paired same-cell continuous portals, the first-person view now maps through
+an opening when the eye and owning body lie on opposite sides. This is evaluated
+after the animated camera node updates, independently of body traversal. It also
+handles the eye remaining behind after the body crosses, and immediately backing
+out. The first-person equipment subgraph cancels this view-space change to retain
+its camera-relative pose. Unit tests cover eye/body ordering, aperture rejection,
+perspective and equipment matrix continuity. Live visual validation is still
+required; third-person camera obstruction rays and cross-cell eye ownership are
+not implemented by this change.
+
 ## Required next engine changes, in dependency order
 
 1. Introduce a simulation-space identity (cell/worldspace plus context) for physics,
@@ -78,7 +90,7 @@ The engine and tests must be built after every implementation change. Current
 unit coverage verifies mathematical invariants, not a complete gameplay system.
 The requested two-world live acceptance scene has not been verified in this
 iteration. Full cross-world traversal, simultaneous destination physics, NPC and
-projectile crossing, camera-plane ownership, first-person straddling, arbitrary
+projectile crossing, general camera-plane ownership, first-person straddling, arbitrary
 body orientations, portal audio, asynchronous context activation and recursive
 rendering are **still unsupported**. The ordinary cross-cell portal path still
 has loading/fade/teleport lifecycle behavior and must not be described as seamless.

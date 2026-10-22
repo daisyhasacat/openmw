@@ -111,6 +111,7 @@ namespace MWRender
         void setCollisionType(int collisionType) { mCollisionType = collisionType; }
 
         const osg::Matrixf& getViewMatrix() const { return mViewMatrix; }
+        const osg::Matrixd& getFirstPersonViewCorrection() const { return mFirstPersonViewCorrection; }
         const osg::Matrixf& getProjectionMatrix() const { return mProjectionMatrix; }
 
     private:
@@ -141,6 +142,7 @@ namespace MWRender
         bool mLockPitch = false, mLockYaw = false;
         osg::Vec3d mPosition;
         osg::Matrixf mViewMatrix;
+        osg::Matrixd mFirstPersonViewCorrection;
         osg::Matrixf mProjectionMatrix;
 
         float mCameraDistance, mPreferredCameraDistance;

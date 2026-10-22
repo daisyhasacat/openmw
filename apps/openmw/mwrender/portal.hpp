@@ -87,6 +87,8 @@ namespace MWRender
             const osg::Vec3f& to, const osg::Vec3f& centerOffset, const osg::Vec3f& halfExtents,
             bool cylindrical = false, float boundsYaw = 0) const;
         bool hasContinuousPortals() const;
+        std::optional<osg::Matrixd> cameraTransform(const MWWorld::CellStore* cell,
+            const osg::Vec3f& owner, const osg::Vec3f& eye) const;
 
     private:
         struct Entry

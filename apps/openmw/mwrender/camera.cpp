@@ -19,6 +19,8 @@
 #include "../mwphysics/raycasting.hpp"
 
 #include "npcanimation.hpp"
+#include "portal.hpp"
+#include "renderingmanager.hpp"
 
 namespace
 {
@@ -123,6 +125,24 @@ namespace MWRender
             // TODO: detach camera from OSG animation and get rid of this hack.
             osg::Vec3d recalculatedTrackedPosition = calculateTrackedPosition();
             pos = calculateFirstPersonPosition(recalculatedTrackedPosition);
+        }
+        const osg::Matrixd ownerView = osg::Matrixd::lookAt(pos, pos + forward, up);
+        mFirstPersonViewCorrection.makeIdentity();
+        if (mMode == Mode::FirstPerson && mTrackingPtr.isInCell())
+        {
+            const auto world = MWBase::Environment::get().getWorld();
+            const auto transform = world->getRenderingManager()->getPortals().cameraTransform(
+                mTrackingPtr.getCell(), mTrackingPtr.getRefData().getPosition().asVec3(), osg::Vec3f(pos));
+            if (transform)
+            {
+                pos = pos * *transform;
+                forward = osg::Matrixd::transform3x3(forward, *transform);
+                up = osg::Matrixd::transform3x3(up, *transform);
+                const osg::Matrixd eyeView = osg::Matrixd::lookAt(pos, pos + forward, up);
+                // First-person hands remain attached to the authoritative actor.
+                // Cancel the view-space change for that subgraph during culling.
+                mFirstPersonViewCorrection = osg::Matrixd::inverse(eyeView) * ownerView;
+            }
         }
         cam->setViewMatrixAsLookAt(pos, pos + forward, up);
         mViewMatrix = cam->getViewMatrix();

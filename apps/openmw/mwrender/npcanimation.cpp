@@ -1,4 +1,5 @@
 #include "npcanimation.hpp"
+#include "camera.hpp"
 
 #include <osg/Depth>
 #include <osg/MatrixTransform>
@@ -384,6 +385,11 @@ namespace MWRender
         void operator()(osg::Node* node, osg::NodeVisitor* nv) override
         {
             osgUtil::CullVisitor* cv = static_cast<osgUtil::CullVisitor*>(nv);
+            const auto& correction = mRenderingManager->getCamera()->getFirstPersonViewCorrection();
+            const bool mappedEye = !correction.isIdentity();
+            if (mappedEye)
+                cv->pushModelViewMatrix(new osg::RefMatrix(*cv->getModelViewMatrix() * correction),
+                    osg::Transform::ABSOLUTE_RF);
             float fov, aspect, zNear, zFar;
             if (cv->getProjectionMatrix()->getPerspective(fov, aspect, zNear, zFar) && std::abs(fov - mFov) > 0.001)
             {
@@ -410,6 +416,8 @@ namespace MWRender
             }
             else
                 traverse(node, nv);
+            if (mappedEye)
+                cv->popModelViewMatrix();
         }
 
     private:
@@ -544,6 +552,9 @@ namespace MWRender
         if (is1stPerson)
         {
             mObjectRoot->setNodeMask(Mask_FirstPerson);
+            // The portal-mapped eye can be far from the authoritative skeleton.
+            // Reach the view correction callback before testing equipment bounds.
+            mObjectRoot->setCullingActive(false);
             mObjectRoot->addCullCallback(new OverrideFieldOfViewCallback(
                 mFirstPersonFieldOfView, MWBase::Environment::get().getWorld()->getRenderingManager()));
         }

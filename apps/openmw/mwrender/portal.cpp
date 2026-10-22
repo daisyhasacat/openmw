@@ -900,6 +900,28 @@ namespace MWRender
             crossed ? warp : osg::Matrix::identity(), crossed, false, std::move(vertices), std::move(startVertices) };
     }
 
+    std::optional<osg::Matrixd> Portals::cameraTransform(const MWWorld::CellStore* cell,
+        const osg::Vec3f& owner, const osg::Vec3f& eye) const
+    {
+        std::optional<osg::Matrixd> result;
+        float earliest = 2;
+        for (const auto& [id, entry] : mEntries)
+        {
+            const auto& p = entry.mDefinition;
+            if (entry.mCell != cell || !p.mContinuous || !p.mWalkThrough || !continuousExit(entry))
+                continue;
+            const auto entrance = SceneUtil::portalFrame(p.mPosition, p.mYaw);
+            const auto hit = SceneUtil::portalCrossing(owner, eye, entrance, p.mSize);
+            if (hit && *hit < earliest)
+            {
+                earliest = *hit;
+                result = SceneUtil::portalCameraTransform(owner, eye, entrance,
+                    SceneUtil::portalFrame(p.mDestination, p.mDestinationYaw), p.mSize);
+            }
+        }
+        return result;
+    }
+
     void Portals::clearStraddlers()
     {
         for (auto& item : mStraddlers)
