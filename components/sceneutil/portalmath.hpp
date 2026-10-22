@@ -74,6 +74,14 @@ namespace SceneUtil
         return PortalTransform(entrance, exit).movement();
     }
 
+    // Smoothly remove the third-person vertical offset near an opening, then
+    // restore it as the eye clears the plane. No frame-count or traversal timer.
+    inline double portalCameraHeightBlend(double eyeDistance, double approachDistance)
+    {
+        const double t = std::clamp(std::abs(eyeDistance) / std::max(approachDistance, 1.0), 0.0, 1.0);
+        return t * t * (3.0 - 2.0 * t);
+    }
+
     inline osg::Plane portalExitPlane(const osg::Matrix& exit)
     {
         osg::Plane plane(osg::Vec3d(0, 1, 0), osg::Vec3d(0, 0, 0));

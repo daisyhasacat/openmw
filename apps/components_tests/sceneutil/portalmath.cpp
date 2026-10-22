@@ -437,3 +437,23 @@ namespace
         }
     }
 }
+
+namespace
+{
+    TEST(PortalMath, ThirdPersonHeightTracksEyeAcrossBodyTransfer)
+    {
+        // Before body transfer the trailing eye is on the entrance's positive
+        // side. After transfer the reciprocal portal sees its negative distance.
+        // Changing owner cell must not change camera height.
+        for (const double distance : { 192.0, 96.0, 24.0, 0.01, 0.0 })
+            EXPECT_DOUBLE_EQ(SceneUtil::portalCameraHeightBlend(distance, 192),
+                SceneUtil::portalCameraHeightBlend(-distance, 192));
+        EXPECT_DOUBLE_EQ(SceneUtil::portalCameraHeightBlend(0, 192), 0);
+        EXPECT_DOUBLE_EQ(SceneUtil::portalCameraHeightBlend(192, 192), 1);
+        EXPECT_DOUBLE_EQ(SceneUtil::portalCameraHeightBlend(384, 192), 1);
+        EXPECT_DOUBLE_EQ(SceneUtil::portalCameraHeightBlend(96, 192), 0.5);
+        // Flat tangents avoid a vertical jerk at the opening and at full height.
+        EXPECT_LT(SceneUtil::portalCameraHeightBlend(0.01, 192), 1e-8);
+        EXPECT_LT(1 - SceneUtil::portalCameraHeightBlend(191.99, 192), 1e-8);
+    }
+}

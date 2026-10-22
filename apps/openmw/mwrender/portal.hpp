@@ -95,7 +95,11 @@ namespace MWRender
         std::vector<Destination> destinations() const;
         bool hasContinuousPortals() const;
         std::optional<osg::Matrixd> cameraTransform(const MWWorld::CellStore* cell,
-            const osg::Vec3f& owner, const osg::Vec3f& eye) const;
+            const osg::Vec3f& owner, const osg::Vec3f& eye, MWWorld::CellStore** eyeCell = nullptr,
+            float* crossing = nullptr) const;
+        double cameraHeightBlend(const MWWorld::CellStore* cell, const osg::Vec3f& owner,
+            const osg::Vec3f& eye, double approachDistance) const;
+        void setCameraCell(const MWWorld::CellStore* cell);
 
     private:
         struct Entry

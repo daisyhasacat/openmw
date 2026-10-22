@@ -1619,6 +1619,8 @@ namespace MWWorld
         float duration, Misc::FrameClock::time_point statsEpoch, unsigned int frameNumber, Misc::FrameStats& stats)
     {
         const Ptr player = getPlayerPtr();
+        mRendering->restoreCellEnvironment(*player.getCell());
+        adjustSky();
         const CellStore* sourceCell = player.getCell();
         const osg::Vec3f previous = player.getRefData().getPosition().asVec3();
         processDoors(duration);

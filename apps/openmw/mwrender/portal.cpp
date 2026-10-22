@@ -946,25 +946,65 @@ namespace MWRender
     }
 
     std::optional<osg::Matrixd> Portals::cameraTransform(const MWWorld::CellStore* cell,
-        const osg::Vec3f& owner, const osg::Vec3f& eye) const
+        const osg::Vec3f& owner, const osg::Vec3f& eye, MWWorld::CellStore** eyeCell, float* crossing) const
     {
+        if (eyeCell)
+            *eyeCell = const_cast<MWWorld::CellStore*>(cell);
         std::optional<osg::Matrixd> result;
         float earliest = 2;
         for (const auto& [id, entry] : mEntries)
         {
             const auto& p = entry.mDefinition;
-            if (entry.mCell != cell || !p.mContinuous || !p.mWalkThrough || !continuousExit(entry))
+            if (entry.mCell != cell || !p.mWalkThrough || !continuousExit(entry))
                 continue;
             const auto entrance = SceneUtil::portalFrame(p.mPosition, p.mYaw);
             const auto hit = SceneUtil::portalCrossing(owner, eye, entrance, p.mSize);
             if (hit && *hit < earliest)
             {
                 earliest = *hit;
+                if (crossing)
+                    *crossing = *hit;
+                if (eyeCell)
+                    *eyeCell = entry.mDestinationCell;
                 result = SceneUtil::portalCameraTransform(owner, eye, entrance,
                     SceneUtil::portalFrame(p.mDestination, p.mDestinationYaw), p.mSize);
             }
         }
         return result;
+    }
+
+    double Portals::cameraHeightBlend(const MWWorld::CellStore* cell, const osg::Vec3f& owner,
+        const osg::Vec3f& eye, double approachDistance) const
+    {
+        double blend = 1;
+        for (const auto& [id, entry] : mEntries)
+        {
+            const auto& p = entry.mDefinition;
+            if (entry.mCell != cell || !p.mWalkThrough || !continuousExit(entry))
+                continue;
+            const auto inverse = osg::Matrix::inverse(SceneUtil::portalFrame(p.mPosition, p.mYaw));
+            const auto body = owner * inverse;
+            const auto camera = eye * inverse;
+            // Ignore openings beside the camera path or behind both body and eye.
+            if (std::abs(body.x()) > p.mSize.x() * .5f || std::abs(camera.x()) > p.mSize.x() * .5f
+                || body.y() < 0 || (camera.y() > approachDistance && body.y() > approachDistance))
+                continue;
+            blend = std::min(blend, SceneUtil::portalCameraHeightBlend(camera.y(), approachDistance));
+        }
+        return blend;
+    }
+
+    void Portals::setCameraCell(const MWWorld::CellStore* cell)
+    {
+        for (auto& [id, entry] : mEntries)
+        {
+            entry.mSurface->setNodeMask(isVisible(entry.mCell, cell) ? Mask_Portal : 0);
+            if (entry.mDestinationView)
+                entry.mDestinationView->setSingleChildOn(isVisible(entry.mDestinationCell, cell) ? 0 : 1);
+        }
+        const auto rendering = MWBase::Environment::get().getWorld()->getRenderingManager();
+        for (const auto* active : mActiveCells)
+            rendering->setCellVisible(active, isVisible(active, cell));
     }
 
     void Portals::clearStraddlers()

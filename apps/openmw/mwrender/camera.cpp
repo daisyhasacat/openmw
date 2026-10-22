@@ -11,6 +11,7 @@
 #include "../mwbase/world.hpp"
 
 #include "../mwworld/class.hpp"
+#include "../mwworld/cellstore.hpp"
 #include "../mwworld/ptr.hpp"
 #include "../mwworld/refdata.hpp"
 
@@ -128,11 +129,12 @@ namespace MWRender
         }
         const osg::Matrixd ownerView = osg::Matrixd::lookAt(pos, pos + forward, up);
         mFirstPersonViewCorrection.makeIdentity();
-        if (mMode == Mode::FirstPerson && mTrackingPtr.isInCell())
+        MWWorld::CellStore* eyeCell = mTrackingPtr.isInCell() ? mTrackingPtr.getCell() : nullptr;
+        if ((mMode == Mode::FirstPerson || mMode == Mode::ThirdPerson) && eyeCell)
         {
             const auto world = MWBase::Environment::get().getWorld();
             const auto transform = world->getRenderingManager()->getPortals().cameraTransform(
-                mTrackingPtr.getCell(), mTrackingPtr.getRefData().getPosition().asVec3(), osg::Vec3f(pos));
+                mTrackingPtr.getCell(), mTrackingPtr.getRefData().getPosition().asVec3(), osg::Vec3f(pos), &eyeCell);
             if (transform)
             {
                 pos = pos * *transform;
@@ -141,8 +143,17 @@ namespace MWRender
                 const osg::Matrixd eyeView = osg::Matrixd::lookAt(pos, pos + forward, up);
                 // First-person hands remain attached to the authoritative actor.
                 // Cancel the view-space change for that subgraph during culling.
-                mFirstPersonViewCorrection = osg::Matrixd::inverse(eyeView) * ownerView;
+                if (mMode == Mode::FirstPerson)
+                    mFirstPersonViewCorrection = osg::Matrixd::inverse(eyeView) * ownerView;
             }
+        }
+        if (eyeCell)
+        {
+            const auto world = MWBase::Environment::get().getWorld();
+            auto* rendering = world->getRenderingManager();
+            rendering->getPortals().setCameraCell(eyeCell);
+            rendering->restoreCellEnvironment(*eyeCell);
+            rendering->setSkyEnabled(eyeCell->isExterior() || eyeCell->getCell()->isQuasiExterior());
         }
         cam->setViewMatrixAsLookAt(pos, pos + forward, up);
         mViewMatrix = cam->getViewMatrix();
@@ -192,39 +203,73 @@ namespace MWRender
         constexpr float cameraObstacleLimit = 5.0f;
         constexpr float focalObstacleLimit = 10.f;
 
-        const auto* rayCasting = MWBase::Environment::get().getWorld()->getRayCasting();
+        const auto world = MWBase::Environment::get().getWorld();
+        const auto* rayCasting = world->getRayCasting();
+        const auto& portals = world->getRenderingManager()->getPortals();
+        const auto* cell = mTrackingPtr.isInCell() ? mTrackingPtr.getCell() : nullptr;
+        const auto castCamera = [&](const osg::Vec3f& from, const osg::Vec3f& to, float radius) {
+            float crossing = 0;
+            const auto transform
+                = cell ? portals.cameraTransform(cell, from, to, nullptr, &crossing) : std::nullopt;
+            if (!transform)
+                return rayCasting->castSphere(from, to, radius, mCollisionType);
 
-        // Adjust focal point to prevent clipping.
-        osg::Vec3d focalOffset = getFocalPointOffset();
-        osg::Vec3d focal = mTrackedPosition + focalOffset;
-        focalOffset.z() += 10.f; // Needed to avoid camera clipping through the ceiling because
-                                 // character's head can be a bit higher than the collision area.
-        double offsetLen = focalOffset.length();
-        if (offsetLen > 0)
-        {
-            MWPhysics::RayCastingResult result
-                = rayCasting->castSphere(focal - focalOffset, focal, focalObstacleLimit, mCollisionType);
+            // The trailing camera can still be in the entrance cell after the actor
+            // crosses. Check each part of the boom in its own world space.
+            const osg::Vec3f atPlane = from + (to - from) * crossing;
+            auto result = rayCasting->castSphere(from, atPlane, radius, mCollisionType);
+            if (result.mHit)
+                return result;
+            result = rayCasting->castSphere(atPlane * *transform, to * *transform, radius, mCollisionType);
             if (result.mHit)
             {
-                double adjustmentCoef
+                const auto inverse = osg::Matrixd::inverse(*transform);
+                result.mHitPos = result.mHitPos * inverse;
+                result.mHitNormal = osg::Matrixd::transform3x3(result.mHitNormal, inverse);
+            }
+            return result;
+        };
+
+        mCameraDistance = mPreferredCameraDistance;
+        const osg::Quat orient
+            = osg::Quat(mPitch + mExtraPitch, osg::Vec3d(1, 0, 0)) * osg::Quat(mYaw + mExtraYaw, osg::Vec3d(0, 0, 1));
+        osg::Vec3d offset = orient * osg::Vec3d(0.f, -mCameraDistance, 0.f);
+        osg::Vec3d focalOffset = getFocalPointOffset();
+        if (mMode == Mode::ThirdPerson && cell)
+        {
+            const double blend = portals.cameraHeightBlend(cell,
+                mTrackingPtr.getRefData().getPosition().asVec3(), mTrackedPosition + focalOffset + offset,
+                std::max(96.f, mPreferredCameraDistance));
+            // Keep the horizontal trailing distance. Lower the shoulder and pitched
+            // orbit to head level before collision checks, then restore them as the
+            // eye (rather than the actor) clears the opening.
+            focalOffset *= blend;
+            offset.z() *= blend;
+        }
+        osg::Vec3d focal = mTrackedPosition + focalOffset;
+        // The animated head can extend above the actor collision bounds.
+        focalOffset.z() += 10.f;
+        const double offsetLen = focalOffset.length();
+        if (offsetLen > 0)
+        {
+            const auto result = castCamera(focal - focalOffset, focal, focalObstacleLimit);
+            if (result.mHit)
+            {
+                const double adjustmentCoef
                     = -(result.mHitPos + result.mHitNormal * focalObstacleLimit - focal).length() / offsetLen;
                 focal += focalOffset * std::max(-1.0, adjustmentCoef);
             }
         }
 
-        // Adjust camera distance.
-        mCameraDistance = mPreferredCameraDistance;
-        osg::Quat orient
-            = osg::Quat(mPitch + mExtraPitch, osg::Vec3d(1, 0, 0)) * osg::Quat(mYaw + mExtraYaw, osg::Vec3d(0, 0, 1));
-        osg::Vec3d offset = orient * osg::Vec3d(0.f, -mCameraDistance, 0.f);
-        MWPhysics::RayCastingResult result
-            = rayCasting->castSphere(focal, focal + offset, cameraObstacleLimit, mCollisionType);
+        const auto result = castCamera(focal, focal + offset, cameraObstacleLimit);
         if (result.mHit)
         {
-            mCameraDistance = (result.mHitPos + result.mHitNormal * cameraObstacleLimit - focal).length();
-            offset = orient * osg::Vec3d(0.f, -mCameraDistance, 0.f);
+            const double length = offset.length();
+            const double distance = (result.mHitPos + result.mHitNormal * cameraObstacleLimit - focal).length();
+            const double fraction = length > 0 ? std::min(1.0, distance / length) : 0;
+            mCameraDistance *= fraction;
+            offset *= fraction;
         }
-
         mPosition = focal + offset;
     }
 
