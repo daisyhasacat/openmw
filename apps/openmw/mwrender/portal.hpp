@@ -70,7 +70,7 @@ namespace MWRender
             osg::Matrix mTransform;
         };
         std::optional<Crossing> cross(const MWWorld::CellStore* cell, const osg::Vec3f& from,
-            const osg::Vec3f& to, float height, float duration);
+            const osg::Vec3f& to, float height) const;
         // Same-cell movement, without an exit push, cooldown, or teleport event.
         // A rejected body fit returns the original position and an identity transform.
         struct ContinuousMovement
@@ -101,7 +101,6 @@ namespace MWRender
         osg::Group* mScene;
         Resource::ResourceSystem* mResources;
         Terrain::Storage* mTerrainStorage;
-        float mCooldown = 0;
         std::set<const MWWorld::CellStore*> mActiveCells;
         bool isVisible(const MWWorld::CellStore* cell, const MWWorld::CellStore* playerCell) const;
         std::map<std::string, Entry> mEntries;

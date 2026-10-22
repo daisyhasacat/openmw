@@ -791,11 +791,8 @@ namespace MWRender
     }
 
     std::optional<Portals::Crossing> Portals::cross(const MWWorld::CellStore* cell,
-        const osg::Vec3f& from, const osg::Vec3f& to, float height, float duration)
+        const osg::Vec3f& from, const osg::Vec3f& to, float height) const
     {
-        mCooldown = std::max(0.f, mCooldown - duration);
-        if (mCooldown > 0)
-            return std::nullopt;
         const Entry* selected = nullptr;
         float earliest = 2;
         const osg::Vec3f offset(0, 0, height);
@@ -817,9 +814,7 @@ namespace MWRender
         const auto& p = selected->mDefinition;
         const osg::Matrix exit = SceneUtil::portalFrame(p.mDestination, p.mDestinationYaw);
         const osg::Matrix warp = SceneUtil::portalViewTransform(exit, SceneUtil::portalFrame(p.mPosition, p.mYaw));
-        const osg::Vec3f normal = osg::Matrix::transform3x3(osg::Vec3f(0, 1, 0), exit);
-        mCooldown = 0.5f;
-        return Crossing{ selected->mDestinationCell, to * warp + normal * 8,
+        return Crossing{ selected->mDestinationCell, to * warp,
             p.mDestinationYaw + static_cast<float>(osg::PI) - p.mYaw, warp };
     }
 
@@ -1019,6 +1014,5 @@ namespace MWRender
             mScene->removeChild(entry.mSurface);
         mEntries.clear();
         mActiveCells.clear();
-        mCooldown = 0;
     }
 }

@@ -1490,10 +1490,15 @@ namespace MWWorld
         if (actor && sameSpace)
         {
             auto crossing = mRendering->getPortals().cross(sourceCell, previous,
-                currentPlayer.getRefData().getPosition().asVec3(), actor->getHalfExtents().z(), duration);
+                currentPlayer.getRefData().getPosition().asVec3(), actor->getHalfExtents().z());
             if (crossing)
             {
                 const osg::Vec3f inertia = osg::Matrix::transform3x3(actor->getInertialForce(), crossing->mTransform);
+                auto* camera = mRendering->getCamera();
+                const float cameraYaw = camera->getYaw();
+                const float cameraPitch = camera->getPitch();
+                const bool tracking = camera->getTrackingPtr() == currentPlayer
+                    && camera->getMode() != MWRender::Camera::Mode::Static;
                 ESM::Position position = currentPlayer.getRefData().getPosition();
                 for (int i = 0; i < 3; ++i)
                     position.pos[i] = crossing->mPosition[i];
@@ -1506,6 +1511,11 @@ namespace MWWorld
                 const Ptr moved = getPlayerPtr();
                 moveObject(moved, crossing->mPosition);
                 rotateObject(moved, position.asRotationVec3());
+                if (tracking)
+                {
+                    camera->setYaw(cameraYaw - crossing->mYaw, true);
+                    camera->setPitch(cameraPitch, true);
+                }
                 if (auto* movedActor = mPhysics->getActor(moved))
                     movedActor->setInertialForce(inertia);
                 MWBase::Environment::get().getLuaManager()->objectTeleported(moved);

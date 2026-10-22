@@ -1,6 +1,8 @@
 #ifndef OPENMW_COMPONENTS_SCENEUTIL_PORTALMATH_H
 #define OPENMW_COMPONENTS_SCENEUTIL_PORTALMATH_H
 
+#include "portaltransform.hpp"
+
 #include <osg/Matrix>
 #include <osg/Plane>
 #include <osg/Vec2>
@@ -13,13 +15,13 @@ namespace SceneUtil
 {
     inline osg::Matrix portalFrame(const osg::Vec3f& position, float yaw)
     {
-        return osg::Matrix::rotate(-yaw, osg::Vec3f(0, 0, 1)) * osg::Matrix::translate(position);
+        return PortalTransform::frame(osg::Vec3d(position), osg::Quat(-yaw, osg::Vec3d(0, 0, 1)));
     }
 
     // Transform destination-world geometry into entrance-world space. OSG uses row vectors.
     inline osg::Matrix portalViewTransform(const osg::Matrix& entrance, const osg::Matrix& exit)
     {
-        return osg::Matrix::inverse(exit) * osg::Matrix::rotate(osg::PI, osg::Vec3f(0, 0, 1)) * entrance;
+        return PortalTransform(entrance, exit).view();
     }
 
     inline bool portalContains(const osg::Vec2f& point, const std::vector<osg::Vec2f>& triangles)
@@ -49,7 +51,9 @@ namespace SceneUtil
         const osg::Matrix inverse = osg::Matrix::inverse(entrance);
         const osg::Vec3f a = from * inverse;
         const osg::Vec3f b = to * inverse;
-        if (a.y() <= 0 || b.y() > 0)
+        // A sweep ending exactly on the plane still belongs to the source. The next negative step crosses,
+        // including when the body starts on the plane. No time-based lockout or positional exit push is needed.
+        if (a.y() < 0 || b.y() >= 0)
             return std::nullopt;
         const float t = a.y() / (a.y() - b.y());
         const osg::Vec3f hit = a + (b - a) * t;

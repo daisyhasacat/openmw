@@ -1,5 +1,6 @@
 #include <components/sceneutil/portalmath.hpp>
 #include <osg/BoundingBox>
+#include <limits>
 #include <gtest/gtest.h>
 
 namespace
@@ -220,5 +221,75 @@ namespace
         EXPECT_FLOAT_EQ(bounds.xMax(), 2);
         EXPECT_FLOAT_EQ(bounds.zMin(), -4);
         EXPECT_FLOAT_EQ(bounds.zMax(), 4);
+    }
+}
+
+namespace
+{
+    TEST(PortalTransform, TiltedFramesPreservePoseAndVelocity)
+    {
+        const auto source = SceneUtil::PortalTransform::frame(osg::Vec3d(10000, -20000, 300),
+            osg::Quat(0.6, osg::Vec3d(1, 0, 0), -0.8, osg::Vec3d(0, 0, 1), 0.2, osg::Vec3d(0, 1, 0)));
+        const auto destination = SceneUtil::PortalTransform::frame(osg::Vec3d(-700, 400, 900),
+            osg::Quat(osg::PI / 2, osg::Vec3d(1, 0, 0)));
+        const SceneUtil::PortalTransform transform(source, destination);
+        const SceneUtil::PortalTransform reverse(destination, source);
+        const osg::Vec3d point = osg::Vec3d(12, -3, 40) * source;
+        const osg::Vec3d velocity(400, -600, 200);
+        EXPECT_NEAR((reverse.point(transform.point(point)) - point).length(), 0, 1e-9);
+        EXPECT_NEAR(transform.direction(velocity).length(), velocity.length(), 1e-9);
+        EXPECT_NEAR((reverse.direction(transform.direction(velocity)) - velocity).length(), 0, 1e-9);
+        const auto pose = osg::Matrixd::rotate(0.9, osg::Vec3d(0, 1, 0)) * osg::Matrixd::translate(point);
+        const auto restored = reverse.pose(transform.pose(pose));
+        for (unsigned row = 0; row < 4; ++row)
+            for (unsigned column = 0; column < 4; ++column)
+                EXPECT_NEAR(restored(row, column), pose(row, column), 1e-9);
+    }
+
+    TEST(PortalTransform, ViewAndMovementAreInverse)
+    {
+        const SceneUtil::PortalTransform transform(
+            SceneUtil::PortalTransform::frame(osg::Vec3d(10, 20, 30), osg::Quat(0.4, osg::Vec3d(1, 0, 0))),
+            SceneUtil::PortalTransform::frame(osg::Vec3d(-40, 50, 60), osg::Quat(0.8, osg::Vec3d(0, 1, 0))));
+        const auto identity = transform.movement() * transform.view();
+        for (unsigned row = 0; row < 4; ++row)
+            for (unsigned column = 0; column < 4; ++column)
+                EXPECT_NEAR(identity(row, column), row == column ? 1 : 0, 1e-12);
+    }
+
+    TEST(PortalTransform, RejectsInvalidOrientation)
+    {
+        EXPECT_THROW(SceneUtil::PortalTransform::frame({}, osg::Quat(0, 0, 0, 0)), std::invalid_argument);
+        EXPECT_THROW(SceneUtil::PortalTransform::frame(
+            osg::Vec3d(std::numeric_limits<double>::infinity(), 0, 0), osg::Quat()), std::invalid_argument);
+    }
+
+    TEST(PortalMath, ExactPlaneStopAndImmediateReverseNeedNoCooldown)
+    {
+        const auto source = SceneUtil::portalFrame(osg::Vec3f(0, 0, 0), 0);
+        const auto destination = SceneUtil::portalFrame(osg::Vec3f(100, 0, 0), 0);
+        const osg::Vec2f size(100, 200);
+        EXPECT_FALSE(SceneUtil::portalCrossing({ 0, 2, 0 }, { 0, 0, 0 }, source, size));
+        EXPECT_FALSE(SceneUtil::portalCrossing({ 0, 0, 0 }, { 0, 0, 0 }, source, size));
+        ASSERT_TRUE(SceneUtil::portalCrossing({ 0, 0, 0 }, { 0, -0.01f, 0 }, source, size));
+        const SceneUtil::PortalTransform transform(source, destination);
+        const osg::Vec3f atExit = transform.point(osg::Vec3d(0, -0.01, 0));
+        const osg::Vec3f backThrough = osg::Vec3f(0, -0.01f, 0) * destination;
+        EXPECT_TRUE(SceneUtil::portalCrossing(atExit, backThrough, destination, size));
+        // Mapped position is exactly the rigid transformation, with no extra exit-normal displacement.
+        EXPECT_NEAR((atExit - osg::Vec3f(100, 0.01f, 0)).length(), 0, 1e-5);
+    }
+
+    TEST(PortalMath, ManyRapidRoundTripsDoNotDrift)
+    {
+        const auto source = SceneUtil::PortalTransform::frame(osg::Vec3d(12, 30, 7), osg::Quat());
+        const auto destination = SceneUtil::PortalTransform::frame(
+            osg::Vec3d(3000, 40, -700), osg::Quat(0.7, osg::Vec3d(0, 0, 1)));
+        const SceneUtil::PortalTransform forward(source, destination), reverse(destination, source);
+        const osg::Vec3d original(18, -0.1, 13);
+        auto point = original;
+        for (unsigned i = 0; i < 1000; ++i)
+            point = reverse.point(forward.point(point));
+        EXPECT_NEAR((point - original).length(), 0, 1e-8);
     }
 }
