@@ -10,7 +10,7 @@ it is not a claim that the acceptance criteria have been met.
 | Subsystem | Actual entry points | Current constraint |
 | --- | --- | --- |
 | Simulation | `MWWorld::World::doPhysics`, `moveObject`; `MWPhysics::PhysicsSystem::stepSimulation`, `moveActors`; `MWPhysics::Actor` | Upright actor collision bodies; retained cross-world contexts have separate physics systems, with only the active context simulated. Portal handling happens after movement rather than splitting the collision sweep at the exact crossing time. |
-| Camera | `MWRender::Camera::updatePosition`, `calculateTrackedPosition`, `instantTransition`; first-person nodes in `NpcAnimation` | Third-person obstruction casts use the ordinary world's physics. A portal-aware camera must split those casts and maintain which side contains the eye independently of actor ownership. |
+| Camera | `MWRender::Camera::updatePosition`, `calculateTrackedPosition`, `instantTransition`; first-person nodes in `NpcAnimation` | Eye mapping and environment selection follow the camera independently of actor ownership. Third-person casts split and transform at the opening, but both parts still use the active physics context; obstruction in retained worlds needs context-specific queries. |
 | Scene lifecycle | `MWWorld::Scene::changeToInteriorCell`, `changeToExteriorCell`, `changeCellGrid`, `loadCell`, `unloadCell`, `changePlayerCell` | Interior change unloads all active cells, updates navigator bounds, blocks in a loading scope and fades. Exterior change also uses a grid centered on a single current worldspace. These paths cannot provide the requested continuity. |
 | Resource preload | `MWWorld::CellPreloader`, `Scene::preloadCell`, `preloadTerrain` | Caches meshes/terrain resources; it does not activate collision, physics actors, scripts, navigation or an independent environmental state. Completion is not proof that a destination can support an actor. |
 | Navigation | `DetourNavigator::Navigator::updateBounds`, `NavigatorImpl`, navmesh manager | Each retained context has its own navigator and worldspace bounds. Multiple simultaneously simulated spaces and portal pathfinding are not implemented. |
@@ -41,15 +41,36 @@ it is not a claim that the acceptance criteria have been met.
 
 ## First-person eye crossing follow-up
 
-For paired same-cell continuous portals, the first-person view now maps through
-an opening when the eye and owning body lie on opposite sides. This is evaluated
-after the animated camera node updates, independently of body traversal. It also
-handles the eye remaining behind after the body crosses, and immediately backing
-out. The first-person equipment subgraph cancels this view-space change to retain
-its camera-relative pose. Unit tests cover eye/body ordering, aperture rejection,
-perspective and equipment matrix continuity. Live visual validation is still
-required; third-person camera obstruction rays and cross-cell eye ownership are
-not implemented by this change.
+First-person camera mapping is evaluated from the animated eye independently of
+body traversal. It applies to visible walk-through entrances, including one-way
+portals; a reciprocal endpoint is not required for entering. The aperture test
+uses an eye-height anchor at the actor's horizontal position, so a feet-to-eye
+diagonal cannot incorrectly reject an eye that has crossed inside the opening.
+Mesh apertures use their triangles as well as their bounding rectangle.
+
+Third-person cameras retain their horizontal trailing offset, lower to head level
+near the opening, and regain their orbit height as the eye clears the plane. Camera
+collision casts split at the portal and map the remaining segment into the other
+space. Both segments still query the active physics context; complete obstruction
+handling across retained worlds needs context-specific queries. Reciprocal endpoints
+support an eye remaining behind after the body crosses.
+Cell visibility, environment and sky selection follow the eye's cell. First-person
+equipment retains its camera-relative pose through a view-space correction.
+
+Camera tests cover eye/body ordering, reversal, aperture rejection, the eye-height
+anchor, height continuity across body transfer, perspective and equipment matrices.
+When validating these changes, rebuild the executable being launched: source commits
+alone do not update `build-metal/OpenMW.app/Contents/MacOS/openmw`. A stale executable
+can continue exhibiting the old camera behavior even when these tests pass.
+
+The rebuilt executable passed 30 portal math, transform and object-view tests.
+An isolated vanilla runtime check in Balmora, Guild of Mages used the external
+console to place a one-way opening between the stationary actor and animated eye.
+The actor remained at X = -253.5 while the rendered view's inverse mapped the eye
+to destination X = 746.548, confirming eye transfer before actor ownership transfer.
+The test exited with status 0 and its temporary profile was removed. This verifies
+the rendered view transform; it is not a visual acceptance test of every portal
+placement, surrounding wall, or mod configuration.
 
 ## Retained cross-world cells
 
