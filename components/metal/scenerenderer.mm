@@ -29,6 +29,7 @@
 #include "depth.hpp"
 #include "frameallocator.hpp"
 #include "geometrycache.hpp"
+#include "readback.hpp"
 #include "sceneenvironment.hpp"
 #include "shaderlibrary.hpp"
 #include "texturecache.hpp"
@@ -550,34 +551,40 @@ namespace Metal
         if (image != nullptr && image->getDataType() == GL_UNSIGNED_BYTE
             && (image->getPixelFormat() == GL_RGBA || image->getPixelFormat() == GL_RGB))
         {
-            // Copy back to the CPU. Fill the image when the GPU is done; callers such as GlobalMap wait a couple of
-            // frames before reading it, as they would for OpenGL's draw thread.
+            // Match OSG's glReadPixels(viewport): GlobalMap copies this image at the viewport's offset into its
+            // CPU overlay. Reading the whole attachment here would overrun that destination at nonzero offsets.
+            const auto region = getReadbackRegion(width, height, viewport);
+            if (!region)
+                return;
+            const unsigned readbackWidth = region->mWidth;
+            const unsigned readbackHeight = region->mHeight;
             const GLenum pixelFormat = image->getPixelFormat();
-            image->allocateImage(static_cast<int>(width), static_cast<int>(height), 1, pixelFormat, GL_UNSIGNED_BYTE);
+            image->allocateImage(
+                static_cast<int>(readbackWidth), static_cast<int>(readbackHeight), 1, pixelFormat, GL_UNSIGNED_BYTE);
 
-            const NSUInteger bytesPerRow = width * 4;
-            id<MTLBuffer> readback = [mDevice newBufferWithLength:bytesPerRow * height
+            const NSUInteger bytesPerRow = readbackWidth * 4;
+            id<MTLBuffer> readback = [mDevice newBufferWithLength:bytesPerRow * readbackHeight
                                                           options:MTLResourceStorageModeShared];
             id<MTLBlitCommandEncoder> blit = [commandBuffer blitCommandEncoder];
             [blit copyFromTexture:target
                              sourceSlice:0
                              sourceLevel:0
-                            sourceOrigin:MTLOriginMake(0, 0, 0)
-                              sourceSize:MTLSizeMake(width, height, 1)
+                            sourceOrigin:MTLOriginMake(region->mX, region->mY, 0)
+                              sourceSize:MTLSizeMake(readbackWidth, readbackHeight, 1)
                                 toBuffer:readback
                        destinationOffset:0
                   destinationBytesPerRow:bytesPerRow
-                destinationBytesPerImage:bytesPerRow * height];
+                destinationBytesPerImage:bytesPerRow * readbackHeight];
             [blit endEncoding];
 
             osg::ref_ptr<osg::Image> destination = image;
             [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer>) {
                 const auto* source = static_cast<const std::uint8_t*>(readback.contents);
                 const unsigned channels = pixelFormat == GL_RGBA ? 4 : 3;
-                for (unsigned y = 0; y < height; ++y)
+                for (unsigned y = 0; y < readbackHeight; ++y)
                 {
                     std::uint8_t* row = destination->data(0, y);
-                    for (unsigned x = 0; x < width; ++x)
+                    for (unsigned x = 0; x < readbackWidth; ++x)
                         std::memcpy(row + x * channels, source + y * bytesPerRow + x * 4, channels);
                 }
                 destination->dirty();
