@@ -1,6 +1,7 @@
 local camera = require('openmw.camera')
 local core = require('openmw.core')
 local input = require('openmw.input')
+local nearby = require('openmw.nearby')
 local self = require('openmw.self')
 local ui = require('openmw.ui')
 local util = require('openmw.util')
@@ -272,10 +273,20 @@ end
 local function placePortal(index)
     -- Place in the view, including when the camera is orbiting independently of the player.
     local yaw = camera.getYaw() + camera.getExtraYaw()
-    local pitch = camera.getPitch() + camera.getExtraPitch()
-    local forward = util.transform.rotateZ(yaw)
-        * util.transform.rotateX(pitch) * util.vector3(0, 1, 0)
-    local position = camera.getPosition() + forward * 180
+    local forward = util.transform.rotateZ(yaw) * util.vector3(0, 1, 0)
+    local target = camera.getPosition() + forward * 180
+    -- Upright walk-through openings need their sill at foot level, not at
+    -- camera height minus half the opening height. Otherwise the body-fit
+    -- check correctly blocks the feet until the player jumps.
+    local feet = util.vector3(target.x, target.y, self.position.z)
+    local ground = nearby.castRay(feet + util.vector3(0, 0, defaultSize.y / 2),
+        feet - util.vector3(0, 0, defaultSize.y), {
+            collisionType = nearby.COLLISION_TYPE.World + nearby.COLLISION_TYPE.HeightMap,
+        })
+    if ground.hit and ground.hitNormal.z > 0.5 then
+        feet = ground.hitPos
+    end
+    local position = feet + util.vector3(0, 0, defaultSize.y / 2)
     local pair = getPair(currentPair)
     local other = pair[3 - index]
     if other and not other.surfaceObject and sameSpace(other.cell, self.cell)

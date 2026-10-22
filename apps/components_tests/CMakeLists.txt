@@ -20,6 +20,7 @@ file(GLOB UNITTEST_SRC_FILES
     lua/teststorage.cpp
     lua/testuicontent.cpp
     lua/testutilpackage.cpp
+    lua/testportalplacement.cpp
     lua/testyaml.cpp
 
     misc/compression.cpp
