@@ -4,6 +4,8 @@ include_directories(SYSTEM ${GMOCK_INCLUDE_DIRS})
 file(GLOB UNITTEST_SRC_FILES
     main.cpp
 
+    sdlutil/testmousecontrol.cpp
+
     esm/testfixedstring.cpp
     esm/testrefid.cpp
     esm/variant.cpp
@@ -90,6 +92,7 @@ file(GLOB UNITTEST_SRC_FILES
 
     vfs/testpathutil.cpp
 
+    sceneutil/attachwithoutscale.cpp
     sceneutil/osgacontroller.cpp
     sceneutil/userdata.cpp
 

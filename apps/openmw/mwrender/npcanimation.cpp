@@ -17,6 +17,7 @@
 #include <components/esm3/loadrace.hpp>
 #include <components/resource/resourcesystem.hpp>
 #include <components/resource/scenemanager.hpp>
+#include <components/sceneutil/attachwithoutscale.hpp>
 #include <components/sceneutil/depth.hpp>
 #include <components/sceneutil/keyframe.hpp>
 #include <components/sceneutil/lightcommon.hpp>
@@ -695,9 +696,18 @@ namespace MWRender
     }
 
     PartHolderPtr NpcAnimation::insertBoundedPart(VFS::Path::NormalizedView model, std::string_view bonename,
-        std::string_view bonefilter, bool enchantedGlow, osg::Vec4f* glowColor, bool isLight)
+        std::string_view bonefilter, bool enchantedGlow, osg::Vec4f* glowColor, bool isLight, bool unscaled)
     {
         osg::ref_ptr<osg::Node> attached = attach(model, bonename, bonefilter, isLight);
+        if (unscaled && attached->getNumParents() == 1)
+        {
+            osg::ref_ptr<osg::MatrixTransform> correction = new osg::MatrixTransform;
+            correction->setName("Player Weapon Scale");
+            correction->setUpdateCallback(new SceneUtil::AttachWithoutScale(mPtr.getRefData().getBaseNode()));
+            attached->getParent(0)->replaceChild(attached, correction);
+            correction->addChild(attached);
+            attached = correction;
+        }
         if (enchantedGlow)
             mGlowUpdater = SceneUtil::addEnchantedGlow(attached, mResourceSystem, *glowColor);
 
@@ -800,7 +810,8 @@ namespace MWRender
             // PRT_Hair seems to be the only type that breaks consistency and uses a filter that's different from the
             // attachment bone
             const std::string_view bonefilter = (type == ESM::PRT_Hair) ? std::string_view{ "hair" } : bonename;
-            mObjectParts[type] = insertBoundedPart(mesh, bonename, bonefilter, enchantedGlow, glowColor, isLight);
+            const bool unscaled = type == ESM::PRT_Weapon && mPtr == MWMechanics::getPlayer();
+            mObjectParts[type] = insertBoundedPart(mesh, bonename, bonefilter, enchantedGlow, glowColor, isLight, unscaled);
         }
         catch (std::exception& e)
         {

@@ -1,5 +1,7 @@
 #include "sdlinputwrapper.hpp"
 
+#include "mousecontrol.hpp"
+
 #include <components/debug/debuglog.hpp>
 #include <components/sdlutil/drawablesize.hpp>
 #include <components/settings/values.hpp>
@@ -294,11 +296,13 @@ namespace SDLUtil
                 break;
             case SDL_WINDOWEVENT_SHOWN:
             case SDL_WINDOWEVENT_RESTORED:
+                updateMouseSettings();
                 if (mWindowListener)
                     mWindowListener->windowVisibilityChange(true);
                 break;
             case SDL_WINDOWEVENT_HIDDEN:
             case SDL_WINDOWEVENT_MINIMIZED:
+                updateMouseSettings();
                 if (mWindowListener)
                     mWindowListener->windowVisibilityChange(false);
                 break;
@@ -318,6 +322,11 @@ namespace SDLUtil
     /// \brief Moves the mouse to the specified point within the viewport
     void InputWrapper::warpMouse(int x, int y)
     {
+        // Controller GUI navigation can request a warp even while another app owns the pointer.
+        // Check SDL's live state as well as the cached focus event before touching the system cursor.
+        if (!mWindowHasFocus
+            || !canControlMouse(SDL_GetWindowFlags(mSDLWindow), SDL_GetKeyboardFocus() == mSDLWindow))
+            return;
         SDL_WarpMouseInWindow(mSDLWindow, x, y);
         mWarpCompensate = true;
         mWarpX = static_cast<Uint16>(x);
@@ -347,12 +356,14 @@ namespace SDLUtil
 
     void InputWrapper::updateMouseSettings()
     {
-        mGrabPointer = mWantGrab && mMouseInWindow && mWindowHasFocus;
+        const bool active = mWindowHasFocus
+            && canControlMouse(SDL_GetWindowFlags(mSDLWindow), SDL_GetKeyboardFocus() == mSDLWindow);
+        mGrabPointer = mWantGrab && mMouseInWindow && active;
         SDL_SetWindowGrab(mSDLWindow, mGrabPointer && mAllowGrab ? SDL_TRUE : SDL_FALSE);
 
-        SDL_ShowCursor(mWantMouseVisible || !mWindowHasFocus);
+        SDL_ShowCursor(mWantMouseVisible || !active);
 
-        bool relative = mWantRelative && mMouseInWindow && mWindowHasFocus;
+        bool relative = mWantRelative && mMouseInWindow && active;
         if (mMouseRelative == relative)
             return;
 
