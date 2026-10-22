@@ -8,10 +8,14 @@ data="/absolute/path/to/openmw/files/lua_examples/world_portals"
 content=world_portals.omwscripts
 ```
 
-- **F8** places the first endpoint 180 units in front of you.
+- **F8** places the first endpoint 180 units in front of the camera.
 - **F9** places the second endpoint. You can travel to another cell first.
 - **F10** removes both endpoints.
 - **F11** toggles native traversal (the default) and the scripted Lua example.
+
+Placement follows the camera, including third-person orbit views. Move or look
+elsewhere before placing the second endpoint; overlapping endpoints are rejected.
+The first endpoint alone does not render an opening.
 
 Once both endpoints exist, walk through the front of either portal to emerge
 from the other. Position and facing are transformed. Endpoints survive travel
@@ -146,5 +150,6 @@ and fog to Metal independently of the entrance cell. The renderer retains its
 reversed depth mapping, including near-plane coverage for portal surfaces.
 
 The import was checked with the Metal build, portal math tests, and GLSL-to-MSL
-translation tests. Live portal appearance and traversal in Metal remain unverified.
+translation tests. Same-cell portal appearance and camera-based example placement were verified in a
+vanilla runtime test. Cross-cell appearance and traversal in Metal remain unverified.
 The existing experimental limitations described above still apply.

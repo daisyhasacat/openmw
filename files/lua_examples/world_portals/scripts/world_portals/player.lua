@@ -270,30 +270,32 @@ local function setPortalTransform(pairName, side, position, yaw, size, cell)
 end
 
 local function placePortal(index)
-    local yaw = self.rotation:getYaw()
-
-    local forward =
-        util.transform.rotateZ(yaw)
-        * util.vector3(0, 1, 0)
+    -- Place in the view, including when the camera is orbiting independently of the player.
+    local yaw = camera.getYaw() + camera.getExtraYaw()
+    local pitch = camera.getPitch() + camera.getExtraPitch()
+    local forward = util.transform.rotateZ(yaw)
+        * util.transform.rotateX(pitch) * util.vector3(0, 1, 0)
+    local position = camera.getPosition() + forward * 180
+    local pair = getPair(currentPair)
+    local other = pair[3 - index]
+    if other and not other.surfaceObject and sameSpace(other.cell, self.cell)
+        and (other.position + util.vector3(0, 0, voffset) - position):length() < defaultSize.x then
+        ui.showMessage('Portal endpoints overlap. Move or look elsewhere before placing the other endpoint.')
+        return
+    end
 
     setPortal(currentPair, index, {
         surfaceObject = false,
         cell = self.cell,
-
-        position =
-            self.position
-            + util.vector3(0, 0, 110)
-            + forward * 180,
-
+        -- openPair applies the configurable vertical offset to both endpoints.
+        position = position - util.vector3(0, 0, voffset),
         yaw = yaw + math.pi,
-
         size = defaultSize,
     })
 
-    ui.showMessage(
-        ('Portal %d placed in pair "%s".')
-            :format(index, currentPair)
-    )
+    local complete = pair[1] ~= nil and pair[2] ~= nil
+    ui.showMessage(('Portal %d placed in pair "%s". %s'):format(index, currentPair,
+        complete and 'Pair open.' or 'Place the other endpoint to open the pair.'))
 end
 
 ----------------------------------------------------------------
