@@ -672,7 +672,9 @@ namespace MWWorld
             cellsPositionsToLoad.emplace_back(x, y);
         });
 
-        Loading::Listener* loadingListener = MWBase::Environment::get().getWindowManager()->getLoadingScreen();
+        Loading::Listener silent;
+        Loading::Listener* loadingListener = mPreparingPortal ? &silent
+            : MWBase::Environment::get().getWindowManager()->getLoadingScreen();
         Loading::ScopedLoad load(loadingListener);
         loadingListener->setLabel("#{OMWEngine:LoadingExterior}");
         loadingListener->setProgressRange(refsToLoad);
@@ -694,7 +696,8 @@ namespace MWWorld
         navigatorUpdateGuard.reset();
 
         CellStore& current = mWorld.getWorldModel().getExterior(playerCellIndex);
-        MWBase::Environment::get().getWindowManager()->changeCell(&current);
+        if (!mPreparingPortal)
+            MWBase::Environment::get().getWindowManager()->changeCell(&current);
 
         if (changeEvent)
             mCellChanged = true;
@@ -928,6 +931,81 @@ namespace MWWorld
     const Scene::CellStoreCollection& Scene::getActiveCells() const
     {
         return mActiveCells;
+    }
+
+    bool Scene::isPortalCellReady(const CellStore& cell) const
+    {
+        return mActiveCells.contains(const_cast<CellStore*>(&cell));
+    }
+
+    void Scene::preparePortalCell(CellStore& cell, const osg::Vec3f& position)
+    {
+        mPreparingPortal = true;
+        try
+        {
+            mCurrentCell = &cell;
+            if (cell.isExterior())
+                changeCellGrid(position, cell.getCell()->getExteriorCellLocation(), false);
+            else
+            {
+                auto guard = mNavigator.makeUpdateGuard();
+                mNavigator.updateBounds(cell.getCell()->getWorldSpace(), std::nullopt, position, guard.get());
+                loadCell(cell, nullptr, false, position, guard.get());
+                mNavigator.update(position, guard.get());
+            }
+            mNavigator.wait(DetourNavigator::WaitConditionType::requiredTilesPresent, nullptr);
+            mCellLoaded = false;
+            mPreparingPortal = false;
+        }
+        catch (...)
+        {
+            mPreparingPortal = false;
+            throw;
+        }
+    }
+
+    void Scene::setPortalActive(bool active)
+    {
+        const auto mechanics = MWBase::Environment::get().getMechanicsManager();
+        const auto lua = MWBase::Environment::get().getLuaManager();
+        for (auto* cell : mActiveCells)
+        {
+            mRendering.setCellVisible(cell, active);
+            if (active)
+                mWorld.getLocalScripts().addCell(cell);
+            else
+            {
+                mWorld.getLocalScripts().clearCell(cell);
+                mechanics->drop(cell);
+                MWBase::Environment::get().getSoundManager()->stopSound(cell);
+            }
+            cell->forEach([&](const MWWorld::Ptr& ptr) {
+                if (!ptr.getRefData().getBaseNode())
+                    return true;
+                if (active)
+                {
+                    if (ptr.getClass().useAnim())
+                        mechanics->add(ptr);
+                    lua->objectAddedToScene(ptr);
+                }
+                else
+                    lua->objectRemovedFromScene(ptr);
+                return true;
+            });
+        }
+    }
+
+    void Scene::enterPreparedPortalCell(CellStore& cell, const ESM::Position& position)
+    {
+        if (!isPortalCellReady(cell))
+            throw std::logic_error("Portal destination is not fully activated");
+        mChangeCellGridRequest.reset();
+        changePlayerCell(cell, position, false);
+        mRendering.restoreCellEnvironment(cell);
+        mWorld.adjustSky();
+        mCellChanged = true;
+        mCellLoaded = false;
+        MWBase::Environment::get().getWindowManager()->changeCell(&cell);
     }
 
     void Scene::changeToInteriorCell(
@@ -1294,7 +1372,9 @@ namespace MWWorld
         if (!sync)
             return;
 
-        Loading::Listener* loadingListener = MWBase::Environment::get().getWindowManager()->getLoadingScreen();
+        Loading::Listener silent;
+        Loading::Listener* loadingListener = mPreparingPortal ? &silent
+            : MWBase::Environment::get().getWindowManager()->getLoadingScreen();
         Loading::ScopedLoad load(loadingListener);
 
         loadingListener->setLabel("#{OMWEngine:InitializingData}");

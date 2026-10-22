@@ -134,6 +134,14 @@ namespace MWPhysics
         }
     }
 
+    void Actor::changeScheduler(PhysicsTaskScheduler* scheduler)
+    {
+        mTaskScheduler->removeCollisionObject(mCollisionObject.get());
+        mTaskScheduler = scheduler;
+        addCollisionMask(getCollisionMask());
+        setStandingOnPtr(MWWorld::Ptr());
+    }
+
     void Actor::addCollisionMask(int collisionMask)
     {
         mTaskScheduler->addCollisionObject(mCollisionObject.get(), CollisionType_Actor, collisionMask);

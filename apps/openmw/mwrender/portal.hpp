@@ -86,6 +86,13 @@ namespace MWRender
         std::optional<ContinuousMovement> crossContinuous(const MWWorld::CellStore* cell, const osg::Vec3f& from,
             const osg::Vec3f& to, const osg::Vec3f& centerOffset, const osg::Vec3f& halfExtents,
             bool cylindrical = false, float boundsYaw = 0) const;
+        struct Destination
+        {
+            const MWWorld::CellStore* mSource;
+            MWWorld::CellStore* mCell;
+            osg::Vec3f mPosition;
+        };
+        std::vector<Destination> destinations() const;
         bool hasContinuousPortals() const;
         std::optional<osg::Matrixd> cameraTransform(const MWWorld::CellStore* cell,
             const osg::Vec3f& owner, const osg::Vec3f& eye) const;

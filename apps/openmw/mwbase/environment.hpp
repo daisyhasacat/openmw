@@ -45,7 +45,7 @@ namespace MWBase
 
         World* mWorld = nullptr;
         MWWorld::WorldModel* mWorldModel = nullptr;
-        MWWorld::Scene* mWorldScene = nullptr;
+        mutable MWWorld::Scene* mWorldScene = nullptr;
         MWWorld::ESMStore* mESMStore = nullptr;
         SoundManager* mSoundManager = nullptr;
         ScriptManager* mScriptManager = nullptr;
@@ -72,7 +72,9 @@ namespace MWBase
 
         void setWorld(World& value) { mWorld = &value; }
         void setWorldModel(MWWorld::WorldModel& value) { mWorldModel = &value; }
-        void setWorldScene(MWWorld::Scene& value) { mWorldScene = &value; }
+        // Portal context switches change the active scene while retaining the
+        // Environment and its other manager identities.
+        void setWorldScene(MWWorld::Scene& value) const { mWorldScene = &value; }
         void setESMStore(MWWorld::ESMStore& value) { mESMStore = &value; }
 
         void setSoundManager(SoundManager& value) { mSoundManager = &value; }

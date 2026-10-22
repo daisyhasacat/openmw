@@ -166,6 +166,12 @@ namespace MWRender
         return false;
     }
 
+    void Objects::setCellVisible(const MWWorld::CellStore* store, bool visible)
+    {
+        if (auto it = mCellSceneNodes.find(store); it != mCellSceneNodes.end())
+            it->second->setNodeMask(visible ? ~0u : 0u);
+    }
+
     void Objects::removeCell(const MWWorld::CellStore* store)
     {
         for (PtrAnimationMap::iterator iter = mObjects.begin(); iter != mObjects.end();)

@@ -818,6 +818,15 @@ namespace MWRender
             p.mDestinationYaw + static_cast<float>(osg::PI) - p.mYaw, warp };
     }
 
+    std::vector<Portals::Destination> Portals::destinations() const
+    {
+        std::vector<Destination> result;
+        for (const auto& [id, entry] : mEntries)
+            if (entry.mDefinition.mWalkThrough && entry.mCell != entry.mDestinationCell)
+                result.push_back({ entry.mCell, entry.mDestinationCell, entry.mDefinition.mDestination });
+        return result;
+    }
+
     bool Portals::hasContinuousPortals() const
     {
         return std::any_of(mEntries.begin(), mEntries.end(), [](const auto& item) {

@@ -164,6 +164,7 @@ namespace MWPhysics
         void removeProjectile(const int projectileId);
 
         void updatePtr(const MWWorld::Ptr& old, const MWWorld::Ptr& updated);
+        bool transferActor(const MWWorld::Ptr& actor, PhysicsSystem& destination);
 
         Actor* getActor(const MWWorld::Ptr& ptr);
         const Actor* getActor(const MWWorld::ConstPtr& ptr) const;

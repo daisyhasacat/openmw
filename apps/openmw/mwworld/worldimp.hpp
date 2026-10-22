@@ -2,6 +2,7 @@
 #define GAME_MWWORLD_WORLDIMP_H
 
 #include <memory>
+#include <map>
 
 #include <osg/ref_ptr>
 
@@ -109,6 +110,14 @@ namespace MWWorld
         std::unique_ptr<MWWorld::WeatherManager> mWeatherManager;
         std::unique_ptr<MWWorld::DateTimeManager> mTimeManager;
         std::unique_ptr<ProjectileManager> mProjectileManager;
+        struct PortalContext;
+        std::map<ESM::RefId, std::unique_ptr<PortalContext>> mPortalContexts;
+        osg::ref_ptr<osg::Group> mProjectileRoot;
+        void swapPortalContext(PortalContext& context);
+        void preparePortalContexts();
+        bool enterPortalContext(CellStore& cell, const ESM::Position& position);
+        void clearPortalContexts();
+
 
         bool mSky;
         bool mGodMode;

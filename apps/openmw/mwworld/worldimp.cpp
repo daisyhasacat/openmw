@@ -242,6 +242,145 @@ namespace MWWorld
         mSwimHeightScale = mStore.get<ESM::GameSetting>().find("fSwimHeightScale")->mValue.getFloat();
     }
 
+    struct World::PortalContext
+    {
+        std::unique_ptr<MWPhysics::PhysicsSystem> mPhysics;
+        std::unique_ptr<DetourNavigator::Navigator> mNavigator;
+        std::unique_ptr<Scene> mScene;
+        osg::ref_ptr<osg::Group> mProjectileRoot;
+        std::unique_ptr<ProjectileManager> mProjectiles;
+    };
+
+    void World::swapPortalContext(PortalContext& context)
+    {
+        mPhysics.swap(context.mPhysics);
+        mNavigator.swap(context.mNavigator);
+        mWorldScene.swap(context.mScene);
+        mProjectileRoot.swap(context.mProjectileRoot);
+        mProjectileManager.swap(context.mProjectiles);
+        mRendering->setNavigator(*mNavigator);
+        MWBase::Environment::get().setWorldScene(*mWorldScene);
+    }
+
+    void World::clearPortalContexts()
+    {
+        for (auto& [id, context] : mPortalContexts)
+        {
+            swapPortalContext(*context);
+            mWorldScene->clear();
+            mProjectileManager->clear();
+            swapPortalContext(*context);
+            mRendering->getLightRoot()->removeChild(context->mProjectileRoot);
+        }
+        mPortalContexts.clear();
+    }
+
+    void World::preparePortalContexts()
+    {
+        const auto player = getPlayerPtr();
+        if (!player.isInCell())
+            return;
+        const auto currentSpace = player.getCell()->getCell()->getWorldSpace();
+        const auto destinations = mRendering->getPortals().destinations();
+        std::set<ESM::RefId> referenced;
+        for (const auto& destination : destinations)
+        {
+            referenced.insert(destination.mSource->getCell()->getWorldSpace());
+            referenced.insert(destination.mCell->getCell()->getWorldSpace());
+        }
+        for (auto it = mPortalContexts.begin(); it != mPortalContexts.end();)
+        {
+            if (!referenced.contains(it->first))
+            {
+                swapPortalContext(*it->second);
+                mWorldScene->clear();
+                mProjectileManager->clear();
+                swapPortalContext(*it->second);
+                mRendering->getLightRoot()->removeChild(it->second->mProjectileRoot);
+                it = mPortalContexts.erase(it);
+            }
+            else
+                ++it;
+        }
+        for (const auto& destination : destinations)
+        {
+            const auto targetSpace = destination.mCell->getCell()->getWorldSpace();
+            if (destination.mSource->getCell()->getWorldSpace() != currentSpace || targetSpace == currentSpace
+                || mPortalContexts.contains(targetSpace))
+                continue;
+            auto context = std::make_unique<PortalContext>();
+            context->mPhysics = std::make_unique<MWPhysics::PhysicsSystem>(mResourceSystem,
+                std::make_unique<MWRender::DebugDrawer>(mRendering->getLightRoot()));
+            if (Settings::navigator().mEnable)
+            {
+                auto settings = DetourNavigator::makeSettingsFromSettingsManager(Debug::Warning);
+                settings.mRecast.mSwimHeightScale = mSwimHeightScale;
+                context->mNavigator = DetourNavigator::makeNavigator(settings, mUserDataPath);
+            }
+            else
+                context->mNavigator = DetourNavigator::makeNavigatorStub();
+            context->mScene = std::make_unique<Scene>(*this, *mRendering, context->mPhysics.get(), *context->mNavigator);
+            context->mProjectileRoot = new osg::Group;
+            mRendering->getLightRoot()->addChild(context->mProjectileRoot);
+            context->mProjectiles = std::make_unique<ProjectileManager>(context->mProjectileRoot,
+                mResourceSystem, mRendering.get(), context->mPhysics.get());
+            swapPortalContext(*context);
+            try
+            {
+                mWorldScene->preparePortalCell(*destination.mCell, destination.mPosition);
+                mWorldScene->setPortalActive(false);
+                mProjectileRoot->setNodeMask(0);
+            }
+            catch (...)
+            {
+                mWorldScene->clear();
+                swapPortalContext(*context);
+                mRendering->getLightRoot()->removeChild(context->mProjectileRoot);
+                mRendering->restoreCellEnvironment(*player.getCell());
+                adjustSky();
+                throw;
+            }
+            swapPortalContext(*context);
+            mRendering->restoreCellEnvironment(*player.getCell());
+            adjustSky();
+            mPortalContexts.emplace(targetSpace, std::move(context));
+            Log(Debug::Info) << "Portal destination fully loaded: " << destination.mCell->getCell()->getDescription();
+        }
+    }
+
+    bool World::enterPortalContext(CellStore& cell, const ESM::Position& position)
+    {
+        if (mWorldScene->isCellActive(cell))
+        {
+            removeContainerScripts(getPlayerPtr());
+            mWorldScene->enterPreparedPortalCell(cell, position);
+            addContainerScripts(getPlayerPtr(), &cell);
+            return true;
+        }
+        auto it = mPortalContexts.find(cell.getCell()->getWorldSpace());
+        if (it == mPortalContexts.end() || !it->second->mScene->isPortalCellReady(cell))
+            return false;
+        const auto player = getPlayerPtr();
+        const auto sourceSpace = player.getCell()->getCell()->getWorldSpace();
+        auto destination = std::move(it->second);
+        mPortalContexts.erase(it);
+        // Migrate the existing collision body, retaining movement state and shape.
+        if (!mPhysics->transferActor(player, *destination->mPhysics))
+            throw std::logic_error("Portal player collision body cannot be transferred");
+        removeContainerScripts(player);
+        mWorldScene->setPortalActive(false);
+        mProjectileRoot->setNodeMask(0);
+        swapPortalContext(*destination);
+        mWorldScene->setPortalActive(true);
+        mProjectileRoot->setNodeMask(~0u);
+        mWorldScene->enterPreparedPortalCell(cell, position);
+        addContainerScripts(getPlayerPtr(), &cell);
+        mCurrentWorldSpace = cell.getCell()->getNameId();
+        mPortalContexts.emplace(sourceSpace, std::move(destination));
+        Log(Debug::Info) << "Entered prepared portal cell: " << cell.getCell()->getDescription();
+        return true;
+    }
+
     void World::init(Debug::Level maxRecastLogLevel, osgViewer::Viewer* viewer, osg::ref_ptr<osg::Group> rootNode,
         const std::shared_ptr<SceneUtil::WorkQueue>& workQueue, SceneUtil::UnrefQueue& unrefQueue)
     {
@@ -261,8 +400,10 @@ namespace MWWorld
 
         mRendering = std::make_unique<MWRender::RenderingManager>(
             viewer, rootNode, mResourceSystem, workQueue, *mNavigator, mGroundcoverStore, unrefQueue);
+        mProjectileRoot = new osg::Group;
+        mRendering->getLightRoot()->addChild(mProjectileRoot);
         mProjectileManager = std::make_unique<ProjectileManager>(
-            mRendering->getLightRoot()->asGroup(), mResourceSystem, mRendering.get(), mPhysics.get());
+            mProjectileRoot, mResourceSystem, mRendering.get(), mPhysics.get());
         mRendering->preloadCommonAssets();
 
         mWeatherStore = std::make_unique<MWWorld::WeatherStore>();
@@ -368,6 +509,7 @@ namespace MWWorld
 
     void World::clear()
     {
+        clearPortalContexts();
         mWeatherManager->clear();
         mRendering->clear();
         mProjectileManager->clear();
@@ -507,6 +649,9 @@ namespace MWWorld
 
     World::~World()
     {
+        // Engine shutdown has already destroyed mechanics and GUI managers.
+        // Scene::clear needs those managers; only release retained resources here.
+        mPortalContexts.clear();
         // Must be cleared before mRendering is destroyed
         if (mProjectileManager)
             mProjectileManager->clear();
@@ -860,6 +1005,7 @@ namespace MWWorld
     void World::changeToInteriorCell(
         const std::string_view cellName, const ESM::Position& position, bool adjustPlayerPos, bool changeEvent)
     {
+        clearPortalContexts();
         mPhysics->clearQueuedMovement();
         mDiscardMovements = true;
 
@@ -883,6 +1029,7 @@ namespace MWWorld
         const MWWorld::Cell* destinationCell = getWorldModel().getCell(cellId).getCell();
         bool exteriorCell = destinationCell->isExterior();
 
+        clearPortalContexts();
         mPhysics->clearQueuedMovement();
         mDiscardMovements = true;
 
@@ -1503,11 +1650,13 @@ namespace MWWorld
                 for (int i = 0; i < 3; ++i)
                     position.pos[i] = crossing->mPosition[i];
                 position.rot[2] += crossing->mYaw;
-                auto& creatureStats = currentPlayer.getClass().getCreatureStats(currentPlayer);
-                creatureStats.land(true);
-                creatureStats.setTeleported(true);
-                mPlayer->setTeleported(true);
-                changeToCell(crossing->mCell->getCell()->getId(), position, false, sourceCell != crossing->mCell);
+                if (!enterPortalContext(*crossing->mCell, position))
+                {
+                    // Never turn an unready portal into conventional cell travel.
+                    // Retain the source-side position until collision is resident.
+                    moveObject(currentPlayer, previous);
+                    return;
+                }
                 const Ptr moved = getPlayerPtr();
                 moveObject(moved, crossing->mPosition);
                 rotateObject(moved, position.asRotationVec3());
@@ -1719,6 +1868,7 @@ namespace MWWorld
         mPhysics->debugDraw();
 
         mWorldScene->update(duration);
+        preparePortalContexts();
 
         mRendering->update(duration, paused);
 

@@ -65,6 +65,7 @@ namespace MWRender
         ///< \return found?
 
         void removeCell(const MWWorld::CellStore* store);
+        void setCellVisible(const MWWorld::CellStore* store, bool visible);
 
         /// Updates containing cell for object rendering data
         void updatePtr(const MWWorld::Ptr& old, const MWWorld::Ptr& cur);

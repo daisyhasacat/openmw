@@ -209,7 +209,7 @@ namespace MWRender
         , mRootNode(rootNode)
         , mResourceSystem(resourceSystem)
         , mWorkQueue(workQueue)
-        , mNavigator(navigator)
+        , mNavigator(&navigator)
         , mNightEyeFactor(0.f)
         // TODO: Near clip should not need to be bounded like this, but too small values break OSG shadow calculations
         // CPU-side. See issue: #6072
@@ -613,6 +613,23 @@ namespace MWRender
 
         mPostProcessor->getStateUpdater()->setSunPos(osg::Vec4f(position, 0.f), mNight);
         mPostProcessor->getStateUpdater()->setSunVec(osg::Vec4f(-sunlightPos, 0.f));
+    }
+
+    void RenderingManager::setCellVisible(const MWWorld::CellStore* cell, bool visible)
+    {
+        mObjects->setCellVisible(cell, visible);
+    }
+
+    void RenderingManager::restoreCellEnvironment(const MWWorld::CellStore& cell)
+    {
+        enableTerrain(cell.isExterior(), cell.getCell()->getWorldSpace());
+        mWater->changeCell(&cell);
+        setWaterEnabled(cell.getCell()->hasWater() || cell.isExterior());
+        setWaterHeight(cell.getWaterLevel());
+        configureFog(*cell.getCell());
+        if (!cell.isExterior() && !cell.getCell()->isQuasiExterior())
+            configureAmbient(*cell.getCell());
+        mPostProcessor->setExteriorFlag(cell.isExterior() || cell.getCell()->isQuasiExterior());
     }
 
     void RenderingManager::addCell(const MWWorld::CellStore* store)
@@ -1659,7 +1676,7 @@ namespace MWRender
     void RenderingManager::updateActorPath(const MWWorld::ConstPtr& actor, const std::deque<osg::Vec3f>& path,
         const DetourNavigator::AgentBounds& agentBounds, const osg::Vec3f& start, const osg::Vec3f& end) const
     {
-        mActorsPaths->update(actor, path, agentBounds, start, end, mNavigator.getSettings());
+        mActorsPaths->update(actor, path, agentBounds, start, end, mNavigator->getSettings());
     }
 
     void RenderingManager::removeActorPath(const MWWorld::ConstPtr& actor) const
@@ -1677,7 +1694,7 @@ namespace MWRender
         if (!mNavMesh->isEnabled())
             return;
 
-        const auto navMeshes = mNavigator.getNavMeshes();
+        const auto navMeshes = mNavigator->getNavMeshes();
 
         auto it = navMeshes.begin();
         for (std::size_t i = 0; it != navMeshes.end() && i < mNavMeshNumber; ++i)
@@ -1690,7 +1707,7 @@ namespace MWRender
         {
             try
             {
-                mNavMesh->update(it->second, mNavMeshNumber, mNavigator.getSettings());
+                mNavMesh->update(it->second, mNavMeshNumber, mNavigator->getSettings());
             }
             catch (const std::exception& e)
             {
@@ -1704,7 +1721,7 @@ namespace MWRender
         if (!mRecastMesh->isEnabled())
             return;
 
-        mRecastMesh->update(mNavigator.getRecastMeshTiles(), mNavigator.getSettings());
+        mRecastMesh->update(mNavigator->getRecastMeshTiles(), mNavigator->getSettings());
     }
 
     void RenderingManager::setActiveGrid(const osg::Vec4i& grid)

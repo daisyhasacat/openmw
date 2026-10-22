@@ -133,6 +133,9 @@ namespace MWRender
         double getReferenceTime() const;
 
         SceneUtil::LightManager* getLightRoot();
+        void setNavigator(DetourNavigator::Navigator& navigator) { mNavigator = &navigator; }
+        void setCellVisible(const MWWorld::CellStore* cell, bool visible);
+        void restoreCellEnvironment(const MWWorld::CellStore& cell);
 
         void setNightEyeFactor(float factor);
 
@@ -325,7 +328,7 @@ namespace MWRender
 
         std::shared_ptr<SceneUtil::Light> mSunLight;
 
-        DetourNavigator::Navigator& mNavigator;
+        DetourNavigator::Navigator* mNavigator;
         std::unique_ptr<NavMesh> mNavMesh;
         std::size_t mNavMeshNumber = 0;
         std::unique_ptr<ActorsPaths> mActorsPaths;

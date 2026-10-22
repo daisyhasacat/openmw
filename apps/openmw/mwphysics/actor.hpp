@@ -145,6 +145,7 @@ namespace MWPhysics
         bool isActive() const { return mActive; }
 
         void setActive(bool value) { mActive = value; }
+        void changeScheduler(PhysicsTaskScheduler* scheduler);
 
         DetourNavigator::CollisionShapeType getCollisionShapeType() const { return mCollisionShapeType; }
 

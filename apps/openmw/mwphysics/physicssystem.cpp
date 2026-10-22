@@ -520,6 +520,22 @@ namespace MWPhysics
             mProjectiles.erase(foundProjectile);
     }
 
+    bool PhysicsSystem::transferActor(const MWWorld::Ptr& ptr, PhysicsSystem& destination)
+    {
+        auto it = mActors.find(ptr.mRef);
+        if (it == mActors.end() || destination.mActors.contains(ptr.mRef))
+            return false;
+        // Both schedulers must release pending simulations before the body
+        // changes collision worlds. Their jobs can retain a shared actor handle.
+        mTaskScheduler->resetSimulation(mActors);
+        destination.mTaskScheduler->resetSimulation(destination.mActors);
+        auto actor = it->second;
+        actor->changeScheduler(destination.mTaskScheduler.get());
+        destination.mActors.emplace(ptr.mRef, std::move(actor));
+        mActors.erase(it);
+        return true;
+    }
+
     void PhysicsSystem::updatePtr(const MWWorld::Ptr& old, const MWWorld::Ptr& updated)
     {
         if (auto foundObject = mObjects.find(old.mRef); foundObject != mObjects.end())

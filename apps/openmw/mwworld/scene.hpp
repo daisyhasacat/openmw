@@ -92,6 +92,7 @@ namespace MWWorld
         CellStoreCollection mActiveCells;
         bool mCellChanged;
         bool mCellLoaded = false;
+        bool mPreparingPortal = false;
         MWWorld::World& mWorld;
         MWPhysics::PhysicsSystem* mPhysics;
         MWRender::RenderingManager& mRendering;
@@ -148,6 +149,10 @@ namespace MWWorld
             DetourNavigator::Navigator& navigator);
 
         ~Scene();
+        void preparePortalCell(CellStore& cell, const osg::Vec3f& position);
+        void setPortalActive(bool active);
+        void enterPreparedPortalCell(CellStore& cell, const ESM::Position& position);
+        bool isPortalCellReady(const CellStore& cell) const;
 
         void reloadTerrain();
 
