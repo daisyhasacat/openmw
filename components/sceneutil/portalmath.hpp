@@ -64,6 +64,14 @@ namespace SceneUtil
         return t;
     }
 
+    // First-person aperture tests use a horizontal eye-height segment. Using
+    // the actor's feet can put the intersection below a raised opening even
+    // though the animated eye is already through it.
+    inline osg::Vec3f portalCameraOwnerAtEyeHeight(const osg::Vec3f& owner, const osg::Vec3f& eye)
+    {
+        return { owner.x(), owner.y(), eye.z() };
+    }
+
     // The eye can cross before (or remain behind after) the owning body. Render
     // from the eye's space without moving the gameplay entity a second time.
     inline std::optional<osg::Matrixd> portalCameraTransform(const osg::Vec3f& owner,

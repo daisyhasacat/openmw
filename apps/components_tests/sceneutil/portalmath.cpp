@@ -457,3 +457,26 @@ namespace
         EXPECT_LT(1 - SceneUtil::portalCameraHeightBlend(191.99, 192), 1e-8);
     }
 }
+
+namespace
+{
+    TEST(PortalMath, FirstPersonCrossingTestsOpeningAtEyeHeight)
+    {
+        const auto entrance = SceneUtil::portalFrame({ 0, 0, 100 }, 0.6f);
+        const auto exit = SceneUtil::portalFrame({ 1000, 400, 200 }, -0.3f);
+        const osg::Vec3f feet = osg::Vec3f(0, 1, -100) * entrance;
+        const osg::Vec3f eye = osg::Vec3f(0, -3, 30) * entrance;
+        const osg::Vec2f size(128, 100);
+        // The feet-to-eye diagonal intersects below the aperture.
+        EXPECT_FALSE(SceneUtil::portalCameraTransform(feet, eye, entrance, exit, size));
+        const auto anchor = SceneUtil::portalCameraOwnerAtEyeHeight(feet, eye);
+        const auto mapped = SceneUtil::portalCameraTransform(anchor, eye, entrance, exit, size);
+        ASSERT_TRUE(mapped);
+        EXPECT_NEAR((osg::Vec3d(eye) * *mapped
+            - SceneUtil::PortalTransform(entrance, exit).point(osg::Vec3d(eye))).length(), 0, 1e-8);
+        // Reversing before the body transfers restores the entrance view immediately.
+        const osg::Vec3f backedOut = osg::Vec3f(0, 1, 30) * entrance;
+        EXPECT_FALSE(SceneUtil::portalCameraTransform(
+            SceneUtil::portalCameraOwnerAtEyeHeight(feet, backedOut), backedOut, entrance, exit, size));
+    }
+}

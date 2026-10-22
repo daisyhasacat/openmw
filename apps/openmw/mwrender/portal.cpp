@@ -955,10 +955,10 @@ namespace MWRender
         for (const auto& [id, entry] : mEntries)
         {
             const auto& p = entry.mDefinition;
-            if (entry.mCell != cell || !p.mWalkThrough || !continuousExit(entry))
+            if (!isVisible(entry.mCell, cell) || !p.mWalkThrough)
                 continue;
             const auto entrance = SceneUtil::portalFrame(p.mPosition, p.mYaw);
-            const auto hit = SceneUtil::portalCrossing(owner, eye, entrance, p.mSize);
+            const auto hit = SceneUtil::portalCrossing(owner, eye, entrance, p.mSize, p.mTriangles);
             if (hit && *hit < earliest)
             {
                 earliest = *hit;
@@ -966,8 +966,8 @@ namespace MWRender
                     *crossing = *hit;
                 if (eyeCell)
                     *eyeCell = entry.mDestinationCell;
-                result = SceneUtil::portalCameraTransform(owner, eye, entrance,
-                    SceneUtil::portalFrame(p.mDestination, p.mDestinationYaw), p.mSize);
+                result = SceneUtil::portalViewTransform(
+                    SceneUtil::portalFrame(p.mDestination, p.mDestinationYaw), entrance);
             }
         }
         return result;

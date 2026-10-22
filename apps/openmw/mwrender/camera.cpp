@@ -5,6 +5,7 @@
 #include <components/misc/mathutil.hpp>
 #include <components/sceneutil/nodecallback.hpp>
 #include <components/sceneutil/positionattitudetransform.hpp>
+#include <components/sceneutil/portalmath.hpp>
 
 #include "../mwbase/environment.hpp"
 #include "../mwbase/windowmanager.hpp"
@@ -133,8 +134,11 @@ namespace MWRender
         if ((mMode == Mode::FirstPerson || mMode == Mode::ThirdPerson) && eyeCell)
         {
             const auto world = MWBase::Environment::get().getWorld();
+            osg::Vec3f owner = mTrackingPtr.getRefData().getPosition().asVec3();
+            if (mMode == Mode::FirstPerson)
+                owner = SceneUtil::portalCameraOwnerAtEyeHeight(owner, osg::Vec3f(pos));
             const auto transform = world->getRenderingManager()->getPortals().cameraTransform(
-                mTrackingPtr.getCell(), mTrackingPtr.getRefData().getPosition().asVec3(), osg::Vec3f(pos), &eyeCell);
+                mTrackingPtr.getCell(), owner, osg::Vec3f(pos), &eyeCell);
             if (transform)
             {
                 pos = pos * *transform;
