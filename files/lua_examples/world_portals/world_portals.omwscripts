@@ -1,0 +1,2 @@
+PLAYER: scripts/world_portals/player.lua
+GLOBAL: scripts/world_portals/global.lua

@@ -104,6 +104,7 @@ namespace Metal
             Water,
             TerrainComposite,
             GlobalMap,
+            Portal,
         };
 
         template <class T>
@@ -138,6 +139,9 @@ namespace Metal
             Slot<osg::Uniform> mSkyOpacity;
             Slot<osg::Uniform> mMoonBlend;
             Slot<osg::Uniform> mAtmosphereFade;
+            Slot<osg::Uniform> mPortalExitPlane;
+            Slot<osg::Uniform> mPortalBodyPlane;
+            std::array<Slot<osg::Uniform>, 5> mPortalEnvironment;
             ModeSlot mBlend;
             ModeSlot mDepthTest;
             ModeSlot mCullFaceMode;

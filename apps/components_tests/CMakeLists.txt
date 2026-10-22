@@ -95,6 +95,7 @@ file(GLOB UNITTEST_SRC_FILES
     sceneutil/attachwithoutscale.cpp
     sceneutil/osgacontroller.cpp
     sceneutil/userdata.cpp
+    sceneutil/portalmath.cpp
 
     bsa/testbsafile.cpp
     bsa/testcompressedbsafile.cpp

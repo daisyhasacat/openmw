@@ -250,3 +250,68 @@
 -- @usage local target = camera.getFocusRay().hitObject
 
 return nil
+
+---
+-- Create or replace a one-sided world portal, identified by a mod-namespaced string.
+-- Positions are world coordinates in `cell` and `destinationCell`. Both default
+-- to the player's cell (destinationCell defaults to cell when supplied).
+-- Same-cell and active exterior destinations show the live scene. Other destinations use an isolated
+-- geometry preview: object meshes and a 3x3 terrain grid for exterior destinations.
+-- This preview does not activate destination scripts or physics, simulate actors,
+-- or render remote water. Lamps, ambient light, fog, minimum interior brightness,
+-- and Night Eye use the live rendering path. Exterior sky follows the current
+-- weather profile and game time, rather than independently simulated regional weather.
+-- Object positions are captured when setPortal is called; call again to refresh them.
+-- With surfaceObject, the object's frontmost planar mesh face becomes the aperture;
+-- its triangles determine both the visible outline and native traversal, including holes.
+-- Use an upright, non-animated flat mesh with its face perpendicular to local +Y.
+-- The object scale controls aperture size. Yaw becomes an offset from object yaw
+-- (math.pi selects the back face). Tilted objects are rejected. Alpha textures do not
+-- define the outline; model the circle/oval in geometry. The surface is lifted 0.1 world
+-- units to avoid depth fighting. Use a mesh without collision for walk-through portals.
+-- Object bindings capture the transform at this call; call again after moving/scaling
+-- either object. Binding overrides position, size and cell. destinationSurfaceObject
+-- similarly overrides destination/destinationCell, with destinationYaw as a relative offset.
+-- Without a surface object, the rectangle is centered at `position`, is upright, and faces local +Y.
+-- Yaw is in radians and follows `util.transform.rotateZ` (clockwise about +Z).
+-- Looking through maps the eye to the destination with a half-turn between frames.
+-- Changes are applied after the Lua update. At most 16 portals may be active.
+-- Definitions survive cell unload; entrances in the player's cell and active exterior
+-- neighbours are visible and traversable. They are cleared with the game and are not saved. Recreate them
+-- after loading. A reverse view requires a second portal.
+-- Set walkThrough=true for engine-managed player crossing immediately after physics.
+-- Position, facing, and inertial velocity are transformed at the exit. Crossing uses
+-- the player's collision-box half-height and a short cooldown to avoid bouncing back.
+-- Experimental continuous=true enables same-cell rectangular portal pairs. Create
+-- a reciprocal definition with swapped positions and yaws and continuous=true on both.
+-- Bodies must fit both openings. Movement transforms without an exit offset or cooldown,
+-- and rendered objects overlapping the plane are clipped and drawn at both openings.
+-- The protruding swept volume is checked against destination collision geometry.
+-- This mode does not cut solid walls or provide a second collision body for a stationary
+-- straddler; projectiles, ray queries, audio and cross-cell continuity are not supported.
+-- By default portals are visual only; scripts may implement custom traversal with
+-- a global GameObject:teleport call. Ordinary walkThrough only transports the player
+-- and does not check destination clearance.
+-- Multiview stereo and recursive views are unsupported.
+-- @function [parent=#camera] setPortal
+-- @param #string id Unique identifier, e.g. 'my_mod.portal_a'.
+-- @param #PortalOptions options
+
+---
+-- @type PortalOptions
+-- @field openmw.core#GameObject surfaceObject Optional flat mesh object for the entrance aperture.
+-- @field openmw.core#GameObject destinationSurfaceObject Optional flat mesh object for the exit frame.
+-- @field openmw.util#Vector3 position Center of the entrance (required unless surfaceObject is supplied).
+-- @field openmw.util#Vector3 destination Center of the exit in destinationCell (required unless destinationSurfaceObject is supplied).
+-- @field openmw.core#Cell cell Entrance cell (default: player's cell).
+-- @field openmw.core#Cell destinationCell Exit cell (default: entrance cell).
+-- @field #boolean walkThrough Enable native player traversal (default false).
+-- @field #boolean continuous Experimental same-cell continuous traversal; implies walkThrough (default false).
+-- @field #number yaw Entrance yaw (default 0).
+-- @field #number destinationYaw Exit yaw (default 0).
+-- @field openmw.util#Vector2 size Positive width and height in world units (required unless surfaceObject is supplied).
+
+---
+-- Remove a portal. Does nothing if the identifier does not exist.
+-- @function [parent=#camera] removePortal
+-- @param #string id

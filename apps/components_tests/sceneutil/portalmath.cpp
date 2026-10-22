@@ -1,0 +1,224 @@
+#include <components/sceneutil/portalmath.hpp>
+#include <osg/BoundingBox>
+#include <gtest/gtest.h>
+
+namespace
+{
+    TEST(PortalMath, ExitMapsToEntranceWithHalfTurn)
+    {
+        auto entrance = SceneUtil::portalFrame(osg::Vec3f(20, -50, 10), 0.7f);
+        auto exit = SceneUtil::portalFrame(osg::Vec3f(-120, 75, 90), -1.2f);
+        auto view = SceneUtil::portalViewTransform(entrance, exit);
+        osg::Vec3d local(12, 40, 25);
+        osg::Vec3d expected = osg::Vec3d(-12, -40, 25) * entrance;
+        EXPECT_NEAR(((local * exit) * view - expected).length(), 0, 1e-5);
+        auto reverse = SceneUtil::portalViewTransform(exit, entrance);
+        // OSG can be configured with single-precision matrices.
+        EXPECT_NEAR(((local * view) * reverse - local).length(), 0, 1e-4);
+    }
+
+    TEST(PortalMath, ExitPlaneRejectsVirtualEyeSide)
+    {
+        auto exit = SceneUtil::portalFrame(osg::Vec3f(80, 30, 70), 1.3f);
+        auto plane = SceneUtil::portalExitPlane(exit);
+        EXPECT_NEAR(plane.distance(osg::Vec3d(15, 0, 20) * exit), 0, 1e-5);
+        EXPECT_GT(plane.distance(osg::Vec3d(0, 10, 0) * exit), 0);
+        EXPECT_LT(plane.distance(osg::Vec3d(0, -10, 0) * exit), 0);
+    }
+
+    TEST(PortalMath, ProjectionMatchesEntranceForAnOffCenterEye)
+    {
+        auto entrance = SceneUtil::portalFrame(osg::Vec3f(0, 0, 0), 0);
+        auto exit = SceneUtil::portalFrame(osg::Vec3f(600, -200, 50), 1.1f);
+        auto view = SceneUtil::portalViewTransform(entrance, exit);
+        auto eye = osg::Matrix::lookAt(osg::Vec3d(25, 180, 40), osg::Vec3d(0, 0, 0), osg::Vec3d(0, 0, 1));
+        auto projection = osg::Matrix::perspective(65, 1.6, 1, 5000);
+        osg::Vec3d corner(64, 0, 120);
+        auto entranceScreen = corner * entrance * eye * projection;
+        auto exitScreen = osg::Vec3d(-64, 0, 120) * exit * view * eye * projection;
+        EXPECT_NEAR((entranceScreen - exitScreen).length(), 0, 1e-5);
+    }
+
+    TEST(PortalMath, BodyHalvesKeepComplementarySidesInCameraSpace)
+    {
+        const auto entrance = SceneUtil::portalFrame({ 100, 70, 40 }, 0.4f);
+        const auto exit = SceneUtil::portalFrame({ -500, 240, 80 }, -1.1f);
+        const auto warp = SceneUtil::portalViewTransform(exit, entrance);
+        const auto view = osg::Matrix::lookAt(osg::Vec3d(100, 300, 150),
+            osg::Vec3d(100, 70, 40), osg::Vec3d(0, 0, 1));
+        auto sourcePlane = SceneUtil::portalExitPlane(entrance);
+        osg::Plane copyPlane(-sourcePlane.asVec4());
+        sourcePlane.transform(view);
+        copyPlane.transform(warp * view);
+        const osg::Vec3d nearHalf = osg::Vec3d(0, 8, 0) * entrance;
+        const osg::Vec3d farHalf = osg::Vec3d(0, -8, 0) * entrance;
+        EXPECT_GT(sourcePlane.distance(nearHalf * view), 0);
+        EXPECT_LT(sourcePlane.distance(farHalf * view), 0);
+        EXPECT_LT(copyPlane.distance(nearHalf * warp * view), 0);
+        EXPECT_GT(copyPlane.distance(farHalf * warp * view), 0);
+    }
+
+    TEST(PortalMath, CrossingPreservesThirdPersonOrbitDirection)
+    {
+        const float entranceYaw = 0.4f, exitYaw = -1.1f;
+        const float cameraYaw = 0.9f, cameraPitch = 0.3f;
+        const auto entrance = SceneUtil::portalFrame({ 100, 70, 40 }, entranceYaw);
+        const auto exit = SceneUtil::portalFrame({ -500, 240, 80 }, exitYaw);
+        const auto warp = SceneUtil::portalViewTransform(exit, entrance);
+        const float crossingYaw = exitYaw + osg::PIf - entranceYaw;
+        const osg::Quat before = osg::Quat(cameraPitch, osg::Vec3d(1, 0, 0))
+            * osg::Quat(cameraYaw, osg::Vec3d(0, 0, 1));
+        const osg::Quat after = osg::Quat(cameraPitch, osg::Vec3d(1, 0, 0))
+            * osg::Quat(cameraYaw - crossingYaw, osg::Vec3d(0, 0, 1));
+        const auto offset = before * osg::Vec3d(0, -192, 0);
+        EXPECT_NEAR((osg::Matrix::transform3x3(offset, warp)
+            - after * osg::Vec3d(0, -192, 0)).length(), 0, 1e-4);
+    }
+    TEST(PortalMath, CrossingIsOneSidedAndInsideOpening)
+    {
+        const auto entrance = SceneUtil::portalFrame(osg::Vec3f(), 0);
+        const osg::Vec2f size(128, 240);
+        auto hit = SceneUtil::portalCrossing(osg::Vec3f(0, 10, 0), osg::Vec3f(0, -30, 0), entrance, size);
+        ASSERT_TRUE(hit);
+        EXPECT_FLOAT_EQ(*hit, 0.25f);
+        EXPECT_FALSE(SceneUtil::portalCrossing(osg::Vec3f(0, -10, 0), osg::Vec3f(0, 10, 0), entrance, size));
+        EXPECT_FALSE(SceneUtil::portalCrossing(osg::Vec3f(0, 10, 0), osg::Vec3f(0, 5, 0), entrance, size));
+        EXPECT_FALSE(SceneUtil::portalCrossing(osg::Vec3f(65, 10, 0), osg::Vec3f(65, -10, 0), entrance, size));
+        EXPECT_FALSE(SceneUtil::portalCrossing(osg::Vec3f(0, 10, 121), osg::Vec3f(0, -10, 121), entrance, size));
+        EXPECT_FALSE(SceneUtil::portalCrossing(osg::Vec3f(0, 0, 0), osg::Vec3f(0, 0, 0), entrance, size));
+    }
+
+    TEST(PortalMath, FastCrossingUsesIntersectionInsteadOfEndPoint)
+    {
+        const auto entrance = SceneUtil::portalFrame(osg::Vec3f(100, -400, 75), 0.8f);
+        const osg::Vec3f from = osg::Vec3f(-100, 100, 0) * entrance;
+        const osg::Vec3f to = osg::Vec3f(100, -100, 0) * entrance;
+        auto hit = SceneUtil::portalCrossing(from, to, entrance, osg::Vec2f(128, 240));
+        ASSERT_TRUE(hit);
+        EXPECT_NEAR(*hit, 0.5f, 1e-5);
+    }
+
+    TEST(PortalMath, CrossingTransformPreservesExitSideAndMomentumLength)
+    {
+        const auto entrance = SceneUtil::portalFrame(osg::Vec3f(10, 20, 100), 0.3f);
+        const auto exit = SceneUtil::portalFrame(osg::Vec3f(-800, 450, 2000), -1.4f);
+        const auto warp = SceneUtil::portalViewTransform(exit, entrance);
+        const osg::Vec3f after = osg::Vec3f(15, -12, -50) * entrance * warp * osg::Matrix::inverse(exit);
+        EXPECT_NEAR(after.x(), -15, 1e-4);
+        EXPECT_NEAR(after.y(), 12, 1e-4);
+        EXPECT_NEAR(after.z(), -50, 1e-4);
+        const osg::Vec3f velocity(70, -90, -130);
+        const auto rotated = osg::Matrix::transform3x3(velocity, warp);
+        EXPECT_NEAR(rotated.length(), velocity.length(), 1e-4);
+        EXPECT_NEAR(rotated.z(), velocity.z(), 1e-4);
+    }
+
+    TEST(PortalMath, MeshApertureRejectsBoundingRectangleCorners)
+    {
+        // A diamond is a minimal nonrectangular mesh aperture.
+        const std::vector<osg::Vec2f> triangles{
+            { -2, 0 }, { 0, 3 }, { 2, 0 }, { -2, 0 }, { 2, 0 }, { 0, -3 }
+        };
+        const auto entrance = SceneUtil::portalFrame(osg::Vec3f(15, 20, 30), 0.7f);
+        auto cross = [&](float x, float z) {
+            return SceneUtil::portalCrossing(osg::Vec3f(x, 10, z) * entrance,
+                osg::Vec3f(x, -10, z) * entrance, entrance, osg::Vec2f(4, 6), triangles);
+        };
+        EXPECT_TRUE(cross(0, 0));
+        EXPECT_TRUE(cross(0.5f, 1));
+        EXPECT_FALSE(cross(1.5f, 2));
+        EXPECT_FALSE(cross(-1.5f, -2));
+    }
+
+    TEST(PortalMath, MeshAperturePreservesGapsAndIgnoresWinding)
+    {
+        const std::vector<osg::Vec2f> triangles{
+            { -3, -1 }, { -3, 1 }, { -1, 0 }, { 3, -1 }, { 3, 1 }, { 1, 0 }
+        };
+        EXPECT_TRUE(SceneUtil::portalContains(osg::Vec2f(-2, 0), triangles));
+        EXPECT_TRUE(SceneUtil::portalContains(osg::Vec2f(2, 0), triangles));
+        EXPECT_FALSE(SceneUtil::portalContains(osg::Vec2f(0, 0), triangles));
+        EXPECT_FALSE(SceneUtil::portalContains(osg::Vec2f(0, 0), { { -1, 0 }, { 0, 0 }, { 1, 0 } }));
+    }
+
+    TEST(PortalMath, WholeBodyMustFitAperture)
+    {
+        const osg::Vec3f half(2, 3, 4);
+        const osg::Vec2f size(10, 12);
+        EXPECT_TRUE(SceneUtil::portalFits({ 3, 0, 2 }, half, size));
+        EXPECT_FALSE(SceneUtil::portalFits({ 3.1f, 0, 0 }, half, size));
+        EXPECT_FALSE(SceneUtil::portalFits({ 0, 0, 2.1f }, half, size));
+        EXPECT_FALSE(SceneUtil::portalFits({}, half, { 3, 12 }));
+    }
+
+    TEST(PortalMath, CylinderFitsAtAnyPortalYaw)
+    {
+        const osg::Vec3f body(16, 16, 64);
+        const osg::Vec2f opening(36, 132);
+        for (const float yaw : { 0.f, osg::PI_4f, osg::PI_2f, osg::PIf })
+        {
+            const auto half = SceneUtil::portalBodyHalfExtents(body, yaw, true);
+            EXPECT_FLOAT_EQ(half.x(), 16);
+            EXPECT_FLOAT_EQ(half.y(), 16);
+            EXPECT_TRUE(SceneUtil::portalSweepFits({ 0, 30, 0 }, { 0, -30, 0 }, half, opening));
+        }
+        // A box really does require additional space when turned diagonally.
+        EXPECT_FALSE(SceneUtil::portalFits({}, SceneUtil::portalBodyHalfExtents(body, osg::PI_4f, false), opening));
+    }
+
+    TEST(PortalMath, AnimatedBoundsDoNotChangePortalOwnership)
+    {
+        // A leaning body can have its visual center across the plane before
+        // its collision body crosses. Both clipped halves must remain visible.
+        EXPECT_TRUE(SceneUtil::portalBodyStraddles(4, -3, 12));
+        EXPECT_TRUE(SceneUtil::portalBodyStraddles(4, 3, 12));
+        EXPECT_FALSE(SceneUtil::portalBodyStraddles(-4, 3, 12));
+        EXPECT_FALSE(SceneUtil::portalBodyStraddles(20, 20, 12));
+    }
+
+    TEST(PortalMath, WithdrawingReducesProtrudingVolume)
+    {
+        const osg::Vec3f half(16, 16, 64);
+        const auto initial = SceneUtil::portalClippedSweep({ 0, 4, 0 }, { 0, 4, 0 }, half);
+        const auto retreat = SceneUtil::portalClippedSweep({ 0, 4, 0 }, { 0, 20, 0 }, half);
+        osg::BoundingBox initialBounds, retreatBounds;
+        for (const auto& point : initial)
+            initialBounds.expandBy(point);
+        for (const auto& point : retreat)
+            retreatBounds.expandBy(point);
+        EXPECT_EQ(initialBounds, retreatBounds);
+        EXPECT_TRUE(SceneUtil::portalClippedSweep({ 0, 20, 0 }, { 0, 20, 0 }, half).empty());
+    }
+
+    TEST(PortalMath, FastDiagonalSweepChecksTrailingEdge)
+    {
+        const osg::Vec3f half(2, 3, 4);
+        const osg::Vec2f size(10, 12);
+        EXPECT_TRUE(SceneUtil::portalSweepFits({ 0, 20, 0 }, { 0, -20, 0 }, half, size));
+        // The center fits at the plane, but the trailing edge hits the frame.
+        EXPECT_FALSE(SceneUtil::portalSweepFits({ -8, 10, 0 }, { 12, -10, 0 }, half, size));
+        EXPECT_FALSE(SceneUtil::portalSweepFits({ 12, -10, 0 }, { -8, 10, 0 }, half, size));
+        EXPECT_FALSE(SceneUtil::portalSweepFits({ 0, 1, 0 }, { 5, 1, 0 }, half, size));
+        EXPECT_TRUE(SceneUtil::portalSweepFits({ 0, 1, 0 }, { 0, 20, 0 }, half, size));
+    }
+
+    TEST(PortalMath, ExitSweepContainsOnlyProtrudingVolume)
+    {
+        const osg::Vec3f half(2, 3, 4);
+        EXPECT_TRUE(SceneUtil::portalClippedSweep({ 0, 10, 0 }, { 0, 4, 0 }, half).empty());
+        const auto vertices = SceneUtil::portalClippedSweep({ 0, 4, 0 }, { 0, 1, 0 }, half);
+        ASSERT_FALSE(vertices.empty());
+        osg::BoundingBox bounds;
+        for (const auto& v : vertices)
+        {
+            EXPECT_LE(v.y(), 0);
+            bounds.expandBy(v);
+        }
+        EXPECT_FLOAT_EQ(bounds.yMin(), -2);
+        EXPECT_FLOAT_EQ(bounds.yMax(), 0);
+        EXPECT_FLOAT_EQ(bounds.xMin(), -2);
+        EXPECT_FLOAT_EQ(bounds.xMax(), 2);
+        EXPECT_FLOAT_EQ(bounds.zMin(), -4);
+        EXPECT_FLOAT_EQ(bounds.zMax(), 4);
+    }
+}

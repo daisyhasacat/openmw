@@ -5,7 +5,8 @@
 
 namespace MWLua
 {
-    sol::table initCameraPackage(sol::state_view lua);
+    struct Context;
+    sol::table initCameraPackage(const Context& context);
 }
 
 #endif // MWLUA_CAMERABINDINGS_H

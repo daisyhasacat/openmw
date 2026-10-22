@@ -1,6 +1,7 @@
 #include "physicssystem.hpp"
 
 #include <algorithm>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -9,6 +10,7 @@
 #include <BulletCollision/CollisionDispatch/btCollisionWorld.h>
 #include <BulletCollision/CollisionDispatch/btDefaultCollisionConfiguration.h>
 #include <BulletCollision/CollisionShapes/btConeShape.h>
+#include <BulletCollision/CollisionShapes/btConvexHullShape.h>
 #include <BulletCollision/CollisionShapes/btSphereShape.h>
 #include <BulletCollision/CollisionShapes/btStaticPlaneShape.h>
 
@@ -269,6 +271,70 @@ namespace MWPhysics
                 result.mHitObject = ptrHolder->getPtr();
         }
         return result;
+    }
+
+    bool PhysicsSystem::portalVolumeClear(const MWWorld::Ptr& object, const std::vector<osg::Vec3f>& vertices,
+        const std::vector<osg::Vec3f>& startVertices)
+    {
+        if (vertices.size() < 4)
+            return true;
+        const btCollisionObject* ignored = nullptr;
+        if (const auto* actor = getActor(object))
+            ignored = actor->getCollisionObject();
+        else if (const auto* body = getObject(object))
+            ignored = body->getCollisionObject();
+
+        struct Contact : btCollisionWorld::ContactResultCallback
+        {
+            const btCollisionObject* mIgnored;
+            const btCollisionObject* mProbe = nullptr;
+            std::map<const btCollisionObject*, btScalar> mPenetration;
+            explicit Contact(const btCollisionObject* ignored) : mIgnored(ignored)
+            {
+                m_collisionFilterMask = CollisionType_Default;
+                m_collisionFilterGroup = CollisionType_Actor;
+            }
+            bool needsCollision(btBroadphaseProxy* proxy) const override
+            {
+                return proxy->m_clientObject != mIgnored && ContactResultCallback::needsCollision(proxy);
+            }
+            btScalar addSingleResult(btManifoldPoint& contact, const btCollisionObjectWrapper* a, int, int,
+                const btCollisionObjectWrapper* b, int, int) override
+            {
+                const auto* other = a->getCollisionObject() == mProbe ? b->getCollisionObject() : a->getCollisionObject();
+                auto& depth = mPenetration[other];
+                depth = std::max(depth, -contact.getDistance());
+                return 0;
+            }
+        };
+        const auto contacts = [&](const std::vector<osg::Vec3f>& points) {
+            Contact contact(ignored);
+            if (points.size() < 4)
+                return contact.mPenetration;
+            btConvexHullShape shape;
+            shape.setMargin(0);
+            const osg::Vec3f origin = points.front();
+            for (const auto& point : points)
+                shape.addPoint(Misc::Convert::toBullet(point - origin), false);
+            shape.recalcLocalAabb();
+            btCollisionObject probe;
+            probe.setCollisionShape(&shape);
+            probe.setWorldTransform(btTransform(btQuaternion::getIdentity(), Misc::Convert::toBullet(origin)));
+            contact.mProbe = &probe;
+            mTaskScheduler->contactTest(&probe, contact);
+            return contact.mPenetration;
+        };
+        const auto initial = contacts(startVertices);
+        for (const auto& [obstacle, depth] : contacts(vertices))
+        {
+            const auto it = initial.find(obstacle);
+            const btScalar previous = it == initial.end() ? 0 : it->second;
+            // Existing contact must not imprison the actor: allow withdrawal and
+            // tangential motion, but reject new or deeper penetration.
+            if (depth > std::max(btScalar(0.01), previous + btScalar(0.001)))
+                return false;
+        }
+        return true;
     }
 
     bool PhysicsSystem::getLineOfSight(const MWWorld::ConstPtr& actor1, const MWWorld::ConstPtr& actor2) const

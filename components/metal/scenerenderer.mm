@@ -83,11 +83,13 @@ namespace Metal
             osg::Vec4f mSkyParams;
             osg::Vec4f mMoonBlend;
             osg::Vec4f mAtmosphereFade;
+            osg::Vec4f mPortalExitPlane;
+            osg::Vec4f mPortalBodyPlane;
             std::int32_t mFlags[4];
             std::int32_t mFlags2[4];
         };
         static_assert(sizeof(osg::Matrixf) == 64);
-        static_assert(sizeof(DrawUniforms) == 4 * 64 + 14 * 16 + 2 * 16);
+        static_assert(sizeof(DrawUniforms) == 4 * 64 + 16 * 16 + 2 * 16);
 
         // Interleaved vertex for particle quads built on the CPU.
         struct ParticleVertex
@@ -679,7 +681,21 @@ namespace Metal
 
         for (const auto& [name, value] : stateSet.getUniformList())
         {
-            if (name == "texMat0")
+            if (name == "metalPortalSunDirection")
+                applyAttribute<osg::Uniform>(state.mPortalEnvironment[0], value.first.get(), value.second);
+            else if (name == "metalPortalSunDiffuse")
+                applyAttribute<osg::Uniform>(state.mPortalEnvironment[1], value.first.get(), value.second);
+            else if (name == "metalPortalSunAmbient")
+                applyAttribute<osg::Uniform>(state.mPortalEnvironment[2], value.first.get(), value.second);
+            else if (name == "metalPortalFogColor")
+                applyAttribute<osg::Uniform>(state.mPortalEnvironment[3], value.first.get(), value.second);
+            else if (name == "metalPortalFogRange")
+                applyAttribute<osg::Uniform>(state.mPortalEnvironment[4], value.first.get(), value.second);
+            else if (name == "metalPortalExitPlane")
+                applyAttribute<osg::Uniform>(state.mPortalExitPlane, value.first.get(), value.second);
+            else if (name == "metalPortalBodyPlane")
+                applyAttribute<osg::Uniform>(state.mPortalBodyPlane, value.first.get(), value.second);
+            else if (name == "texMat0")
                 applyAttribute<osg::Uniform>(state.mDiffuseTexMatrix, value.first.get(), value.second);
             else if (name == "texMat1")
                 applyAttribute<osg::Uniform>(state.mBlendMapTexMatrix, value.first.get(), value.second);
@@ -717,6 +733,9 @@ namespace Metal
         const auto found = mShaderKinds.find(program);
         if (found != mShaderKinds.end())
             return found->second;
+
+        if (program->getName() == "World portal")
+            return ShaderKind::Portal;
 
         // ShaderManager names shaders "<counter> <template name>".
         ShaderKind kind = ShaderKind::Lit;
@@ -890,6 +909,11 @@ namespace Metal
         uniforms.mSunAmbient = mFrame.mSunAmbient;
         uniforms.mFogColor = mFrame.mFogColor;
         uniforms.mFogRange = mFrame.mFogRange;
+        osg::Vec4f* environment[] = { &uniforms.mSunDirection, &uniforms.mSunDiffuse, &uniforms.mSunAmbient,
+            &uniforms.mFogColor, &uniforms.mFogRange };
+        for (std::size_t i = 0; i < state.mPortalEnvironment.size(); ++i)
+            if (state.mPortalEnvironment[i].mValue != nullptr)
+                state.mPortalEnvironment[i].mValue->get(*environment[i]);
         uniforms.mModelView = modelView;
         // OSG retains its original projection for culling; only the GPU projection uses reversed depth.
         uniforms.mModelViewProjection = modelView * reverseDepthProjection(projection);
@@ -953,6 +977,11 @@ namespace Metal
         uniforms.mFlags2[0] = blendTexture != nil && usesBlendMap ? 1 : 0;
         uniforms.mFlags2[1] = kind == ShaderKind::Sky ? 1 : 0;
         uniforms.mFlags2[2] = kind == ShaderKind::TerrainComposite ? 1 : 0;
+        uniforms.mFlags2[3] = kind == ShaderKind::Portal ? 1 : 0;
+        if (kind != ShaderKind::Sky && state.mPortalExitPlane.mValue != nullptr)
+            state.mPortalExitPlane.mValue->get(uniforms.mPortalExitPlane);
+        if (state.mPortalBodyPlane.mValue != nullptr)
+            state.mPortalBodyPlane.mValue->get(uniforms.mPortalBodyPlane);
 
         if (kind == ShaderKind::Water)
         {

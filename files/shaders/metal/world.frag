@@ -27,6 +27,8 @@ layout(std140, set = 0, binding = 0) uniform DrawUniforms
     vec4 skyParams;
     vec4 moonBlend;
     vec4 atmosphereFade;
+    vec4 portalExitPlane;
+    vec4 portalBodyPlane;
     // x: SceneUtil::VertexColorModes, y: lighting, z: diffuse texture, w: fog
     ivec4 flags;
     // x: blend map, y: sky, z: terrain composite map pass
@@ -43,6 +45,7 @@ layout(location = 1) in vec4 passColor;
 layout(location = 2) in vec3 passViewNormal;
 layout(location = 3) in vec3 passViewPosition;
 layout(location = 4) in vec2 passBlendMapTexCoord;
+layout(location = 5) in vec4 passPortalPosition;
 
 layout(location = 0) out vec4 outColor;
 
@@ -127,6 +130,15 @@ vec4 paintSky()
 
 void main()
 {
+    if (dot(vec4(passViewPosition, 1.0), u.portalExitPlane) < 0.0
+        || dot(vec4(passViewPosition, 1.0), u.portalBodyPlane) < 0.0)
+        discard;
+    if (u.flags2.w != 0)
+    {
+        vec2 uv = passPortalPosition.xy / passPortalPosition.w * 0.5 + 0.5;
+        outColor = vec4(texture(diffuseMap, uv).rgb, 1.0);
+        return;
+    }
     if (u.flags2.y != 0)
     {
         outColor = paintSky();

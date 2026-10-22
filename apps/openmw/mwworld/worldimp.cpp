@@ -74,6 +74,7 @@
 #include "../mwmechanics/spellutil.hpp"
 #include "../mwmechanics/summoning.hpp"
 
+#include "../mwrender/portal.hpp"
 #include "../mwrender/animation.hpp"
 #include "../mwrender/bulletdebugdraw.hpp"
 #include "../mwrender/camera.hpp"
@@ -1007,8 +1008,85 @@ namespace MWWorld
     }
 
     MWWorld::Ptr World::moveObject(
-        const Ptr& ptr, CellStore* newCell, const osg::Vec3f& position, bool movePhysics, bool keepActive)
+        const Ptr& ptr, CellStore* newCell, const osg::Vec3f& requestedPosition, bool movePhysics, bool keepActive)
     {
+        osg::Vec3f position = requestedPosition;
+        if (ptr.isInCell() && ptr.getCell() == newCell && ptr.getRefData().getBaseNode()
+            && mRendering->getPortals().hasContinuousPortals())
+        {
+            const auto previous = ptr.getRefData().getPosition().asVec3();
+            osg::Vec3f halfExtents;
+            osg::Vec3f centerOffset;
+            auto* actor = mPhysics->getActor(ptr);
+            bool cylindrical = false;
+            float boundsYaw = 0;
+            if (actor)
+            {
+                halfExtents = actor->getHalfExtents();
+                centerOffset = actor->getCollisionObjectPosition() - osg::Vec3f(actor->getPosition());
+                cylindrical = actor->getCollisionShapeType() == DetourNavigator::CollisionShapeType::Cylinder;
+                if (!actor->isRotationallyInvariant())
+                    boundsYaw = ptr.getRefData().getPosition().rot[2];
+            }
+            else
+            {
+                const auto bounds = mRendering->getCullSafeBoundingBox(ptr);
+                if (bounds.valid())
+                {
+                    halfExtents = (bounds._max - bounds._min) * 0.5f;
+                    centerOffset = bounds.center() - previous;
+                }
+            }
+            const auto crossingAt = [&](const osg::Vec3f& candidate) {
+                return mRendering->getPortals().crossContinuous(
+                    newCell, previous, candidate, centerOffset, halfExtents, cylindrical, boundsYaw);
+            };
+            const auto permitted = [&](const auto& crossing) {
+                return !crossing || (!crossing->mBlocked
+                    && mPhysics->portalVolumeClear(ptr, crossing->mExitSweep, crossing->mExitStart));
+            };
+            auto crossing = crossingAt(position);
+            if (!permitted(crossing))
+            {
+                // Keep the safe portion of the step instead of cancelling gravity
+                // and all horizontal motion whenever an edge or exit obstacle is hit.
+                float low = 0, high = 1;
+                const osg::Vec3f delta = position - previous;
+                for (int i = 0; i < 10; ++i)
+                {
+                    const float mid = (low + high) * 0.5f;
+                    if (permitted(crossingAt(previous + delta * mid)))
+                        low = mid;
+                    else
+                        high = mid;
+                }
+                position = previous + delta * low;
+                crossing = crossingAt(position);
+                movePhysics = true;
+            }
+            if (crossing && crossing->mCrossed && !crossing->mBlocked)
+            {
+                position = crossing->mPosition;
+                auto rotation = ptr.getRefData().getPosition().asRotationVec3();
+                rotation.z() += crossing->mYaw;
+                auto* camera = mRendering->getCamera();
+                const bool tracking = camera->getTrackingPtr() == ptr && camera->getMode() != MWRender::Camera::Mode::Static;
+                const float cameraYaw = camera->getYaw();
+                const float cameraPitch = camera->getPitch();
+                rotateObject(ptr, rotation);
+                if (tracking)
+                {
+                    // Camera yaw uses the opposite sign to actor yaw. Preserve
+                    // the orbit/free-look offset, including preview and vanity.
+                    camera->setYaw(cameraYaw - crossing->mYaw, true);
+                    camera->setPitch(cameraPitch, true);
+                }
+                if (actor)
+                    actor->setInertialForce(osg::Matrix::transform3x3(actor->getInertialForce(), crossing->mTransform));
+                // Resynchronize physics after mapping into the exit frame.
+                movePhysics = true;
+            }
+        }
         ESM::Position pos = ptr.getRefData().getPosition();
         std::memcpy(pos.pos, &position, sizeof(osg::Vec3f));
         ptr.getRefData().setPosition(pos);
@@ -1393,12 +1471,46 @@ namespace MWWorld
     void World::doPhysics(
         float duration, Misc::FrameClock::time_point statsEpoch, unsigned int frameNumber, Misc::FrameStats& stats)
     {
+        const Ptr player = getPlayerPtr();
+        const CellStore* sourceCell = player.getCell();
+        const osg::Vec3f previous = player.getRefData().getPosition().asVec3();
         processDoors(duration);
         mProjectileManager->update(duration);
         mPhysics->stepSimulation(duration, mDiscardMovements, statsEpoch, frameNumber, stats);
         mProjectileManager->processHits();
         mDiscardMovements = false;
         mPhysics->moveActors();
+
+        const Ptr currentPlayer = getPlayerPtr();
+        auto* actor = mPhysics->getActor(currentPlayer);
+        const CellStore* currentCell = currentPlayer.getCell();
+        const bool sameSpace = currentCell == sourceCell
+            || (sourceCell && currentCell && sourceCell->isExterior() && currentCell->isExterior()
+                && sourceCell->getCell()->getWorldSpace() == currentCell->getCell()->getWorldSpace());
+        if (actor && sameSpace)
+        {
+            auto crossing = mRendering->getPortals().cross(sourceCell, previous,
+                currentPlayer.getRefData().getPosition().asVec3(), actor->getHalfExtents().z(), duration);
+            if (crossing)
+            {
+                const osg::Vec3f inertia = osg::Matrix::transform3x3(actor->getInertialForce(), crossing->mTransform);
+                ESM::Position position = currentPlayer.getRefData().getPosition();
+                for (int i = 0; i < 3; ++i)
+                    position.pos[i] = crossing->mPosition[i];
+                position.rot[2] += crossing->mYaw;
+                auto& creatureStats = currentPlayer.getClass().getCreatureStats(currentPlayer);
+                creatureStats.land(true);
+                creatureStats.setTeleported(true);
+                mPlayer->setTeleported(true);
+                changeToCell(crossing->mCell->getCell()->getId(), position, false, sourceCell != crossing->mCell);
+                const Ptr moved = getPlayerPtr();
+                moveObject(moved, crossing->mPosition);
+                rotateObject(moved, position.asRotationVec3());
+                if (auto* movedActor = mPhysics->getActor(moved))
+                    movedActor->setInertialForce(inertia);
+                MWBase::Environment::get().getLuaManager()->objectTeleported(moved);
+            }
+        }
     }
 
     void World::updateNavigator()

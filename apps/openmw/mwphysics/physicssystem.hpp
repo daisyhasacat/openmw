@@ -172,6 +172,11 @@ namespace MWPhysics
 
         Projectile* getProjectile(int projectileId) const;
 
+        // Check the swept volume protruding through a portal against the live
+        // destination world, excluding the object's own collision body.
+        bool portalVolumeClear(const MWWorld::Ptr& object, const std::vector<osg::Vec3f>& vertices,
+            const std::vector<osg::Vec3f>& startVertices);
+
         // Object or Actor
         void remove(const MWWorld::Ptr& ptr);
 

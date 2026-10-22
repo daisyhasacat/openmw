@@ -117,5 +117,5 @@ void main()
         EXPECT_THAT(result.mSource, HasSubstr("#include <metal_stdlib>"));
     }
 
-    INSTANTIATE_TEST_SUITE_P(CoreShaders, ShaderCrossCoreShaderTest, Values("core/gui.vert", "core/gui.frag"));
+    INSTANTIATE_TEST_SUITE_P(CoreShaders, ShaderCrossCoreShaderTest, Values("core/gui.vert", "core/gui.frag", "metal/world.vert", "metal/world.frag"));
 }

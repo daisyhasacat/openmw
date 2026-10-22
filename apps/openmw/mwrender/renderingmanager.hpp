@@ -100,6 +100,7 @@ namespace MWRender
     class Pathgrid;
     class Camera;
     class Water;
+    class Portals;
     class TerrainStorage;
     class LandManager;
     class NavMesh;
@@ -205,6 +206,8 @@ namespace MWRender
 
         /// Clear all savegame-specific data
         void clear();
+
+        Portals& getPortals() { return *mPortals; }
 
         /// Clear all worldspace-specific data
         void notifyWorldSpaceChanged();
@@ -330,6 +333,7 @@ namespace MWRender
         std::unique_ptr<Pathgrid> mPathgrid;
         std::unique_ptr<Objects> mObjects;
         std::unique_ptr<Water> mWater;
+        std::unique_ptr<Portals> mPortals;
         std::unordered_map<ESM::RefId, WorldspaceChunkMgr> mWorldspaceChunks;
         Terrain::World* mTerrain;
         std::unique_ptr<TerrainStorage> mTerrainStorage;

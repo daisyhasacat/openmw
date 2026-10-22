@@ -1,4 +1,5 @@
 #include "renderingmanager.hpp"
+#include "portal.hpp"
 
 #include <cstdlib>
 #include <sstream>
@@ -360,6 +361,8 @@ namespace MWRender
             sceneRoot->getParent(0), sceneRoot, mResourceSystem, mViewer->getIncrementalCompileOperation());
         mPostProcessor->setupTransparentBin(mWater.get());
 
+        mPortals = std::make_unique<Portals>(sceneRoot, mResourceSystem, mTerrainStorage.get());
+
         mCamera = std::make_unique<Camera>(mViewer->getCamera());
 
         mScreenshotManager = std::make_unique<ScreenshotManager>(viewer);
@@ -447,6 +450,8 @@ namespace MWRender
     {
         // let background loading thread finish before we delete anything else
         mWorkQueue = nullptr;
+        // Portal preview terrain uses mTerrainStorage, which must outlive it.
+        mPortals.reset();
     }
 
     osgUtil::IncrementalCompileOperation* RenderingManager::getIncrementalCompileOperation()
@@ -612,6 +617,7 @@ namespace MWRender
 
     void RenderingManager::addCell(const MWWorld::CellStore* store)
     {
+        mPortals->addCell(store);
         mPathgrid->addCell(store);
 
         mWater->changeCell(store);
@@ -624,6 +630,7 @@ namespace MWRender
     }
     void RenderingManager::removeCell(const MWWorld::CellStore* store)
     {
+        mPortals->removeCell(store);
         mPathgrid->removeCell(store);
         mActorsPaths->removeCell(store);
         mObjects->removeCell(store);
@@ -734,6 +741,8 @@ namespace MWRender
 
     void RenderingManager::update(float dt, bool paused)
     {
+        mPortals->updateVisibility(MWBase::Environment::get().getWorld()->getPlayerPtr().getCell(),
+            paused ? 0.f : dt, mViewer->getFrameStamp(), mNightEyeFactor);
         reportStats();
 
         mResourceSystem->getSceneManager()->getShaderManager().update(*mViewer);
@@ -1142,6 +1151,7 @@ namespace MWRender
 
     void RenderingManager::clear()
     {
+        mPortals->clear();
         mSky->setMoonColour(false);
 
         notifyWorldSpaceChanged();
