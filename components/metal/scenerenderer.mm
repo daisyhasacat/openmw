@@ -26,6 +26,7 @@
 #include <components/terrain/compositemaprenderer.hpp>
 
 #include "blendfactor.hpp"
+#include "depth.hpp"
 #include "frameallocator.hpp"
 #include "geometrycache.hpp"
 #include "sceneenvironment.hpp"
@@ -135,6 +136,7 @@ namespace Metal
             return MTLVertexFormatInvalid;
         }
 
+        // OSG state keeps conventional depth ordering; scene passes use reversed depth on the GPU.
         MTLCompareFunction toCompareFunction(unsigned function)
         {
             switch (function)
@@ -142,17 +144,17 @@ namespace Metal
                 case GL_NEVER:
                     return MTLCompareFunctionNever;
                 case GL_LESS:
-                    return MTLCompareFunctionLess;
+                    return MTLCompareFunctionGreater;
                 case GL_EQUAL:
                     return MTLCompareFunctionEqual;
                 case GL_LEQUAL:
-                    return MTLCompareFunctionLessEqual;
+                    return MTLCompareFunctionGreaterEqual;
                 case GL_GREATER:
-                    return MTLCompareFunctionGreater;
+                    return MTLCompareFunctionLess;
                 case GL_NOTEQUAL:
                     return MTLCompareFunctionNotEqual;
                 case GL_GEQUAL:
-                    return MTLCompareFunctionGreaterEqual;
+                    return MTLCompareFunctionLessEqual;
                 default:
                     return MTLCompareFunctionAlways;
             }
@@ -220,7 +222,7 @@ namespace Metal
         : mDevice(device)
         , mColorFormat(colorFormat)
         , mDepthFormat(depthFormat)
-        , mVertexFunction(compileShaderFunction(device, shaderPath / "metal" / "world.vert"))
+        , mVertexFunction(compileShaderFunction(device, shaderPath / "metal" / "world.vert", false))
         , mFragmentFunction(compileShaderFunction(device, shaderPath / "metal" / "world.frag"))
         , mCullVisitor(new osgUtil::CullVisitor)
         , mStateGraph(new osgUtil::StateGraph)
@@ -518,7 +520,7 @@ namespace Metal
         pass.depthAttachment.texture = getRenderTargetDepth(width, height);
         pass.depthAttachment.loadAction = MTLLoadActionClear;
         pass.depthAttachment.storeAction = MTLStoreActionDontCare;
-        pass.depthAttachment.clearDepth = stage.getClearDepth();
+        pass.depthAttachment.clearDepth = 1.0 - stage.getClearDepth();
 
         id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
         encoder.label = camera->getName().empty() ? @"Render to texture"
@@ -882,7 +884,8 @@ namespace Metal
         uniforms.mFogColor = mFrame.mFogColor;
         uniforms.mFogRange = mFrame.mFogRange;
         uniforms.mModelView = modelView;
-        uniforms.mModelViewProjection = modelView * projection;
+        // OSG retains its original projection for culling; only the GPU projection uses reversed depth.
+        uniforms.mModelViewProjection = modelView * reverseDepthProjection(projection);
         if (state.mDiffuseTexMatrix.mValue != nullptr)
             state.mDiffuseTexMatrix.mValue->get(uniforms.mDiffuseTexMatrix);
         if (state.mBlendMapTexMatrix.mValue != nullptr)

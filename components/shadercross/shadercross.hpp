@@ -43,10 +43,12 @@ namespace ShaderCross
     SpirvResult compileGlslToSpirv(std::string_view source, Stage stage, std::string_view name = {});
 
     /// Translates SPIR-V to MSL for macOS. Shaders are written against OpenGL conventions, so vertex shaders have
-    /// their clip space depth remapped from [-w, w] to Metal's [0, w].
-    MslResult compileSpirvToMsl(std::span<const std::uint32_t> spirv);
+    /// their clip space depth remapped from [-w, w] to Metal's [0, w], unless remapClipSpace is false.
+    /// Disable remapping when the caller supplies a projection that already produces Metal clip depth.
+    MslResult compileSpirvToMsl(std::span<const std::uint32_t> spirv, bool remapClipSpace = true);
 
-    MslResult compileGlslToMsl(std::string_view source, Stage stage, std::string_view name = {});
+    MslResult compileGlslToMsl(
+        std::string_view source, Stage stage, std::string_view name = {}, bool remapClipSpace = true);
 }
 
 #endif

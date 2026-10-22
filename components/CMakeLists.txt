@@ -357,7 +357,7 @@ if (OPENMW_RENDERER_METAL)
         )
 
     add_component_dir (metal
-        blendfactor frameallocator geometrycache graphicswindow guirenderer renderer sceneenvironment scenerenderer
+        blendfactor depth frameallocator geometrycache graphicswindow guirenderer renderer sceneenvironment scenerenderer
         shaderlibrary texturecache viewer
         )
 

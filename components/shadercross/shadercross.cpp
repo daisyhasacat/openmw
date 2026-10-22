@@ -102,7 +102,7 @@ namespace ShaderCross
         return result;
     }
 
-    MslResult compileSpirvToMsl(std::span<const std::uint32_t> spirv)
+    MslResult compileSpirvToMsl(std::span<const std::uint32_t> spirv, bool remapClipSpace)
     {
         MslResult result;
         try
@@ -115,7 +115,7 @@ namespace ShaderCross
             compiler.set_msl_options(mslOptions);
 
             spirv_cross::CompilerGLSL::Options commonOptions = compiler.get_common_options();
-            commonOptions.vertex.fixup_clipspace = true;
+            commonOptions.vertex.fixup_clipspace = remapClipSpace;
             compiler.set_common_options(commonOptions);
 
             result.mSource = compiler.compile();
@@ -128,7 +128,7 @@ namespace ShaderCross
         return result;
     }
 
-    MslResult compileGlslToMsl(std::string_view source, Stage stage, std::string_view name)
+    MslResult compileGlslToMsl(std::string_view source, Stage stage, std::string_view name, bool remapClipSpace)
     {
         SpirvResult spirv = compileGlslToSpirv(source, stage, name);
         if (!spirv.mSuccess)
@@ -137,6 +137,6 @@ namespace ShaderCross
             result.mLog = std::move(spirv.mLog);
             return result;
         }
-        return compileSpirvToMsl(spirv.mSpirv);
+        return compileSpirvToMsl(spirv.mSpirv, remapClipSpace);
     }
 }

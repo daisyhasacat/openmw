@@ -111,7 +111,7 @@ target_link_libraries(components-tests
 )
 
 if (OPENMW_RENDERER_METAL)
-    target_sources(components-tests PRIVATE shadercross/testshadercross.cpp)
+    target_sources(components-tests PRIVATE shadercross/testshadercross.cpp metal/testdepth.cpp)
 endif()
 
 if (USE_QT)

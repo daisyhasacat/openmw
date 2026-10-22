@@ -21,11 +21,11 @@ namespace Metal
         }
     }
 
-    id<MTLFunction> compileShaderFunction(id<MTLDevice> device, const std::filesystem::path& path)
+    id<MTLFunction> compileShaderFunction(id<MTLDevice> device, const std::filesystem::path& path, bool remapClipSpace)
     {
         const std::string name = path.filename().string();
         const ShaderCross::MslResult msl
-            = ShaderCross::compileGlslToMsl(readFile(path), *ShaderCross::stageFromFileName(name), name);
+            = ShaderCross::compileGlslToMsl(readFile(path), *ShaderCross::stageFromFileName(name), name, remapClipSpace);
         if (!msl.mSuccess)
             throw std::runtime_error("Failed to translate " + name + " to MSL: " + msl.mLog);
 

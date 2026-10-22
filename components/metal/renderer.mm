@@ -205,7 +205,7 @@ namespace Metal
             pass.depthAttachment.texture = impl.mDepthTexture;
             pass.depthAttachment.loadAction = MTLLoadActionClear;
             pass.depthAttachment.storeAction = MTLStoreActionDontCare;
-            pass.depthAttachment.clearDepth = camera->getClearDepth();
+            pass.depthAttachment.clearDepth = 1.0 - camera->getClearDepth();
 
             id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
             [encoder setViewport:MTLViewport{ 0, 0, static_cast<double>(size.x()), static_cast<double>(size.y()), 0, 1 }];

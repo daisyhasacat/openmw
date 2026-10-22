@@ -43,6 +43,7 @@ layout(location = 4) out vec2 passBlendMapTexCoord;
 
 void main()
 {
+    // The CPU projection already maps depth to Metal's reversed [w, 0] range.
     gl_Position = u.modelViewProjection * vec4(inPosition, 1.0);
     passTexCoord = (u.diffuseTexMatrix * vec4(inTexCoord, 0.0, 1.0)).xy;
     passBlendMapTexCoord = (u.blendMapTexMatrix * vec4(inTexCoord1, 0.0, 1.0)).xy;

@@ -70,6 +70,20 @@ void main()
         EXPECT_THAT(result.mSource, HasSubstr("out.gl_Position.z = (out.gl_Position.z + out.gl_Position.w) * 0.5"));
     }
 
+    TEST(ShaderCrossCompileTest, should_preserve_native_metal_clip_space_depth)
+    {
+        const std::string source = R"(#version 330
+in vec4 position;
+void main()
+{
+    gl_Position = position;
+}
+)";
+        const MslResult result = compileGlslToMsl(source, Stage::Vertex, "native-depth.vert", false);
+        ASSERT_TRUE(result.mSuccess) << result.mLog;
+        EXPECT_THAT(result.mSource, Not(HasSubstr("out.gl_Position.z =")));
+    }
+
     TEST(ShaderCrossCompileTest, should_report_errors_with_shader_name)
     {
         const std::string source = "#version 330\nvoid main() { undefinedFunction(); }\n";
