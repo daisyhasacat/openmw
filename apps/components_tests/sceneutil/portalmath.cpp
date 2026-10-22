@@ -1,4 +1,6 @@
 #include <components/sceneutil/portalmath.hpp>
+#include <components/sceneutil/portalobjectview.hpp>
+#include <osg/Group>
 #include <osg/BoundingBox>
 #include <limits>
 #include <gtest/gtest.h>
@@ -359,5 +361,55 @@ namespace
         for (unsigned row = 0; row < 4; ++row)
             for (unsigned column = 0; column < 4; ++column)
                 EXPECT_NEAR(actual(row, column), expected(row, column), 1e-8);
+    }
+}
+
+namespace
+{
+    class PortalVisitedNode : public osg::Node
+    {
+    public:
+        int mUpdates = 0;
+        int mCulls = 0;
+        void traverse(osg::NodeVisitor& visitor) override
+        {
+            if (visitor.getVisitorType() == osg::NodeVisitor::UPDATE_VISITOR)
+                ++mUpdates;
+            if (visitor.getVisitorType() == osg::NodeVisitor::CULL_VISITOR)
+                ++mCulls;
+        }
+    };
+
+    TEST(PortalObjectView, BothBodyHalvesShareOneAnimationUpdate)
+    {
+        osg::ref_ptr<osg::Group> root = new osg::Group;
+        osg::ref_ptr<PortalVisitedNode> actor = new PortalVisitedNode;
+        root->addChild(actor);
+        root->addChild(new SceneUtil::PortalObjectView(actor));
+        root->addChild(new SceneUtil::PortalObjectView(actor));
+        osg::NodeVisitor update(osg::NodeVisitor::UPDATE_VISITOR, osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
+        root->accept(update);
+        EXPECT_EQ(actor->mUpdates, 1);
+        osg::NodeVisitor cull(osg::NodeVisitor::CULL_VISITOR, osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
+        root->accept(cull);
+        EXPECT_EQ(actor->mCulls, 3);
+        EXPECT_EQ(actor->getNumParents(), 1u);
+    }
+
+    TEST(PortalObjectView, RetainedActorCanRenderWhileItsCellIsHidden)
+    {
+        osg::ref_ptr<osg::Group> cell = new osg::Group;
+        cell->setNodeMask(0);
+        osg::ref_ptr<PortalVisitedNode> actor = new PortalVisitedNode;
+        cell->addChild(actor);
+        osg::ref_ptr<SceneUtil::PortalObjectView> view = new SceneUtil::PortalObjectView(actor);
+        osg::NodeVisitor cull(osg::NodeVisitor::CULL_VISITOR, osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
+        cell->accept(cull);
+        EXPECT_EQ(actor->mCulls, 0);
+        view->accept(cull);
+        EXPECT_EQ(actor->mCulls, 1);
+        cell->removeChild(actor);
+        actor = nullptr;
+        EXPECT_NO_THROW(view->accept(cull));
     }
 }

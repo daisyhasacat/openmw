@@ -71,8 +71,8 @@ releases resources without calling already-destroyed GUI/mechanics managers.
 
 Inactive contexts retain render models, actors, collision and navigation data,
 but their mechanics, local scripts, Lua scene membership and sounds are suspended.
-The portal renderer still uses its isolated destination preview rather than the
-inactive context's live actors. Continuous simulation of both worlds, cross-world
+The portal renderer keeps its isolated static destination preview, with the
+retained context's live actor models added through cull-only views. Continuous simulation of both worlds, cross-world
 straddlers, portal audio and asynchronous activation remain separate work. Remote
 portals within the same exterior worldspace that lie outside the active grid do
 not yet get an independent retained context; crossing is blocked until resident.
@@ -87,6 +87,25 @@ all completed without frame errors; the final test process exited with status 0.
 The selected 48 portal/render/input regression tests also passed. This validates
 the retained transfer path, not the remaining visual/streaming acceptance criteria
 above.
+
+## Retained actors and cross-cell body halves
+
+Destination previews now visit retained actor models, including actors in the
+prepared exterior grid. Their existing animation states advance once per frame,
+with skeleton updates performed explicitly while their owning cell root is hidden.
+The retained render path restores actor masks and active skinning because ordinary
+actor-distance processing uses the player's unrelated world coordinates. Mechanics,
+AI, and remote root-motion integration remain suspended.
+
+Cross-cell body splitting remains disabled: the trial destination-copy routing
+still produced a missing body section in the halfway-player screenshot. Existing
+same-cell third-person splitting is retained. First-person still uses hands and
+equipment rather than a full third-person body. These limitations are unresolved.
+
+Validation: a vanilla Vos-to-Guild runtime screenshot shows Galbedir through the
+portal, and external-console samples show her idle track advancing while the Guild
+is inactive. The engine builds and all 50 selected regression tests pass. The test
+instance exited with status 0, and its isolated profile was removed.
 
 ## Required next engine changes, in dependency order
 

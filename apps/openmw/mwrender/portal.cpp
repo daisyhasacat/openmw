@@ -3,6 +3,7 @@
 #include "sky.hpp"
 #include "fogmanager.hpp"
 #include "camera.hpp"
+#include "animation.hpp"
 #include "renderingmanager.hpp"
 #include "../mwworld/weather.hpp"
 #include "../mwworld/timestamp.hpp"
@@ -33,7 +34,9 @@
 #include <components/sceneutil/depth.hpp>
 #include <components/sceneutil/rtt.hpp>
 #include <components/sceneutil/portalmath.hpp>
+#include <components/sceneutil/portalobjectview.hpp>
 #include <components/sceneutil/shadow.hpp>
+#include <components/sceneutil/skeleton.hpp>
 #include <components/sceneutil/statesetupdater.hpp>
 #include <components/stereo/multiview.hpp>
 
@@ -95,24 +98,6 @@ namespace MWRender
         private:
             osg::observer_ptr<osg::Group> mScene;
             bool mIsolateLighting;
-        };
-
-        // Render the existing animated node at the other opening without updating
-        // its skeleton, particles, or gameplay controllers a second time.
-        class PortalObjectView : public osg::Node
-        {
-        public:
-            explicit PortalObjectView(osg::Node* object) : mObject(object) { setCullingActive(false); }
-            void traverse(osg::NodeVisitor& visitor) override
-            {
-                if (visitor.getVisitorType() != osg::NodeVisitor::CULL_VISITOR)
-                    return;
-                osg::ref_ptr<osg::Node> object;
-                if (mObject.lock(object))
-                    object->accept(visitor);
-            }
-        private:
-            osg::observer_ptr<osg::Node> mObject;
         };
 
         // ClipNode registers positioned planes for the entire render stage.
@@ -240,6 +225,8 @@ namespace MWRender
             osg::Vec4f mFogRange;
             osg::ref_ptr<osg::Switch> mView = new osg::Switch;
             std::unique_ptr<Terrain::TerrainGrid> mTerrain;
+            std::vector<MWWorld::CellStore*> mStores;
+            osg::ref_ptr<osg::Group> mActors = new osg::Group;
 
             DestinationScene(MWWorld::CellStore& cell, Resource::ResourceSystem* resources, Terrain::Storage* storage,
                 osg::Group* liveScene)
@@ -254,6 +241,10 @@ namespace MWRender
                 }, resources);
                 mRoot->setLightingMask(Mask_Lighting);
                 mRoot->setSunlight(mSun);
+                // Cull-only views deliberately have no update-time child bounds.
+                // Their containers must reach the shared actor's own cull traversal.
+                mActors->setCullingActive(false);
+                mRoot->addChild(mActors);
                 mView->addChild(new PortalScene(liveScene), false);
                 mView->addChild(mRoot, true);
                 // Use the same shader uniforms and double-buffered state as the live scene.
@@ -278,6 +269,7 @@ namespace MWRender
                 }
 
                 auto addCell = [&](MWWorld::CellStore& store) {
+                    mStores.push_back(&store);
                     store.load();
                     store.forEachConst([&](const MWWorld::ConstPtr& ptr) {
                         if (!ptr.getRefData().isEnabled() || ptr.getCellRef().getCount() == 0
@@ -339,6 +331,21 @@ namespace MWRender
             void update(float duration, osg::FrameStamp* frameStamp, float nightEyeFactor)
             {
                 const auto world = MWBase::Environment::get().getWorld();
+                mActors->removeChildren(0, mActors->getNumChildren());
+                for (const auto* store : mStores)
+                    store->forEachConst([&](const MWWorld::ConstPtr& ptr) {
+                        if (!ptr.getClass().isActor() || !ptr.getRefData().isEnabled() || ptr.getCellRef().getCount() == 0)
+                            return true;
+                        auto* node = const_cast<SceneUtil::PositionAttitudeTransform*>(ptr.getRefData().getBaseNode());
+                        if (node)
+                        {
+                            osg::Node* visual = node;
+                            if (node->getNumParents() == 1 && node->getParent(0)->getName() == "Portal body source")
+                                visual = node->getParent(0);
+                            mActors->addChild(new SceneUtil::PortalObjectView(visual));
+                        }
+                        return true;
+                    });
                 const auto time = world->getTimeStamp();
                 FogManager fog;
                 if (mSky)
@@ -776,6 +783,30 @@ namespace MWRender
     void Portals::updateVisibility(const MWWorld::CellStore* playerCell, float duration, osg::FrameStamp* frameStamp,
         float nightEyeFactor)
     {
+        updateStraddlers(playerCell);
+        // Retained cells suspend mechanics; advance their existing animation
+        // states once here, independently of how many portals view the cell.
+        const auto world = MWBase::Environment::get().getWorld();
+        for (const auto* cell : mActiveCells)
+            if (!isVisible(cell, playerCell))
+                cell->forEachConst([&](const MWWorld::ConstPtr& ptr) {
+                    if (ptr.getClass().isActor() && ptr.getRefData().isEnabled() && ptr.getCellRef().getCount() > 0
+                        && ptr.getRefData().getBaseNode())
+                        if (auto* animation = const_cast<Animation*>(world->getRenderingManager()->getAnimation(ptr)))
+                        {
+                            // Mechanics normally hides distant actors in the player's
+                            // coordinate space. A remote portal has a different eye.
+                            auto* node = const_cast<SceneUtil::PositionAttitudeTransform*>(ptr.getRefData().getBaseNode());
+                            node->setNodeMask(Mask_Actor);
+                            animation->setActive(SceneUtil::Skeleton::Active);
+                            animation->runAnimation(duration);
+                            osgUtil::UpdateVisitor visitor;
+                            visitor.setFrameStamp(frameStamp);
+                            visitor.setTraversalNumber(frameStamp->getFrameNumber());
+                            node->accept(visitor);
+                        }
+                    return true;
+                });
         for (auto& [id, entry] : mEntries)
         {
             entry.mSurface->setNodeMask(isVisible(entry.mCell, playerCell) ? Mask_Portal : 0);
@@ -787,7 +818,6 @@ namespace MWRender
                     entry.mUpdateDestination(duration, frameStamp, nightEyeFactor);
             }
         }
-        updateStraddlers(playerCell);
     }
 
     std::optional<Portals::Crossing> Portals::cross(const MWWorld::CellStore* cell,
@@ -1010,6 +1040,7 @@ namespace MWRender
                 item->mObject = node;
                 item->mParent = node->getParent(0);
                 item->mSource = new osg::Group;
+                item->mSource->setName("Portal body source");
                 item->mSource->setCullingActive(false);
                 const auto plane = SceneUtil::portalExitPlane(entrance);
                 // Plane 0 is used by the portal view and plane 1 by water's
@@ -1026,7 +1057,7 @@ namespace MWRender
                 osg::ref_ptr<osg::Group> clipped = new osg::Group;
                 clipped->setCullingActive(false);
                 clipped->setCullCallback(new PortalBodyClip(osg::Plane(-plane.asVec4())));
-                clipped->addChild(new PortalObjectView(node));
+                clipped->addChild(new SceneUtil::PortalObjectView(node));
                 item->mCopy->addChild(clipped);
                 mScene->addChild(item->mCopy);
                 mStraddlers.push_back(std::move(item));
@@ -1034,7 +1065,9 @@ namespace MWRender
             }
             return true;
         };
-        cell->forEachConst(addObject);
+        for (const auto* activeCell : mActiveCells)
+            if (isVisible(activeCell, cell))
+                activeCell->forEachConst(addObject);
         addObject(MWBase::Environment::get().getWorld()->getPlayerPtr());
     }
 
