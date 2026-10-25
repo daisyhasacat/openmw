@@ -81,7 +81,7 @@ struct DrawUniforms
     METAL_FLOAT4 materialDiffuse;
     METAL_FLOAT4 materialAmbient;
     METAL_FLOAT4 materialEmission;
-    // x: emissive multiplier
+    // x: emissive multiplier, y: point size in pixels
     METAL_FLOAT4 materialParams;
     METAL_FLOAT4 sunDirection;
     METAL_FLOAT4 sunDiffuse;

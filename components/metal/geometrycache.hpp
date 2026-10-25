@@ -47,8 +47,9 @@ namespace Metal
         /// 8-bit indices are widened to 16 bits, since Metal has no 8-bit index type.
         BufferRange getIndexBuffer(const osg::BufferData& data, FrameAllocator& allocator);
 
-        /// Triangle fans, quads, quad strips and polygons, as a 32-bit triangle list.
-        ConvertedIndices getTriangleList(const osg::PrimitiveSet& primitiveSet);
+        /// Triangle fans, quads, quad strips and polygons as a 32-bit triangle list, and line loops as a 32-bit line
+        /// list.
+        ConvertedIndices getConvertedIndices(const osg::PrimitiveSet& primitiveSet);
 
         /// Drops buffers whose source is gone or that have not been used for a while.
         void collectGarbage();
@@ -73,7 +74,7 @@ namespace Metal
         unsigned mFrameNumber = 0;
         std::unordered_map<const void*, Entry> mBuffers;
         std::unordered_map<const void*, Entry> mIndexBuffers;
-        std::unordered_map<const void*, Entry> mTriangleLists;
+        std::unordered_map<const void*, Entry> mConvertedIndices;
         std::vector<std::uint8_t> mScratch;
     };
 }

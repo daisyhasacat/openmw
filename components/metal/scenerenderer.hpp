@@ -29,6 +29,7 @@ namespace osg
     class CullFace;
     class AlphaFunc;
     class ColorMask;
+    class Point;
     class Uniform;
 }
 
@@ -134,6 +135,7 @@ namespace Metal
             Slot<osg::CullFace> mCullFace;
             Slot<osg::AlphaFunc> mAlphaFunc;
             Slot<osg::ColorMask> mColorMask;
+            Slot<osg::Point> mPoint;
             Slot<osg::Uniform> mDiffuseTexMatrix;
             Slot<osg::Uniform> mBlendMapTexMatrix;
             Slot<osg::Uniform> mSkyPass;
@@ -183,6 +185,8 @@ namespace Metal
             int mShaderMode = 0;
             bool mLit = false;
             bool mPointLights = false;
+            // The geometry draws points, so the vertex function writes a point size.
+            bool mPoints = false;
 
             auto operator<=>(const PipelineKey&) const = default;
         };
@@ -247,7 +251,7 @@ namespace Metal
         MTLPixelFormat mColorFormat;
         MTLPixelFormat mDepthFormat;
         id<MTLLibrary> mLibrary;
-        std::map<int, id<MTLFunction>> mVertexFunctions;
+        std::map<std::pair<int, bool>, id<MTLFunction>> mVertexFunctions;
         std::map<std::tuple<bool, bool, int, bool, bool>, id<MTLFunction>> mFragmentFunctions;
         id<MTLBuffer> mDefaultAttributes;
         id<MTLTexture> mRenderTargetDepth;

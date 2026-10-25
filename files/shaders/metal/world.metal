@@ -49,7 +49,7 @@ constant int PASS_MOON = 3;
 constant int PASS_SUN = 4;
 constant int PASS_SUNGLARE = 6;
 
-vertex WorldVertexOut worldVertex(WorldVertexIn in [[stage_in]], constant DrawUniforms& u [[buffer(0)]])
+static WorldVertexOut transformVertex(WorldVertexIn in, constant DrawUniforms& u)
 {
     WorldVertexOut out;
     // The CPU projection already maps depth to Metal's reversed [w, 0] range.
@@ -63,6 +63,40 @@ vertex WorldVertexOut worldVertex(WorldVertexIn in [[stage_in]], constant DrawUn
     out.color = in.color;
     out.viewNormal = (u.modelView * float4(in.normal, 0.0)).xyz;
     out.viewPosition = (u.modelView * float4(in.position, 1.0)).xyz;
+    return out;
+}
+
+vertex WorldVertexOut worldVertex(WorldVertexIn in [[stage_in]], constant DrawUniforms& u [[buffer(0)]])
+{
+    return transformVertex(in, u);
+}
+
+// For geometry with point primitives, which need a size. The fragment shader reads the members it shares with
+// WorldVertexOut.
+struct WorldPointVertexOut
+{
+    float4 position [[position]];
+    float2 texCoord;
+    float4 color;
+    float3 viewNormal;
+    float3 viewPosition;
+    float2 blendMapTexCoord;
+    float4 clipPosition;
+    float pointSize [[point_size]];
+};
+
+vertex WorldPointVertexOut worldPointVertex(WorldVertexIn in [[stage_in]], constant DrawUniforms& u [[buffer(0)]])
+{
+    const WorldVertexOut vertexOut = transformVertex(in, u);
+    WorldPointVertexOut out;
+    out.position = vertexOut.position;
+    out.texCoord = vertexOut.texCoord;
+    out.color = vertexOut.color;
+    out.viewNormal = vertexOut.viewNormal;
+    out.viewPosition = vertexOut.viewPosition;
+    out.blendMapTexCoord = vertexOut.blendMapTexCoord;
+    out.clipPosition = vertexOut.clipPosition;
+    out.pointSize = u.materialParams.y;
     return out;
 }
 

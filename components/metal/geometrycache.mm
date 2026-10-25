@@ -13,7 +13,8 @@ namespace Metal
         // Buffers unused for this many frames are released.
         constexpr unsigned sUnusedFrameLimit = 300;
 
-        void appendTriangles(GLenum mode, const std::vector<unsigned>& vertices, std::vector<std::uint32_t>& out)
+        // Rewrites a primitive Metal cannot draw as a triangle list, or a line list for line loops.
+        void appendConverted(GLenum mode, const std::vector<unsigned>& vertices, std::vector<std::uint32_t>& out)
         {
             const std::size_t count = vertices.size();
             switch (mode)
@@ -34,6 +35,10 @@ namespace Metal
                         out.insert(out.end(),
                             { vertices[i], vertices[i + 1], vertices[i + 3], vertices[i], vertices[i + 3],
                                 vertices[i + 2] });
+                    break;
+                case GL_LINE_LOOP:
+                    for (std::size_t i = 0; count > 1 && i < count; ++i)
+                        out.insert(out.end(), { vertices[i], vertices[(i + 1) % count] });
                     break;
                 default:
                     break;
@@ -135,14 +140,14 @@ namespace Metal
         return upload(entry, data.getDataPointer(), data.getTotalDataSize(), &allocator);
     }
 
-    ConvertedIndices GeometryCache::getTriangleList(const osg::PrimitiveSet& primitiveSet)
+    ConvertedIndices GeometryCache::getConvertedIndices(const osg::PrimitiveSet& primitiveSet)
     {
         bool upToDate = false;
-        Entry& entry = lookup(mTriangleLists, primitiveSet, upToDate);
+        Entry& entry = lookup(mConvertedIndices, primitiveSet, upToDate);
         if (upToDate)
             return ConvertedIndices{ entry.mRange, entry.mCount };
 
-        std::vector<std::uint32_t> triangles;
+        std::vector<std::uint32_t> converted;
         std::vector<unsigned> vertices;
         const GLenum mode = primitiveSet.getMode();
 
@@ -154,7 +159,7 @@ namespace Metal
                 vertices.clear();
                 for (GLsizei i = 0; i < length; ++i)
                     vertices.push_back(first + static_cast<unsigned>(i));
-                appendTriangles(mode, vertices, triangles);
+                appendConverted(mode, vertices, converted);
                 first += static_cast<unsigned>(length);
             }
         }
@@ -162,13 +167,13 @@ namespace Metal
         {
             for (unsigned i = 0; i < primitiveSet.getNumIndices(); ++i)
                 vertices.push_back(primitiveSet.index(i));
-            appendTriangles(mode, vertices, triangles);
+            appendConverted(mode, vertices, converted);
         }
 
-        entry.mCount = triangles.size();
+        entry.mCount = converted.size();
         // Index data for a primitive set rarely changes, so it is never streamed.
         entry.mDynamic = false;
-        upload(entry, triangles.data(), triangles.size() * sizeof(std::uint32_t), nullptr);
+        upload(entry, converted.data(), converted.size() * sizeof(std::uint32_t), nullptr);
         return ConvertedIndices{ entry.mRange, entry.mCount };
     }
 
@@ -179,6 +184,6 @@ namespace Metal
         };
         std::erase_if(mBuffers, expired);
         std::erase_if(mIndexBuffers, expired);
-        std::erase_if(mTriangleLists, expired);
+        std::erase_if(mConvertedIndices, expired);
     }
 }

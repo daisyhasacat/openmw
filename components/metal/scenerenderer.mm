@@ -13,6 +13,7 @@
 #include <osg/CullFace>
 #include <osg/Depth>
 #include <osg/Geometry>
+#include <osg/Point>
 #include <osg/Program>
 #include <osg/Texture2D>
 
@@ -717,6 +718,9 @@ namespace Metal
                 case osg::StateAttribute::COLORMASK:
                     applyAttribute<osg::ColorMask>(state.mColorMask, attribute, value.second);
                     break;
+                case osg::StateAttribute::POINT:
+                    applyAttribute<osg::Point>(state.mPoint, attribute, value.second);
+                    break;
                 default:
                     break;
             }
@@ -846,14 +850,16 @@ namespace Metal
 
     id<MTLFunction> SceneRenderer::getVertexFunction(const PipelineKey& key)
     {
-        const auto found = mVertexFunctions.find(key.mShaderMode);
+        const auto variant = std::make_pair(key.mShaderMode, key.mPoints);
+        const auto found = mVertexFunctions.find(variant);
         if (found != mVertexFunctions.end())
             return found->second;
 
         MTLFunctionConstantValues* constants = [MTLFunctionConstantValues new];
         [constants setConstantValue:&key.mShaderMode type:MTLDataTypeInt atIndex:MetalFunctionConstantShaderMode];
-        id<MTLFunction> function = getShaderFunction(mLibrary, "worldVertex", constants);
-        mVertexFunctions.emplace(key.mShaderMode, function);
+        id<MTLFunction> function
+            = getShaderFunction(mLibrary, key.mPoints ? "worldPointVertex" : "worldVertex", constants);
+        mVertexFunctions.emplace(variant, function);
         return function;
     }
 
@@ -1123,6 +1129,7 @@ namespace Metal
             uniforms.mMaterialEmission = osg::Vec4f(0.f, 0.f, 0.f, 1.f);
             uniforms.mMaterialParams = osg::Vec4f(1.f, 0.f, 0.f, 0.f);
         }
+        uniforms.mMaterialParams.y() = state.mPoint.mValue != nullptr ? state.mPoint.mValue->getSize() : 1.f;
 
         if (kind == ShaderKind::Sky)
         {
@@ -1251,6 +1258,10 @@ namespace Metal
                 hasVertexColors = true;
         }
 
+        for (unsigned i = 0; i < geometry.getNumPrimitiveSets(); ++i)
+            if (geometry.getPrimitiveSet(i)->getMode() == GL_POINTS)
+                pipelineKey.mPoints = true;
+
         if (!prepareDraw(state, pipelineKey, hasVertexColors, modelView, projection, context))
             return;
 
@@ -1275,6 +1286,13 @@ namespace Metal
                 case GL_LINE_STRIP:
                     primitiveType = MTLPrimitiveTypeLineStrip;
                     break;
+                case GL_POINTS:
+                    primitiveType = MTLPrimitiveTypePoint;
+                    break;
+                case GL_LINE_LOOP:
+                    primitiveType = MTLPrimitiveTypeLine;
+                    convert = true;
+                    break;
                 case GL_TRIANGLE_FAN:
                 case GL_QUADS:
                 case GL_QUAD_STRIP:
@@ -1283,13 +1301,12 @@ namespace Metal
                     convert = true;
                     break;
                 default:
-                    // Points need a point size the shader does not write yet, and line loops have no Metal equivalent.
                     continue;
             }
 
             if (convert)
             {
-                const ConvertedIndices indices = mGeometry->getTriangleList(*primitiveSet);
+                const ConvertedIndices indices = mGeometry->getConvertedIndices(*primitiveSet);
                 if (indices.mCount > 0 && indices.mRange.mBuffer != nil)
                     context.drawIndexedPrimitives(primitiveType, indices.mCount, MTLIndexTypeUInt32, indices.mRange);
                 continue;
