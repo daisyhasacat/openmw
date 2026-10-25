@@ -213,10 +213,6 @@ int runApplication(int argc, char* argv[])
 {
     Platform::init();
 
-#ifdef __APPLE__
-    setenv("OSG_GL_TEXTURE_STORAGE", "OFF", 0);
-#endif
-
     osg::setNotifyHandler(new OSGLogHandler());
     Files::ConfigurationManager cfgMgr;
     std::unique_ptr<OMW::Engine> engine = std::make_unique<OMW::Engine>(cfgMgr);
