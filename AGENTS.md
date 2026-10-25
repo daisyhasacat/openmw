@@ -14,12 +14,12 @@ Fork-specific code:
 
 ## Building
 
-- Dependencies are OpenMW's prebuilt vcpkg package in `/Users/hailey/Developer/openmw-deps` (tag `2026-10-10`, see `CI/macos/deps_versions.sh`). Never point a build at dependencies in a temporary or scratchpad directory; they get deleted and break the build. Qt, needed only for the launcher, wizard and OpenMW-CS, is currently at `/tmp/Qt/6.11.2/macos`, which does not survive a reboot.
+- Dependencies are OpenMW's prebuilt vcpkg package in `/Users/hailey/Developer/openmw-deps` (tag `2026-10-10`, see `CI/macos/deps_versions.sh`). Never point a build at dependencies in a temporary or scratchpad directory; they get deleted and break the build. Qt 6.11.2, needed for the launcher, wizard and OpenMW-CS, is in `/Users/hailey/Developer/Qt/6.11.2/macos`.
 - The Metal shader compiler is a separate Xcode component. If `xcrun -sdk macosx metal --version` fails, install it with `xcodebuild -downloadComponent MetalToolchain`.
 - The working build directory is `build-metal` (RelWithDebInfo, Ninja). `build/` is an old OpenGL build that no longer configures on macOS; do not use it.
 - Incremental build: `cmake --build build-metal --target openmw components-tests -j12`
 - Tests: `build-metal/OpenMW.app/Contents/MacOS/components-tests`. Seven `FromQuat/MiscToEulerAnglesZYXQuatTest` cases fail on this machine independently of this fork's changes; report any other failure.
-- The game is `build-metal/OpenMW.app/Contents/MacOS/openmw`. The OpenMW launcher in `build/` starts the old OpenGL game, so launch the Metal binary directly.
+- `build-metal` is configured with Qt and `BUILD_LAUNCHER=ON`. The game is `build-metal/OpenMW.app/Contents/MacOS/openmw` and the launcher, which starts that game, is `openmw-launcher` next to it. The launcher in `build/` starts the old OpenGL game; do not use it.
 - Fresh configure, if `build-metal` must be recreated:
 
   ```sh
