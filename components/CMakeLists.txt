@@ -175,7 +175,7 @@ add_component_dir(esm attr common defs esmcommon records util luascripts format 
     exteriorcelllocation
     )
 
-add_component_dir(fx pass technique lexer lexertypes parseconstants widgets stateupdater)
+add_component_dir(fx canvas pass technique lexer lexertypes parseconstants widgets stateupdater)
 
 add_component_dir(std140 ubo)
 
@@ -353,15 +353,20 @@ add_component_dir (loadinglistener
     )
 
 if (OPENMW_RENDERER_METAL)
+    add_component_dir (shadercross
+        shadercross
+        )
+
     add_component_dir (metal
-        blendfactor depth frameallocator geometrycache graphicswindow guirenderer lightclusters renderer sceneenvironment
-        scenerenderer readback shaderlibrary texturecache viewer
+        blendfactor depth frameallocator geometrycache graphicswindow guirenderer lightclusters postprocessrenderer renderer
+        sceneenvironment scenerenderer readback shaderlibrary texturecache viewer
         )
 
     set(METAL_OBJCXX_FILES
         metal/frameallocator.mm
         metal/geometrycache.mm
         metal/guirenderer.mm
+        metal/postprocessrenderer.mm
         metal/renderer.mm
         metal/scenerenderer.mm
         metal/shaderlibrary.mm
@@ -660,7 +665,8 @@ endif()
 target_link_libraries(components ${BULLET_LIBRARIES})
 
 if (OPENMW_RENDERER_METAL)
-    target_link_libraries(components "-framework Metal" "-framework QuartzCore" "-framework Foundation")
+    target_link_libraries(components glslang glslang-default-resource-limits spirv-cross-msl spirv-cross-glsl
+        spirv-cross-core "-framework Metal" "-framework QuartzCore" "-framework Foundation")
     target_compile_definitions(components PUBLIC OPENMW_RENDERER_METAL)
     # The uniform layout and function constants shared with the MSL shaders
     target_include_directories(components PRIVATE ${OpenMW_SOURCE_DIR}/files/shaders/metal)

@@ -66,6 +66,11 @@ namespace SceneUtil
     class ViewPointLights;
 }
 
+namespace Fx
+{
+    class Canvas;
+}
+
 namespace Terrain
 {
     class CompositeMap;
@@ -112,7 +117,10 @@ namespace Metal
         /// Draws the culled scene. Returns the number of draw calls issued. The scene's pass is split with
         /// captureOpaque, if given, before the first shader water draw; encoder is then the continuing encoder.
         unsigned draw(__strong id<MTLRenderCommandEncoder>& encoder, FrameAllocator& allocator, TextureCache& textures,
-            const OpaqueCapture& captureOpaque = {});
+            const OpaqueCapture& captureOpaque = {}, MTLPixelFormat normalsFormat = MTLPixelFormatInvalid);
+
+        /// The post-processing canvas culled this frame, if any.
+        const Fx::Canvas* getPostProcessingCanvas() const;
 
         std::size_t getNumPipelines() const { return mPipelines.size(); }
 
@@ -264,6 +272,8 @@ namespace Metal
             // Texture coordinate channels in the vertex data, 2 to 4
             int mUVChannels = 2;
             int mShadowMaps = 0;
+            // A second color attachment receiving view-space normals, for post-processing
+            MTLPixelFormat mNormalsFormat = MTLPixelFormatInvalid;
 
             auto operator<=>(const PipelineKey&) const = default;
         };
@@ -351,7 +361,8 @@ namespace Metal
         MTLPixelFormat mDepthFormat;
         id<MTLLibrary> mLibrary;
         std::map<std::tuple<int, bool, std::uint32_t, int>, id<MTLFunction>> mVertexFunctions;
-        std::map<std::tuple<bool, bool, int, bool, bool, std::uint32_t, int, int>, id<MTLFunction>> mFragmentFunctions;
+        std::map<std::tuple<bool, bool, int, bool, bool, std::uint32_t, int, int, bool>, id<MTLFunction>>
+            mFragmentFunctions;
         id<MTLBuffer> mDefaultAttributes;
         id<MTLTexture> mRenderTargetDepth;
 
@@ -366,6 +377,8 @@ namespace Metal
         std::vector<std::pair<osg::observer_ptr<const osg::Drawable>, const SceneUtil::RippleSimulation*>>
             mRippleSimulations;
         std::map<std::string, id<MTLRenderPipelineState>> mRipplePipelines;
+        osg::observer_ptr<const osg::Drawable> mCanvasDrawable;
+        const Fx::Canvas* mCanvas = nullptr;
         // Bound in place of the opaque depth copy where shader water has none
         id<MTLTexture> mFallbackDepth;
         unsigned mFrameNumber = 0;

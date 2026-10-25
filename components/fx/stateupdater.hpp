@@ -1,6 +1,8 @@
 #ifndef OPENMW_COMPONENTS_FX_STATEUPDATER_H
 #define OPENMW_COMPONENTS_FX_STATEUPDATER_H
 
+#include <vector>
+
 #include <osg/BufferTemplate>
 
 #include <components/sceneutil/lightmanager.hpp>
@@ -110,6 +112,17 @@ namespace Fx
         }
 
         static const std::string& getStructDefinition() { return sDefinition; }
+
+        /// The omw uniform block's contents in std140 layout, for renderers that upload it themselves.
+        std::vector<char> getUniformBlockData() const
+        {
+            UniformData::BufferType buffer{};
+            mData.copyTo(buffer);
+            return std::vector<char>(buffer.begin(), buffer.end());
+        }
+
+        /// The point lights passed to shaders, if any.
+        const std::shared_ptr<SceneUtil::PPLightBuffer>& getPointLights() const { return mPointLightBuffer; }
 
         void setDefaults(osg::StateSet* stateset) override;
 

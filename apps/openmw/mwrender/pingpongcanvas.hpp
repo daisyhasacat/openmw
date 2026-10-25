@@ -3,6 +3,7 @@
 
 #include <array>
 #include <optional>
+#include <utility>
 
 #include <osg/FrameBufferObject>
 #include <osg/Geometry>
@@ -10,6 +11,8 @@
 #include <osg/Texture2D>
 #include <osg/buffered_value>
 
+#include <components/fx/canvas.hpp>
+#include <components/fx/stateupdater.hpp>
 #include <components/fx/technique.hpp>
 
 #include "luminancecalculator.hpp"
@@ -21,7 +24,7 @@ namespace Shader
 
 namespace MWRender
 {
-    class PingPongCanvas : public osg::Geometry
+    class PingPongCanvas : public osg::Geometry, public Fx::Canvas
     {
     public:
         PingPongCanvas(
@@ -40,7 +43,30 @@ namespace MWRender
             mDirtyAttachments = attachments;
         }
 
-        const Fx::DispatchArray& getPasses() { return mPasses; }
+        const Fx::DispatchArray& getPasses() const override { return mPasses; }
+
+        bool getPostProcessing() const override { return mPostprocessing; }
+
+        Fx::FlagsType getMask() const override { return mMask; }
+
+        bool getCalculateAvgLum() const override { return mAvgLum; }
+
+        bool getNormals() const override { return mTextureNormals != nullptr; }
+
+        std::vector<Fx::Types::RenderTarget> takeDirtyAttachments() const override
+        {
+            return std::exchange(mDirtyAttachments, {});
+        }
+
+        const Fx::StateUpdater* getStateUpdater() const override { return mStateUpdater.get(); }
+
+        const osg::StateSet* getSharedStateSet() const override { return mSharedStateSet.get(); }
+
+        void setSharedState(osg::ref_ptr<osg::StateSet> stateSet, osg::ref_ptr<Fx::StateUpdater> stateUpdater)
+        {
+            mSharedStateSet = std::move(stateSet);
+            mStateUpdater = std::move(stateUpdater);
+        }
 
         void setPasses(Fx::DispatchArray&& passes);
 
@@ -71,6 +97,9 @@ namespace MWRender
         osg::ref_ptr<osg::Program> mMultiviewResolveProgram;
         osg::ref_ptr<osg::StateSet> mFallbackStateSet;
         osg::ref_ptr<osg::StateSet> mMultiviewResolveStateSet;
+
+        osg::ref_ptr<osg::StateSet> mSharedStateSet;
+        osg::ref_ptr<Fx::StateUpdater> mStateUpdater;
 
         osg::ref_ptr<osg::Texture> mTextureScene;
         osg::ref_ptr<osg::Texture> mTextureDepth;

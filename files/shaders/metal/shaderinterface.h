@@ -33,6 +33,10 @@ enum MetalFunctionConstant
     MetalFunctionConstantUVChannels = 6,
     // int: how many sun shadow maps the draw receives, up to MetalMaxShadowMaps
     MetalFunctionConstantShadowMaps = 7,
+    // bool: postPrepare also copies the scene's normals
+    MetalFunctionConstantPrepareNormals = 8,
+    // bool: the world fragment function also writes view-space normals to color attachment 1, for post-processing
+    MetalFunctionConstantNormalsOutput = 9,
 };
 
 enum

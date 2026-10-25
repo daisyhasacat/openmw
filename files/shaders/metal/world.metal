@@ -19,6 +19,7 @@ constant uint sMaps [[function_constant(MetalFunctionConstantMaps)]];
 constant int sUVChannels [[function_constant(MetalFunctionConstantUVChannels)]];
 constant int sShadowMaps [[function_constant(MetalFunctionConstantShadowMaps)]];
 constant bool sShadows = sShadowMaps > 0;
+constant bool sNormalsOutput [[function_constant(MetalFunctionConstantNormalsOutput)]];
 
 constant bool sDark = (sMaps & MetalMapDark) != 0;
 constant bool sDetail = (sMaps & MetalMapDetail) != 0;
@@ -375,7 +376,23 @@ static void addPointLights(WorldVertexOut in, float3 viewNormal, float3 viewDire
     }
 }
 
-fragment float4 worldFragment(WorldVertexOut in [[stage_in]], constant DrawUniforms& u [[buffer(0)]],
+struct WorldFragmentOut
+{
+    float4 color [[color(0)]];
+    // View-space normals for post-processing, as objects.frag writes them to gl_FragData[1]
+    float4 normal [[color(1), function_constant(sNormalsOutput)]];
+};
+
+static WorldFragmentOut fragmentOut(float4 color, float3 viewNormal)
+{
+    WorldFragmentOut out;
+    out.color = color;
+    if (sNormalsOutput)
+        out.normal = float4(viewNormal * 0.5 + 0.5, 1.0);
+    return out;
+}
+
+fragment WorldFragmentOut worldFragment(WorldVertexOut in [[stage_in]], constant DrawUniforms& u [[buffer(0)]],
     texture2d<float> diffuseMap [[texture(MetalTextureDiffuse)]],
     sampler diffuseSampler [[sampler(MetalTextureDiffuse)]],
     texture2d<float> blendMap [[texture(MetalTextureBlendMap)]],
@@ -418,10 +435,10 @@ fragment float4 worldFragment(WorldVertexOut in [[stage_in]], constant DrawUnifo
     if (sShaderMode == MetalShaderModePortal)
     {
         const float2 uv = in.clipPosition.xy / in.clipPosition.w * 0.5 + 0.5;
-        return float4(diffuseMap.sample(diffuseSampler, uv).rgb, 1.0);
+        return fragmentOut(float4(diffuseMap.sample(diffuseSampler, uv).rgb, 1.0), float3(0.0, 0.0, 1.0));
     }
     if (sShaderMode == MetalShaderModeSky)
-        return paintSky(in, u, diffuseMap, diffuseSampler, blendMap, blendSampler);
+        return fragmentOut(paintSky(in, u, diffuseMap, diffuseSampler, blendMap, blendSampler), float3(0.0, 0.0, 1.0));
 
     const int colorMode = u.flags.x;
     const float4 diffuseColor
@@ -552,7 +569,7 @@ fragment float4 worldFragment(WorldVertexOut in [[stage_in]], constant DrawUnifo
         color.rgb = mix(color.rgb, u.fogColor.rgb, fog);
     }
 
-    return color;
+    return fragmentOut(color, viewNormal);
 }
 
 // Shadow map casting where alpha decides coverage, as compatibility/shadowcasting.frag. Opaque casters draw without a

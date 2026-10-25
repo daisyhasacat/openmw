@@ -39,6 +39,8 @@ namespace Metal
 
         /// Opaque black, to sample in place of a missing texture.
         id<MTLTexture> getFallbackTexture() const { return mFallbackTexture; }
+        /// The same, for 1D and 3D textures as well.
+        id<MTLTexture> getFallbackTexture(MTLTextureType type);
         id<MTLSamplerState> getFallbackSampler() const { return mFallbackSampler; }
 
         std::size_t getNumTextures() const { return mTextures.size(); }
@@ -68,11 +70,14 @@ namespace Metal
         using SamplerKey = std::tuple<int, int, int, int, int, int>;
 
         id<MTLTexture> upload(const osg::Image& image, bool generateMipmaps);
+        /// 1D and 3D images, such as post-processing lookup tables, without mipmaps or compression
+        id<MTLTexture> uploadVolume(const osg::Image& image, MTLTextureType type);
 
         id<MTLDevice> mDevice;
         id<MTLCommandQueue> mQueue;
         std::vector<id<MTLTexture>> mPendingMipmaps;
         id<MTLTexture> mFallbackTexture;
+        std::map<MTLTextureType, id<MTLTexture>> mTypedFallbackTextures;
         id<MTLSamplerState> mFallbackSampler;
         std::unordered_map<const osg::Texture*, Entry> mTextures;
         std::unordered_map<const osg::Object*, RenderTarget> mRenderTargets;

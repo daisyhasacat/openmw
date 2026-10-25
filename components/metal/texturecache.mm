@@ -166,11 +166,103 @@ namespace Metal
         entry.mSource = &texture;
         entry.mImage = image;
         entry.mModifiedCount = image->getModifiedCount();
+        if (texture.getTextureTarget() == GL_TEXTURE_3D || texture.getTextureTarget() == GL_TEXTURE_1D)
+        {
+            entry.mTexture = uploadVolume(
+                *image, texture.getTextureTarget() == GL_TEXTURE_3D ? MTLTextureType3D : MTLTextureType1D);
+            return entry.mTexture;
+        }
         // OpenGL generates missing mipmaps for textures that sample them, so do the same.
         const bool generateMipmaps = toMipFilter(texture.getFilter(osg::Texture::MIN_FILTER)) != MTLSamplerMipFilterNotMipmapped
             && image->getNumMipmapLevels() == 1 && !image->isCompressed();
         entry.mTexture = upload(*image, generateMipmaps);
         return entry.mTexture;
+    }
+
+    id<MTLTexture> TextureCache::getFallbackTexture(MTLTextureType type)
+    {
+        if (type == MTLTextureType2D)
+            return mFallbackTexture;
+        if (const auto found = mTypedFallbackTextures.find(type); found != mTypedFallbackTextures.end())
+            return found->second;
+
+        MTLTextureDescriptor* descriptor = [MTLTextureDescriptor new];
+        descriptor.textureType = type;
+        descriptor.pixelFormat = MTLPixelFormatRGBA8Unorm;
+        descriptor.usage = MTLTextureUsageShaderRead;
+        id<MTLTexture> texture = [mDevice newTextureWithDescriptor:descriptor];
+        const std::uint8_t black[4] = { 0, 0, 0, 255 };
+        [texture replaceRegion:MTLRegionMake3D(0, 0, 0, 1, 1, 1)
+                   mipmapLevel:0
+                         slice:0
+                     withBytes:black
+                   bytesPerRow:4
+                 bytesPerImage:4];
+        texture.label = @"Fallback texture";
+        mTypedFallbackTextures.emplace(type, texture);
+        return texture;
+    }
+
+    id<MTLTexture> TextureCache::uploadVolume(const osg::Image& image, MTLTextureType type)
+    {
+        const std::optional<Format> format = getFormat(mDevice, image);
+        if (!format || format->mBlockBytes != 0 || image.s() < 1 || image.t() < 1 || image.r() < 1)
+        {
+            Log(Debug::Warning) << "Metal: unsupported volume image " << image.getFileName();
+            return nil;
+        }
+
+        const unsigned width = static_cast<unsigned>(image.s());
+        const unsigned height = type == MTLTextureType1D ? 1u : static_cast<unsigned>(image.t());
+        const unsigned depth = type == MTLTextureType3D ? static_cast<unsigned>(image.r()) : 1u;
+
+        MTLTextureDescriptor* descriptor = [MTLTextureDescriptor new];
+        descriptor.textureType = type;
+        descriptor.pixelFormat = format->mPixelFormat;
+        descriptor.width = width;
+        descriptor.height = height;
+        descriptor.depth = depth;
+        descriptor.usage = MTLTextureUsageShaderRead;
+        descriptor.storageMode = MTLStorageModeShared;
+        descriptor.swizzle = format->mSwizzle;
+        id<MTLTexture> texture = [mDevice newTextureWithDescriptor:descriptor];
+        if (texture == nil)
+            return nil;
+
+        const NSUInteger sourceRowBytes = osg::Image::computeRowWidthInBytes(
+            static_cast<int>(width), image.getPixelFormat(), image.getDataType(), image.getPacking());
+        const std::uint8_t* data = image.data();
+        if (!format->mExpandToFourChannels)
+        {
+            [texture replaceRegion:MTLRegionMake3D(0, 0, 0, width, height, depth)
+                       mipmapLevel:0
+                             slice:0
+                         withBytes:data
+                       bytesPerRow:sourceRowBytes
+                     bytesPerImage:sourceRowBytes * height];
+            return texture;
+        }
+
+        std::vector<std::uint8_t> expanded(static_cast<std::size_t>(width) * height * depth * 4);
+        for (unsigned row = 0; row < height * depth; ++row)
+        {
+            const std::uint8_t* source = data + row * sourceRowBytes;
+            std::uint8_t* destination = expanded.data() + static_cast<std::size_t>(row) * width * 4;
+            for (unsigned x = 0; x < width; ++x)
+            {
+                destination[x * 4 + 0] = source[x * 3 + 0];
+                destination[x * 4 + 1] = source[x * 3 + 1];
+                destination[x * 4 + 2] = source[x * 3 + 2];
+                destination[x * 4 + 3] = 255;
+            }
+        }
+        [texture replaceRegion:MTLRegionMake3D(0, 0, 0, width, height, depth)
+                   mipmapLevel:0
+                         slice:0
+                     withBytes:expanded.data()
+                   bytesPerRow:width * 4
+                 bytesPerImage:width * 4 * height];
+        return texture;
     }
 
     id<MTLTexture> TextureCache::upload(const osg::Image& image, bool generateMipmaps)

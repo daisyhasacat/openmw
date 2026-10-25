@@ -98,7 +98,8 @@ if (OPENMW_RENDERER_METAL)
         message(FATAL_ERROR "The Metal shader compiler is missing. Install it with: xcodebuild -downloadComponent MetalToolchain")
     endif()
 
-    set(METAL_SHADER_SOURCES metal/world.metal metal/gui.metal metal/water.metal metal/ripples.metal)
+    set(METAL_SHADER_SOURCES metal/world.metal metal/gui.metal metal/water.metal metal/ripples.metal
+        metal/postprocess.metal)
     set(METAL_SHADER_HEADERS ${CMAKE_CURRENT_SOURCE_DIR}/metal/shaderinterface.h)
     set(METAL_COMPILE_FLAGS -std=metal3.0 -Wall -Werror)
     if (CMAKE_OSX_DEPLOYMENT_TARGET)

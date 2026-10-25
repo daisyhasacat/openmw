@@ -30,6 +30,7 @@
 
 #include <osgViewer/Viewer>
 
+#include <components/fx/canvas.hpp>
 #include <components/sceneutil/clusteredlighting.hpp>
 #include <components/sceneutil/material.hpp>
 #include <components/sceneutil/ripplesimulation.hpp>
@@ -252,6 +253,7 @@ namespace Metal
         TextureCache& mTextures;
         MTLPixelFormat mColorFormat;
         MTLPixelFormat mDepthFormat;
+        MTLPixelFormat mNormalsFormat = MTLPixelFormatInvalid;
         id<MTLRenderPipelineState> mBoundPipeline = nil;
         id<MTLDepthStencilState> mBoundDepthState = nil;
         MTLCullMode mBoundCullMode = MTLCullModeNone;
@@ -386,7 +388,15 @@ namespace Metal
 
         mCompositeMapRenderers.clear();
         mRippleSimulations.clear();
+        mCanvasDrawable = nullptr;
+        mCanvas = nullptr;
         collectSpecialDrawables(*mRenderStage);
+    }
+
+    const Fx::Canvas* SceneRenderer::getPostProcessingCanvas() const
+    {
+        osg::ref_ptr<const osg::Drawable> drawable;
+        return mCanvasDrawable.lock(drawable) ? mCanvas : nullptr;
     }
 
     void SceneRenderer::beginFrame(unsigned frameNumber, double simulationTime, const SceneEnvironment& environment,
@@ -410,9 +420,10 @@ namespace Metal
     }
 
     unsigned SceneRenderer::draw(__strong id<MTLRenderCommandEncoder>& encoder, FrameAllocator& allocator,
-        TextureCache& textures, const OpaqueCapture& captureOpaque)
+        TextureCache& textures, const OpaqueCapture& captureOpaque, MTLPixelFormat normalsFormat)
     {
         DrawContext context{ encoder, allocator, textures, mColorFormat, mDepthFormat };
+        context.mNormalsFormat = normalsFormat;
         context.beginEncoder(encoder, MTLWindingCounterClockwise);
         context.mClipPlane = getStageClipPlane(*mRenderStage);
         if (captureOpaque)
@@ -449,6 +460,11 @@ namespace Metal
                     if (known.get() == renderer)
                         return;
                 mCompositeMapRenderers.emplace_back(renderer);
+            }
+            else if (const auto* canvas = dynamic_cast<const Fx::Canvas*>(drawable))
+            {
+                mCanvasDrawable = drawable;
+                mCanvas = canvas;
             }
             else if (const auto* simulation = dynamic_cast<const SceneUtil::RippleSimulation*>(drawable))
             {
@@ -1235,8 +1251,9 @@ namespace Metal
         if (key.mShaderMode == MetalShaderModeShadowCast && !key.mAlphaTest)
             return nil;
 
+        const bool normalsOutput = key.mNormalsFormat != MTLPixelFormatInvalid;
         const auto variant = std::make_tuple(key.mAlphaTest, key.mClipPlanes, key.mShaderMode, key.mLit,
-            key.mPointLights, key.mMaps, key.mUVChannels, key.mShadowMaps);
+            key.mPointLights, key.mMaps, key.mUVChannels, key.mShadowMaps, normalsOutput);
         const auto found = mFragmentFunctions.find(variant);
         if (found != mFragmentFunctions.end())
             return found->second;
@@ -1250,6 +1267,7 @@ namespace Metal
         [constants setConstantValue:&key.mMaps type:MTLDataTypeUInt atIndex:MetalFunctionConstantMaps];
         [constants setConstantValue:&key.mUVChannels type:MTLDataTypeInt atIndex:MetalFunctionConstantUVChannels];
         [constants setConstantValue:&key.mShadowMaps type:MTLDataTypeInt atIndex:MetalFunctionConstantShadowMaps];
+        [constants setConstantValue:&normalsOutput type:MTLDataTypeBool atIndex:MetalFunctionConstantNormalsOutput];
         id<MTLFunction> function;
         if (key.mShaderMode == MetalShaderModeWater)
             function = getShaderFunction(mLibrary, "waterFragment");
@@ -1297,6 +1315,14 @@ namespace Metal
         color.writeMask = static_cast<MTLColorWriteMask>(key.mColorMask);
         // Depth-only passes, such as shadow maps, have no color to blend.
         color.blendingEnabled = key.mBlend && key.mColorFormat != MTLPixelFormatInvalid;
+        if (key.mNormalsFormat != MTLPixelFormatInvalid)
+        {
+            // Only opaque surfaces write normals, as when OpenGL disables blending on that attachment.
+            MTLRenderPipelineColorAttachmentDescriptor* normals = descriptor.colorAttachments[1];
+            normals.pixelFormat = key.mNormalsFormat;
+            normals.writeMask = !key.mBlend && key.mShaderMode == MetalShaderModeSurface ? MTLColorWriteMaskAll
+                                                                                         : MTLColorWriteMaskNone;
+        }
         color.sourceRGBBlendFactor = toBlendFactor(key.mSource);
         color.destinationRGBBlendFactor = toBlendFactor(key.mDestination);
         color.sourceAlphaBlendFactor = toBlendFactor(key.mSourceAlpha);
@@ -1394,6 +1420,7 @@ namespace Metal
 
         pipelineKey.mColorFormat = context.mColorFormat;
         pipelineKey.mDepthFormat = context.mDepthFormat;
+        pipelineKey.mNormalsFormat = context.mNormalsFormat;
 
         if (state.mColorMask.mValue != nullptr)
         {

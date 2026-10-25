@@ -46,6 +46,8 @@ namespace
             int mShadowMaps = 0;
             // Depth-only, as shadow map casting
             bool mDepthOnly = false;
+            // Writes view space normals to a second attachment, for post-processing
+            bool mNormalsOutput = false;
         };
 
         void expectWorldPipeline(const WorldVariant& variant)
@@ -69,6 +71,9 @@ namespace
             [constants setConstantValue:&variant.mShadowMaps
                                    type:MTLDataTypeInt
                                 atIndex:MetalFunctionConstantShadowMaps];
+            [constants setConstantValue:&variant.mNormalsOutput
+                                   type:MTLDataTypeBool
+                                atIndex:MetalFunctionConstantNormalsOutput];
 
             // As SceneRenderer: attribute i reads buffer 30 - i; channels 2 and 3 and the tangent only when used.
             MTLVertexDescriptor* vertexDescriptor = [MTLVertexDescriptor vertexDescriptor];
@@ -100,6 +105,8 @@ namespace
             descriptor.vertexDescriptor = vertexDescriptor;
             if (!variant.mDepthOnly)
                 descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+            if (variant.mNormalsOutput)
+                descriptor.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA16Float;
             descriptor.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
 
             NSError* error = nil;
@@ -178,6 +185,43 @@ namespace
             variant.mDepthOnly = true;
             expectWorldPipeline(variant);
         }
+    }
+
+    TEST_F(MetalShaderLibraryTest, builds_normals_output_variants)
+    {
+        for (const std::uint32_t maps : { 0u, static_cast<std::uint32_t>(MetalMapNormal | MetalMapSpecular) })
+            for (bool alphaTest : { false, true })
+            {
+                WorldVariant variant;
+                variant.mMaps = maps;
+                variant.mAlphaTest = alphaTest;
+                variant.mPointLights = true;
+                variant.mNormalsOutput = true;
+                expectWorldPipeline(variant);
+            }
+    }
+
+    TEST_F(MetalShaderLibraryTest, builds_the_post_processing_pipelines)
+    {
+        const auto expectPipeline = [&](const char* fragment, std::vector<MTLPixelFormat> formats, bool normals) {
+            MTLFunctionConstantValues* constants = [MTLFunctionConstantValues new];
+            [constants setConstantValue:&normals type:MTLDataTypeBool atIndex:MetalFunctionConstantPrepareNormals];
+            MTLRenderPipelineDescriptor* descriptor = [MTLRenderPipelineDescriptor new];
+            descriptor.vertexFunction = Metal::getShaderFunction(mLibrary, "postVertex");
+            descriptor.fragmentFunction = Metal::getShaderFunction(mLibrary, fragment, constants);
+            for (std::size_t i = 0; i < formats.size(); ++i)
+                descriptor.colorAttachments[i].pixelFormat = formats[i];
+            NSError* error = nil;
+            EXPECT_NE([mDevice newRenderPipelineStateWithDescriptor:descriptor error:&error], nil)
+                << fragment << ": " << (error != nil ? error.localizedDescription.UTF8String : "");
+        };
+        // As PostProcessRenderer
+        expectPipeline("postPrepare", { MTLPixelFormatBGRA8Unorm, MTLPixelFormatR32Float }, false);
+        expectPipeline(
+            "postPrepare", { MTLPixelFormatBGRA8Unorm, MTLPixelFormatR32Float, MTLPixelFormatRGBA16Float }, true);
+        expectPipeline("postLuminance", { MTLPixelFormatR16Float }, false);
+        expectPipeline("postResolveLuminance", { MTLPixelFormatR16Float }, false);
+        expectPipeline("postPresent", { MTLPixelFormatBGRA8Unorm }, false);
     }
 
     TEST_F(MetalShaderLibraryTest, builds_the_water_pipeline)
