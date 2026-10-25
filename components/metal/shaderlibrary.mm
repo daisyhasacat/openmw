@@ -1,41 +1,33 @@
 #include "shaderlibrary.hpp"
 
-#include <fstream>
-#include <sstream>
 #include <stdexcept>
-
-#include <components/shadercross/shadercross.hpp>
+#include <string>
 
 namespace Metal
 {
-    namespace
+    id<MTLLibrary> loadShaderLibrary(id<MTLDevice> device, const std::filesystem::path& shaderPath)
     {
-        std::string readFile(const std::filesystem::path& path)
-        {
-            std::ifstream stream(path);
-            if (!stream)
-                throw std::runtime_error("Failed to open " + path.string());
-            std::stringstream buffer;
-            buffer << stream.rdbuf();
-            return buffer.str();
-        }
-    }
-
-    id<MTLFunction> compileShaderFunction(id<MTLDevice> device, const std::filesystem::path& path, bool remapClipSpace)
-    {
-        const std::string name = path.filename().string();
-        const ShaderCross::MslResult msl
-            = ShaderCross::compileGlslToMsl(readFile(path), *ShaderCross::stageFromFileName(name), name, remapClipSpace);
-        if (!msl.mSuccess)
-            throw std::runtime_error("Failed to translate " + name + " to MSL: " + msl.mLog);
+        const std::filesystem::path path = shaderPath / "metal" / "openmw.metallib";
+        NSURL* url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path.string().c_str()]];
 
         NSError* error = nil;
-        id<MTLLibrary> library = [device newLibraryWithSource:[NSString stringWithUTF8String:msl.mSource.c_str()]
-                                                      options:nil
-                                                        error:&error];
+        id<MTLLibrary> library = [device newLibraryWithURL:url error:&error];
         if (library == nil)
-            throw std::runtime_error("Failed to compile MSL for " + name + ": " + error.localizedDescription.UTF8String);
+            throw std::runtime_error(
+                "Failed to load Metal shader library " + path.string() + ": " + error.localizedDescription.UTF8String);
+        return library;
+    }
 
-        return [library newFunctionWithName:@"main0"];
+    id<MTLFunction> getShaderFunction(id<MTLLibrary> library, const char* name, MTLFunctionConstantValues* constantValues)
+    {
+        NSString* functionName = [NSString stringWithUTF8String:name];
+        NSError* error = nil;
+        id<MTLFunction> function = constantValues != nil
+            ? [library newFunctionWithName:functionName constantValues:constantValues error:&error]
+            : [library newFunctionWithName:functionName];
+        if (function == nil)
+            throw std::runtime_error(std::string("Failed to get Metal shader function ") + name
+                + (error != nil ? std::string(": ") + error.localizedDescription.UTF8String : std::string()));
+        return function;
     }
 }

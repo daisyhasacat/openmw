@@ -25,6 +25,8 @@
 #include <components/sceneutil/material.hpp>
 #include <components/terrain/compositemaprenderer.hpp>
 
+#include <shaderinterface.h>
+
 #include "blendfactor.hpp"
 #include "depth.hpp"
 #include "frameallocator.hpp"
@@ -38,7 +40,7 @@ namespace Metal
 {
     namespace
     {
-        // Attribute locations in world.vert: position, normal, color, and two texture coordinate sets.
+        // Attribute numbers in WorldVertexIn in world.metal: position, normal, color, and two texture coordinate sets.
         constexpr std::size_t sPositionAttribute = 0;
         constexpr std::size_t sNormalAttribute = 1;
         constexpr std::size_t sColorAttribute = 2;
@@ -46,8 +48,7 @@ namespace Metal
         constexpr std::size_t sTexCoord1Attribute = 4;
         constexpr std::size_t sNumAttributes = 5;
 
-        // Vertex attribute i is read from buffer index sFirstVertexBuffer - i, above the indices SPIRV-Cross assigns
-        // to shader resources.
+        // Vertex attribute i is read from buffer index sFirstVertexBuffer - i, clear of the shaders' uniform buffer.
         constexpr NSUInteger sFirstVertexBuffer = 30;
 
         // Offsets of the values used for missing attributes in mDefaultAttributes.
@@ -62,7 +63,7 @@ namespace Metal
         // whichever API rendered them. Metal's render targets run top-down, hence a Y flip of clip space.
         const osg::Matrixd sRenderTargetFlip = osg::Matrixd::scale(1.0, -1.0, 1.0);
 
-        // Must match DrawUniforms in files/shaders/metal/world.vert and world.frag.
+        // Must match ::DrawUniforms in files/shaders/metal/shaderinterface.h, which uses simd types.
         struct DrawUniforms
         {
             osg::Matrixf mModelViewProjection;
@@ -89,7 +90,10 @@ namespace Metal
             std::int32_t mFlags2[4];
         };
         static_assert(sizeof(osg::Matrixf) == 64);
-        static_assert(sizeof(DrawUniforms) == 4 * 64 + 16 * 16 + 2 * 16);
+        static_assert(sizeof(DrawUniforms) == sizeof(::DrawUniforms));
+        static_assert(offsetof(DrawUniforms, mFogRange) == offsetof(::DrawUniforms, fogRange));
+        static_assert(offsetof(DrawUniforms, mPortalBodyPlane) == offsetof(::DrawUniforms, portalBodyPlane));
+        static_assert(offsetof(DrawUniforms, mFlags2) == offsetof(::DrawUniforms, flags2));
 
         // Interleaved vertex for particle quads built on the CPU.
         struct ParticleVertex
@@ -220,18 +224,27 @@ namespace Metal
         }
     };
 
-    SceneRenderer::SceneRenderer(id<MTLDevice> device, MTLPixelFormat colorFormat, MTLPixelFormat depthFormat,
-        const std::filesystem::path& shaderPath)
+    SceneRenderer::SceneRenderer(
+        id<MTLDevice> device, MTLPixelFormat colorFormat, MTLPixelFormat depthFormat, id<MTLLibrary> library)
         : mDevice(device)
         , mColorFormat(colorFormat)
         , mDepthFormat(depthFormat)
-        , mVertexFunction(compileShaderFunction(device, shaderPath / "metal" / "world.vert", false))
-        , mFragmentFunction(compileShaderFunction(device, shaderPath / "metal" / "world.frag"))
+        , mVertexFunction(getShaderFunction(library, "worldVertex"))
         , mCullVisitor(new osgUtil::CullVisitor)
         , mStateGraph(new osgUtil::StateGraph)
         , mRenderStage(new osgUtil::RenderStage)
         , mGeometry(std::make_unique<GeometryCache>(device))
     {
+        for (std::size_t variant = 0; variant < mFragmentFunctions.size(); ++variant)
+        {
+            const bool alphaTest = (variant & 1) != 0;
+            const bool clipPlanes = (variant & 2) != 0;
+            MTLFunctionConstantValues* constants = [MTLFunctionConstantValues new];
+            [constants setConstantValue:&alphaTest type:MTLDataTypeBool atIndex:MetalFunctionConstantAlphaTest];
+            [constants setConstantValue:&clipPlanes type:MTLDataTypeBool atIndex:MetalFunctionConstantClipPlanes];
+            mFragmentFunctions[variant] = getShaderFunction(library, "worldFragment", constants);
+        }
+
         const float defaults[12] = { 0.f, 0.f, 1.f, 0.f, 1.f, 1.f, 1.f, 1.f, 0.f, 0.f, 0.f, 0.f };
         mDefaultAttributes = [mDevice newBufferWithBytes:defaults
                                                   length:sizeof(defaults)
@@ -785,7 +798,7 @@ namespace Metal
         MTLRenderPipelineDescriptor* descriptor = [MTLRenderPipelineDescriptor new];
         descriptor.label = @"Scene";
         descriptor.vertexFunction = mVertexFunction;
-        descriptor.fragmentFunction = mFragmentFunction;
+        descriptor.fragmentFunction = mFragmentFunctions[(key.mAlphaTest ? 1 : 0) | (key.mClipPlanes ? 2 : 0)];
         descriptor.vertexDescriptor = vertexDescriptor;
         descriptor.depthAttachmentPixelFormat = key.mDepthFormat;
 
@@ -868,6 +881,12 @@ namespace Metal
             pipelineKey.mSourceAlpha = state.mBlendFunc.mValue->getSourceAlpha();
             pipelineKey.mDestinationAlpha = state.mBlendFunc.mValue->getDestinationAlpha();
         }
+
+        // Only draws that can reject fragments use a fragment variant that discards.
+        pipelineKey.mAlphaTest = state.mAlphaFunc.mValue != nullptr
+            && state.mAlphaFunc.mValue->getFunction() != osg::AlphaFunc::ALWAYS;
+        pipelineKey.mClipPlanes = (kind != ShaderKind::Sky && state.mPortalExitPlane.mValue != nullptr)
+            || state.mPortalBodyPlane.mValue != nullptr;
 
         id<MTLRenderPipelineState> pipeline = getPipeline(pipelineKey);
         if (pipeline != context.mBoundPipeline)

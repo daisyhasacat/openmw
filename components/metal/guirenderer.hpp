@@ -3,7 +3,6 @@
 
 #import <Metal/Metal.h>
 
-#include <filesystem>
 #include <map>
 #include <tuple>
 
@@ -21,8 +20,8 @@ namespace Metal
     class GuiRenderer
     {
     public:
-        GuiRenderer(id<MTLDevice> device, MTLPixelFormat colorFormat, MTLPixelFormat depthFormat,
-            const std::filesystem::path& shaderPath);
+        GuiRenderer(
+            id<MTLDevice> device, MTLPixelFormat colorFormat, MTLPixelFormat depthFormat, id<MTLLibrary> library);
 
         void draw(id<MTLRenderCommandEncoder> encoder, FrameAllocator& allocator, TextureCache& textures,
             unsigned width, unsigned height);

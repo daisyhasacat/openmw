@@ -29,3 +29,6 @@ echo "${HASH:?}  ${FILE:?}" | sha512sum
     rmdir $DEPS_DIR/openmw-deps-pre
 
 command -v cmake >/dev/null 2>&1 || brew install cmake
+
+# The game's Metal shaders are compiled at build time. Recent Xcode versions ship the compiler separately.
+xcrun -sdk macosx metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain

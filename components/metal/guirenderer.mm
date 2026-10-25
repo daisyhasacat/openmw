@@ -20,10 +20,10 @@ namespace Metal
 {
     namespace
     {
-        // Above the indices SPIRV-Cross assigns to shader resources, so vertex data never collides with them.
+        // Clear of the buffer indices the shaders use for their own resources.
         constexpr NSUInteger sVertexBufferIndex = 30;
 
-        // Attribute locations used by core/gui.vert, following OSG's attribute aliasing.
+        // Attribute numbers in GuiVertexIn in files/shaders/metal/gui.metal, following OSG's attribute aliasing.
         constexpr NSUInteger sPositionAttribute = 0;
         constexpr NSUInteger sColorAttribute = 3;
         constexpr NSUInteger sTexCoordAttribute = 8;
@@ -31,13 +31,13 @@ namespace Metal
         static_assert(sizeof(MyGUI::Vertex) == 24);
     }
 
-    GuiRenderer::GuiRenderer(id<MTLDevice> device, MTLPixelFormat colorFormat, MTLPixelFormat depthFormat,
-        const std::filesystem::path& shaderPath)
+    GuiRenderer::GuiRenderer(
+        id<MTLDevice> device, MTLPixelFormat colorFormat, MTLPixelFormat depthFormat, id<MTLLibrary> library)
         : mDevice(device)
         , mColorFormat(colorFormat)
         , mDepthFormat(depthFormat)
-        , mVertexFunction(compileShaderFunction(device, shaderPath / "core" / "gui.vert"))
-        , mFragmentFunction(compileShaderFunction(device, shaderPath / "core" / "gui.frag"))
+        , mVertexFunction(getShaderFunction(library, "guiVertex"))
+        , mFragmentFunction(getShaderFunction(library, "guiFragment"))
     {
         MTLDepthStencilDescriptor* depthDescriptor = [MTLDepthStencilDescriptor new];
         depthDescriptor.depthCompareFunction = MTLCompareFunctionAlways;

@@ -7,10 +7,12 @@
 
 namespace Metal
 {
-    /// Translates a GLSL file under resources/shaders to MSL and compiles it. The stage comes from the extension.
-    /// Disable remapClipSpace if the shader already produces Metal clip depth in [0, w].
-    id<MTLFunction> compileShaderFunction(
-        id<MTLDevice> device, const std::filesystem::path& path, bool remapClipSpace = true);
+    /// Loads metal/openmw.metallib under the shader directory, which the build compiles from files/shaders/metal.
+    id<MTLLibrary> loadShaderLibrary(id<MTLDevice> device, const std::filesystem::path& shaderPath);
+
+    /// Looks up a function, specialized with constantValues if they are given.
+    id<MTLFunction> getShaderFunction(
+        id<MTLLibrary> library, const char* name, MTLFunctionConstantValues* constantValues = nil);
 }
 
 #endif

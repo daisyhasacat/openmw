@@ -20,6 +20,7 @@
 #include "guirenderer.hpp"
 #include "sceneenvironment.hpp"
 #include "scenerenderer.hpp"
+#include "shaderlibrary.hpp"
 #include "texturecache.hpp"
 
 namespace Metal
@@ -95,8 +96,9 @@ namespace Metal
 
         impl.mAllocator = std::make_unique<FrameAllocator>(impl.mDevice);
         impl.mTextures = std::make_unique<TextureCache>(impl.mDevice, impl.mQueue);
-        impl.mGui = std::make_unique<GuiRenderer>(impl.mDevice, impl.mLayer.pixelFormat, sDepthFormat, shaderPath);
-        impl.mScene = std::make_unique<SceneRenderer>(impl.mDevice, impl.mLayer.pixelFormat, sDepthFormat, shaderPath);
+        id<MTLLibrary> library = loadShaderLibrary(impl.mDevice, shaderPath);
+        impl.mGui = std::make_unique<GuiRenderer>(impl.mDevice, impl.mLayer.pixelFormat, sDepthFormat, library);
+        impl.mScene = std::make_unique<SceneRenderer>(impl.mDevice, impl.mLayer.pixelFormat, sDepthFormat, library);
     }
 
     Renderer::~Renderer() = default;

@@ -86,8 +86,61 @@ set(SHADER_FILES
     core/gui.vert
     core/lighting/cluster.comp
     core/lighting/cull.comp
-    metal/world.vert
-    metal/world.frag
 )
 
 copy_all_resource_files(${CMAKE_CURRENT_SOURCE_DIR} ${OPENMW_RESOURCES_ROOT} ${DDIRRELATIVE} "${SHADER_FILES}")
+
+if (OPENMW_RENDERER_METAL)
+    # Precompile the Metal shaders into one library that the renderer loads at startup.
+    execute_process(COMMAND xcrun -sdk macosx metal --version
+        RESULT_VARIABLE METAL_COMPILER_RESULT OUTPUT_QUIET ERROR_QUIET)
+    if (NOT METAL_COMPILER_RESULT EQUAL 0)
+        message(FATAL_ERROR "The Metal shader compiler is missing. Install it with: xcodebuild -downloadComponent MetalToolchain")
+    endif()
+
+    set(METAL_SHADER_SOURCES metal/world.metal metal/gui.metal)
+    set(METAL_SHADER_HEADERS ${CMAKE_CURRENT_SOURCE_DIR}/metal/shaderinterface.h)
+    set(METAL_COMPILE_FLAGS -std=metal3.0 -Wall -Werror)
+    if (CMAKE_OSX_DEPLOYMENT_TARGET)
+        list(APPEND METAL_COMPILE_FLAGS -mmacos-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET})
+    endif()
+    # Keep source and line information for Xcode's shader debugger outside release builds.
+    set(METAL_DEBUG_FLAGS $<$<CONFIG:Debug,RelWithDebInfo>:-gline-tables-only$<SEMICOLON>-frecord-sources>)
+
+    set(METAL_AIR_FILES)
+    foreach (source ${METAL_SHADER_SOURCES})
+        get_filename_component(name ${source} NAME_WE)
+        set(air ${CMAKE_CURRENT_BINARY_DIR}/metal/${name}.air)
+        add_custom_command(OUTPUT ${air}
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/metal
+            COMMAND xcrun -sdk macosx metal ${METAL_COMPILE_FLAGS} ${METAL_DEBUG_FLAGS}
+                -c ${CMAKE_CURRENT_SOURCE_DIR}/${source} -o ${air}
+            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${source} ${METAL_SHADER_HEADERS}
+            COMMENT "Compiling Metal shader ${source}"
+            COMMAND_EXPAND_LISTS
+            VERBATIM)
+        list(APPEND METAL_AIR_FILES ${air})
+    endforeach()
+
+    get_generator_is_multi_config(multi_config)
+    if (multi_config)
+        set(METAL_LIBRARY_DIRS)
+        foreach (cfgtype ${CMAKE_CONFIGURATION_TYPES})
+            list(APPEND METAL_LIBRARY_DIRS ${OPENMW_RESOURCES_ROOT}/${cfgtype}/${DDIRRELATIVE}/metal)
+        endforeach()
+    else()
+        set(METAL_LIBRARY_DIRS ${OPENMW_RESOURCES_ROOT}/${DDIRRELATIVE}/metal)
+    endif()
+
+    set(METAL_LIBRARIES)
+    foreach (dir ${METAL_LIBRARY_DIRS})
+        add_custom_command(OUTPUT ${dir}/openmw.metallib
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${dir}
+            COMMAND xcrun -sdk macosx metallib ${METAL_AIR_FILES} -o ${dir}/openmw.metallib
+            DEPENDS ${METAL_AIR_FILES}
+            COMMENT "Linking Metal shader library ${dir}/openmw.metallib"
+            VERBATIM)
+        list(APPEND METAL_LIBRARIES ${dir}/openmw.metallib)
+    endforeach()
+    add_custom_target(metal-shaders ALL DEPENDS ${METAL_LIBRARIES})
+endif()

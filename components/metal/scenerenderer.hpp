@@ -4,7 +4,6 @@
 #import <Metal/Metal.h>
 
 #include <array>
-#include <filesystem>
 #include <map>
 #include <memory>
 #include <unordered_map>
@@ -73,8 +72,8 @@ namespace Metal
     class SceneRenderer
     {
     public:
-        SceneRenderer(id<MTLDevice> device, MTLPixelFormat colorFormat, MTLPixelFormat depthFormat,
-            const std::filesystem::path& shaderPath);
+        SceneRenderer(
+            id<MTLDevice> device, MTLPixelFormat colorFormat, MTLPixelFormat depthFormat, id<MTLLibrary> library);
         ~SceneRenderer();
 
         void cull(osgViewer::Viewer& viewer);
@@ -167,6 +166,9 @@ namespace Metal
             unsigned mSourceAlpha = 0;
             unsigned mDestinationAlpha = 0;
             unsigned mColorMask = 0xf;
+            // Fragment variants; see the function constants in files/shaders/metal/world.metal.
+            bool mAlphaTest = false;
+            bool mClipPlanes = false;
 
             auto operator<=>(const PipelineKey&) const = default;
         };
@@ -213,7 +215,8 @@ namespace Metal
         MTLPixelFormat mColorFormat;
         MTLPixelFormat mDepthFormat;
         id<MTLFunction> mVertexFunction;
-        id<MTLFunction> mFragmentFunction;
+        // Indexed by alpha test, then clip planes, as bits 0 and 1.
+        std::array<id<MTLFunction>, 4> mFragmentFunctions;
         id<MTLBuffer> mDefaultAttributes;
         id<MTLTexture> mRenderTargetDepth;
 

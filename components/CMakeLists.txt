@@ -352,10 +352,6 @@ add_component_dir (loadinglistener
     )
 
 if (OPENMW_RENDERER_METAL)
-    add_component_dir (shadercross
-        shadercross
-        )
-
     add_component_dir (metal
         blendfactor depth frameallocator geometrycache graphicswindow guirenderer renderer sceneenvironment scenerenderer
         readback shaderlibrary texturecache viewer
@@ -663,9 +659,10 @@ endif()
 target_link_libraries(components ${BULLET_LIBRARIES})
 
 if (OPENMW_RENDERER_METAL)
-    target_link_libraries(components glslang glslang-default-resource-limits spirv-cross-msl spirv-cross-glsl
-        spirv-cross-core "-framework Metal" "-framework QuartzCore" "-framework Foundation")
+    target_link_libraries(components "-framework Metal" "-framework QuartzCore" "-framework Foundation")
     target_compile_definitions(components PUBLIC OPENMW_RENDERER_METAL)
+    # The uniform layout and function constants shared with the MSL shaders
+    target_include_directories(components PRIVATE ${OpenMW_SOURCE_DIR}/files/shaders/metal)
 endif()
 
 if (USE_QT)

@@ -1,0 +1,189 @@
+#include <metal_stdlib>
+
+#include "shaderinterface.h"
+
+using namespace metal;
+
+// One directional light, fog, a diffuse texture and the sky passes. Point lights, normal maps and the
+// water shader are not ported yet.
+
+// Fragment variants. Without alpha testing or portal clipping, a draw never discards, so the GPU keeps hidden
+// surface removal and early depth testing for it.
+constant bool sAlphaTest [[function_constant(MetalFunctionConstantAlphaTest)]];
+constant bool sClipPlanes [[function_constant(MetalFunctionConstantClipPlanes)]];
+
+struct WorldVertexIn
+{
+    float3 position [[attribute(0)]];
+    float3 normal [[attribute(1)]];
+    float4 color [[attribute(2)]];
+    float2 texCoord [[attribute(3)]];
+    // The second texture coordinate set, or the first one again when a mesh has only one
+    float2 texCoord1 [[attribute(4)]];
+};
+
+struct WorldVertexOut
+{
+    float4 position [[position]];
+    float2 texCoord;
+    float4 color;
+    float3 viewNormal;
+    float3 viewPosition;
+    float2 blendMapTexCoord;
+    float4 portalPosition;
+};
+
+constant int ColorMode_Emission = 1;
+constant int ColorMode_AmbientAndDiffuse = 2;
+constant int ColorMode_Ambient = 3;
+constant int ColorMode_Diffuse = 4;
+
+constant int PASS_ATMOSPHERE = 0;
+constant int PASS_ATMOSPHERE_NIGHT = 1;
+constant int PASS_CLOUDS = 2;
+constant int PASS_MOON = 3;
+constant int PASS_SUN = 4;
+constant int PASS_SUNGLARE = 6;
+
+vertex WorldVertexOut worldVertex(WorldVertexIn in [[stage_in]], constant DrawUniforms& u [[buffer(0)]])
+{
+    WorldVertexOut out;
+    // The CPU projection already maps depth to Metal's reversed [w, 0] range.
+    out.position = u.modelViewProjection * float4(in.position, 1.0);
+    out.portalPosition = out.position;
+    // Reversed depth: retain portal coverage inside the near plane until the camera crosses the opening.
+    if (u.flags2.w != 0)
+        out.position.z = min(out.position.z, out.position.w);
+    out.texCoord = (u.diffuseTexMatrix * float4(in.texCoord, 0.0, 1.0)).xy;
+    out.blendMapTexCoord = (u.blendMapTexMatrix * float4(in.texCoord1, 0.0, 1.0)).xy;
+    out.color = in.color;
+    out.viewNormal = (u.modelView * float4(in.normal, 0.0)).xyz;
+    out.viewPosition = (u.modelView * float4(in.position, 1.0)).xyz;
+    return out;
+}
+
+static bool passesAlphaTest(float alpha, float4 alphaTest)
+{
+    const float reference = alphaTest.x;
+    switch (int(alphaTest.y))
+    {
+        case 0:
+            return false;
+        case 1:
+            return alpha < reference;
+        case 2:
+            return alpha == reference;
+        case 3:
+            return alpha <= reference;
+        case 4:
+            return alpha > reference;
+        case 5:
+            return alpha != reference;
+        case 6:
+            return alpha >= reference;
+        default:
+            return true;
+    }
+}
+
+// Follows paint* in compatibility/sky.frag.
+static float4 paintSky(WorldVertexOut in, constant DrawUniforms& u, texture2d<float> diffuseMap,
+    sampler diffuseSampler, texture2d<float> blendMap, sampler blendSampler)
+{
+    const int pass = int(u.skyParams.x);
+    const float opacity = u.skyParams.y;
+    float4 color = float4(0.0);
+
+    if (pass == PASS_ATMOSPHERE)
+    {
+        color = u.skyColor;
+        color.a *= in.color.a;
+    }
+    else if (pass == PASS_ATMOSPHERE_NIGHT)
+    {
+        color = diffuseMap.sample(diffuseSampler, in.texCoord);
+        color.a *= in.color.a * opacity;
+    }
+    else if (pass == PASS_CLOUDS)
+    {
+        color = diffuseMap.sample(diffuseSampler, in.texCoord);
+        color.a *= in.color.a * opacity;
+        color.rgb = clamp(color.rgb * u.skyColor.rgb, 0.0, 1.0);
+        color = mix(float4(u.fogColor.rgb, color.a), color, in.color.a);
+    }
+    else if (pass == PASS_MOON)
+    {
+        const float4 phase = diffuseMap.sample(diffuseSampler, in.texCoord);
+        const float4 mask = blendMap.sample(blendSampler, in.texCoord);
+        const float maskAlpha = mask.a * u.atmosphereFade.a;
+        color.rgb = mask.rgb * u.atmosphereFade.rgb * maskAlpha
+            + phase.rgb * u.moonBlend.rgb * phase.a * u.atmosphereFade.a;
+        color.a = maskAlpha;
+    }
+    else if (pass == PASS_SUN)
+    {
+        color = diffuseMap.sample(diffuseSampler, in.texCoord);
+        color.a *= opacity;
+    }
+    else if (pass == PASS_SUNGLARE)
+        color = u.skyColor;
+
+    return color;
+}
+
+fragment float4 worldFragment(WorldVertexOut in [[stage_in]], constant DrawUniforms& u [[buffer(0)]],
+    texture2d<float> diffuseMap [[texture(0)]], sampler diffuseSampler [[sampler(0)]],
+    // The terrain blend map, the global map's alpha map, or the moon's mask on the sky
+    texture2d<float> blendMap [[texture(1)]], sampler blendSampler [[sampler(1)]])
+{
+    if (sClipPlanes)
+    {
+        const float4 position = float4(in.viewPosition, 1.0);
+        if (dot(position, u.portalExitPlane) < 0.0 || dot(position, u.portalBodyPlane) < 0.0)
+            discard_fragment();
+    }
+    if (u.flags2.w != 0)
+    {
+        const float2 uv = in.portalPosition.xy / in.portalPosition.w * 0.5 + 0.5;
+        return float4(diffuseMap.sample(diffuseSampler, uv).rgb, 1.0);
+    }
+    if (u.flags2.y != 0)
+        return paintSky(in, u, diffuseMap, diffuseSampler, blendMap, blendSampler);
+
+    const int colorMode = u.flags.x;
+    const float4 diffuse
+        = (colorMode == ColorMode_AmbientAndDiffuse || colorMode == ColorMode_Diffuse) ? in.color : u.materialDiffuse;
+    float4 texel = u.flags.z != 0 ? diffuseMap.sample(diffuseSampler, in.texCoord) : float4(1.0);
+    // As in compatibility/terrain_composite.frag, layer textures are opaque and only the blend map adds coverage.
+    if (u.flags2.z != 0)
+        texel.a = 1.0;
+
+    float4 color = float4(diffuse.rgb, diffuse.a * texel.a);
+
+    if (u.flags.y != 0)
+    {
+        const float3 ambient = (colorMode == ColorMode_AmbientAndDiffuse || colorMode == ColorMode_Ambient)
+            ? in.color.rgb
+            : u.materialAmbient.rgb;
+        const float3 emission
+            = (colorMode == ColorMode_Emission ? in.color.rgb : u.materialEmission.rgb) * u.materialParams.x;
+        const float lambert = max(dot(normalize(in.viewNormal), u.sunDirection.xyz), 0.0);
+        color.rgb = clamp(u.sunAmbient.rgb * ambient + u.sunDiffuse.rgb * lambert * diffuse.rgb + emission, 0.0, 1.0);
+    }
+    color.rgb *= texel.rgb;
+
+    if (u.flags2.x != 0)
+        color.a *= blendMap.sample(blendSampler, in.blendMapTexCoord).a;
+
+    if (sAlphaTest && !passesAlphaTest(color.a, u.alphaTest))
+        discard_fragment();
+
+    if (u.flags.w != 0)
+    {
+        const float distance = length(in.viewPosition);
+        const float fog = clamp((distance - u.fogRange.x) / max(u.fogRange.y - u.fogRange.x, 1.0), 0.0, 1.0);
+        color.rgb = mix(color.rgb, u.fogColor.rgb, fog);
+    }
+
+    return color;
+}
