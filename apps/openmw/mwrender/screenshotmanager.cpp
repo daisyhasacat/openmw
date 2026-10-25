@@ -1,10 +1,20 @@
 #include "screenshotmanager.hpp"
 
+#include <algorithm>
+#include <chrono>
 #include <condition_variable>
+#include <cstring>
+#include <memory>
 #include <mutex>
 
+#include <components/debug/debuglog.hpp>
 #include <components/stereo/multiview.hpp>
 #include <components/stereo/stereomanager.hpp>
+
+#ifdef OPENMW_RENDERER_METAL
+#include <components/metal/renderer.hpp>
+#include <components/metal/viewer.hpp>
+#endif
 
 #include "../mwbase/environment.hpp"
 #include "../mwbase/world.hpp"
@@ -97,6 +107,70 @@ namespace MWRender
 
     ScreenshotManager::~ScreenshotManager() {}
 
+#ifdef OPENMW_RENDERER_METAL
+    // Metal runs no OpenGL draw callbacks, so the OpenGL path below would wait forever. Ask the renderer for the
+    // scene without the GUI instead, and draw frames until it arrives.
+    void ScreenshotManager::screenshot(osg::Image* image, int w, int h)
+    {
+        auto* viewer = dynamic_cast<Metal::Viewer*>(mViewer.get());
+        Metal::Renderer* renderer = viewer != nullptr ? viewer->getRenderer() : nullptr;
+        if (renderer == nullptr)
+            return;
+
+        struct Capture
+        {
+            std::mutex mMutex;
+            std::condition_variable mCondition;
+            osg::ref_ptr<osg::Image> mImage;
+        };
+        // Shared, since a capture that arrives after giving up still writes into it.
+        auto capture = std::make_shared<Capture>();
+        renderer->requestCapture(
+            [capture](osg::ref_ptr<osg::Image> frame) {
+                std::lock_guard lock(capture->mMutex);
+                capture->mImage = std::move(frame);
+                capture->mCondition.notify_one();
+            },
+            false);
+
+        // The first capture can take a few frames, until the layer hands out a readable drawable.
+        osg::ref_ptr<osg::Image> frame;
+        for (int attempt = 0; attempt < 20 && frame == nullptr; ++attempt)
+        {
+            mViewer->eventTraversal();
+            mViewer->updateTraversal();
+            mViewer->renderingTraversals();
+            mViewer->advance(mViewer->getFrameStamp()->getSimulationTime());
+
+            std::unique_lock lock(capture->mMutex);
+            capture->mCondition.wait_for(
+                lock, std::chrono::milliseconds(100), [&] { return capture->mImage != nullptr; });
+            frame = capture->mImage;
+        }
+        if (frame == nullptr)
+        {
+            Log(Debug::Warning) << "Metal: timed out waiting for a screenshot";
+            return;
+        }
+
+        // Crop to the requested aspect ratio around the center, as ReadImageFromFramebufferCallback does.
+        const int screenW = frame->s();
+        const int screenH = frame->t();
+        const double imageAspect = double(w) / double(h);
+        const int leftPadding = std::max(0, static_cast<int>(screenW - screenH * imageAspect) / 2);
+        const int topPadding = std::max(0, static_cast<int>(screenH - screenW / imageAspect) / 2);
+        const int width = screenW - leftPadding * 2;
+        const int height = screenH - topPadding * 2;
+        if (width <= 0 || height <= 0)
+            return;
+
+        image->allocateImage(width, height, 1, GL_RGB, GL_UNSIGNED_BYTE);
+        for (int row = 0; row < height; ++row)
+            std::memcpy(image->data(0, row), frame->data(leftPadding, topPadding + row),
+                static_cast<std::size_t>(width) * 3);
+        image->scaleImage(w, h, 1);
+    }
+#else
     void ScreenshotManager::screenshot(osg::Image* image, int w, int h)
     {
         osg::Camera* camera = MWBase::Environment::get().getWorld()->getPostProcessor()->getHUDCamera();
@@ -120,4 +194,5 @@ namespace MWRender
         mViewer->advance(mViewer->getFrameStamp()->getSimulationTime());
         camera->removeChild(tempDrw);
     }
+#endif
 }

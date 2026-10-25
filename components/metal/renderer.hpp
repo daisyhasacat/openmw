@@ -68,8 +68,9 @@ namespace Metal
         /// completion thread.
         using CaptureCallback = std::function<void(osg::ref_ptr<osg::Image> image)>;
 
-        /// Captures the next frame that can be read back and passes it to callback.
-        void requestCapture(CaptureCallback callback);
+        /// Captures the next frame that can be read back and passes it to callback. Without includeGui, the image
+        /// holds the 3D scene before the GUI is drawn over it, as for saved game screenshots.
+        void requestCapture(CaptureCallback callback, bool includeGui = true);
 
     private:
         struct Impl;

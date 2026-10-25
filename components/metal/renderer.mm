@@ -28,6 +28,49 @@ namespace Metal
     namespace
     {
         constexpr MTLPixelFormat sDepthFormat = MTLPixelFormatDepth32Float;
+
+        /// Copies the drawable texture into a CPU buffer and hands it to the callbacks once the GPU is done.
+        void encodeCapture(id<MTLDevice> device, id<MTLCommandBuffer> commandBuffer, id<MTLTexture> texture,
+            std::vector<Renderer::CaptureCallback> callbacks)
+        {
+            const NSUInteger width = texture.width;
+            const NSUInteger height = texture.height;
+            const NSUInteger bytesPerRow = width * 4;
+            id<MTLBuffer> readback = [device newBufferWithLength:bytesPerRow * height
+                                                         options:MTLResourceStorageModeShared];
+
+            id<MTLBlitCommandEncoder> blit = [commandBuffer blitCommandEncoder];
+            [blit copyFromTexture:texture
+                             sourceSlice:0
+                             sourceLevel:0
+                            sourceOrigin:MTLOriginMake(0, 0, 0)
+                              sourceSize:MTLSizeMake(width, height, 1)
+                                toBuffer:readback
+                       destinationOffset:0
+                  destinationBytesPerRow:bytesPerRow
+                destinationBytesPerImage:bytesPerRow * height];
+            [blit endEncoding];
+
+            [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer>) {
+                osg::ref_ptr<osg::Image> image = new osg::Image;
+                image->allocateImage(static_cast<int>(width), static_cast<int>(height), 1, GL_RGB, GL_UNSIGNED_BYTE);
+                const auto* source = static_cast<const std::uint8_t*>(readback.contents);
+                for (NSUInteger y = 0; y < height; ++y)
+                {
+                    // The drawable is BGRA with its top row first.
+                    const std::uint8_t* sourceRow = source + (height - 1 - y) * bytesPerRow;
+                    std::uint8_t* destinationRow = image->data(0, static_cast<unsigned>(y));
+                    for (NSUInteger x = 0; x < width; ++x)
+                    {
+                        destinationRow[x * 3 + 0] = sourceRow[x * 4 + 2];
+                        destinationRow[x * 3 + 1] = sourceRow[x * 4 + 1];
+                        destinationRow[x * 3 + 2] = sourceRow[x * 4 + 0];
+                    }
+                }
+                for (const Renderer::CaptureCallback& callback : callbacks)
+                    callback(image);
+            }];
+        }
     }
 
     struct Renderer::Impl
@@ -52,6 +95,7 @@ namespace Metal
         std::atomic<double> mGpuTime{ 0 };
 
         std::vector<CaptureCallback> mCaptureRequests;
+        std::vector<CaptureCallback> mSceneCaptureRequests;
 
         ~Impl()
         {
@@ -133,12 +177,12 @@ namespace Metal
         return statistics;
     }
 
-    void Renderer::requestCapture(CaptureCallback callback)
+    void Renderer::requestCapture(CaptureCallback callback, bool includeGui)
     {
         // Drawables can only be read back when they are not framebuffer-only. Leave that off from now on, rather
         // than recreating the drawable pool for every capture.
         mImpl->mLayer.framebufferOnly = NO;
-        mImpl->mCaptureRequests.push_back(std::move(callback));
+        (includeGui ? mImpl->mCaptureRequests : mImpl->mSceneCaptureRequests).push_back(std::move(callback));
     }
 
     void Renderer::renderFrame(osgViewer::Viewer& viewer)
@@ -209,56 +253,32 @@ namespace Metal
             pass.depthAttachment.storeAction = MTLStoreActionDontCare;
             pass.depthAttachment.clearDepth = 1.0 - camera->getClearDepth();
 
+            // Drawables vended before framebufferOnly was cleared cannot be read; those requests wait a frame.
+            const bool readable = !drawable.texture.framebufferOnly;
+            const MTLViewport viewport{ 0, 0, static_cast<double>(size.x()), static_cast<double>(size.y()), 0, 1 };
+
             id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
-            [encoder setViewport:MTLViewport{ 0, 0, static_cast<double>(size.x()), static_cast<double>(size.y()), 0, 1 }];
+            [encoder setViewport:viewport];
             impl.mStatistics.mDrawCalls = impl.mScene->draw(encoder, *impl.mAllocator, *impl.mTextures);
+            if (readable && !impl.mSceneCaptureRequests.empty())
+            {
+                // Read the scene back before the GUI covers it, then draw the GUI over it in a second pass.
+                [encoder endEncoding];
+                encodeCapture(impl.mDevice, commandBuffer, drawable.texture, std::move(impl.mSceneCaptureRequests));
+                impl.mSceneCaptureRequests.clear();
+
+                pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
+                encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
+                [encoder setViewport:viewport];
+            }
             impl.mGui->draw(encoder, *impl.mAllocator, *impl.mTextures, static_cast<unsigned>(size.x()),
                 static_cast<unsigned>(size.y()));
             [encoder endEncoding];
 
-            // Drawables vended before framebufferOnly was cleared cannot be read; those requests wait a frame.
-            if (!impl.mCaptureRequests.empty() && !drawable.texture.framebufferOnly)
+            if (readable && !impl.mCaptureRequests.empty())
             {
-                id<MTLTexture> texture = drawable.texture;
-                const NSUInteger width = texture.width;
-                const NSUInteger height = texture.height;
-                const NSUInteger bytesPerRow = width * 4;
-                id<MTLBuffer> readback = [impl.mDevice newBufferWithLength:bytesPerRow * height
-                                                                   options:MTLResourceStorageModeShared];
-
-                id<MTLBlitCommandEncoder> blit = [commandBuffer blitCommandEncoder];
-                [blit copyFromTexture:texture
-                                 sourceSlice:0
-                                 sourceLevel:0
-                                sourceOrigin:MTLOriginMake(0, 0, 0)
-                                  sourceSize:MTLSizeMake(width, height, 1)
-                                    toBuffer:readback
-                           destinationOffset:0
-                      destinationBytesPerRow:bytesPerRow
-                    destinationBytesPerImage:bytesPerRow * height];
-                [blit endEncoding];
-
-                std::vector<CaptureCallback> callbacks = std::move(impl.mCaptureRequests);
+                encodeCapture(impl.mDevice, commandBuffer, drawable.texture, std::move(impl.mCaptureRequests));
                 impl.mCaptureRequests.clear();
-                [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer>) {
-                    osg::ref_ptr<osg::Image> image = new osg::Image;
-                    image->allocateImage(static_cast<int>(width), static_cast<int>(height), 1, GL_RGB, GL_UNSIGNED_BYTE);
-                    const auto* source = static_cast<const std::uint8_t*>(readback.contents);
-                    for (NSUInteger y = 0; y < height; ++y)
-                    {
-                        // The drawable is BGRA with its top row first.
-                        const std::uint8_t* sourceRow = source + (height - 1 - y) * bytesPerRow;
-                        std::uint8_t* destinationRow = image->data(0, static_cast<unsigned>(y));
-                        for (NSUInteger x = 0; x < width; ++x)
-                        {
-                            destinationRow[x * 3 + 0] = sourceRow[x * 4 + 2];
-                            destinationRow[x * 3 + 1] = sourceRow[x * 4 + 1];
-                            destinationRow[x * 3 + 2] = sourceRow[x * 4 + 0];
-                        }
-                    }
-                    for (const CaptureCallback& callback : callbacks)
-                        callback(image);
-                }];
             }
 
             impl.mTextures->flushMipmapGeneration();
