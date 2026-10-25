@@ -14,10 +14,62 @@
 #define METAL_INT4 simd_int4
 #endif
 
+// The world shaders are specialized per pipeline with these function constants rather than branching on uniforms.
 enum MetalFunctionConstant
 {
+    // bool: the draw has an alpha test, so its fragments may be discarded
     MetalFunctionConstantAlphaTest = 0,
+    // bool: the draw is clipped by portal planes, so its fragments may be discarded
     MetalFunctionConstantClipPlanes = 1,
+    // int: a MetalShaderMode
+    MetalFunctionConstantShaderMode = 2,
+    // bool: the draw is lit by the sun
+    MetalFunctionConstantLit = 3,
+    // bool: the draw is also lit by the clustered point lights; implies MetalFunctionConstantLit
+    MetalFunctionConstantPointLights = 4,
+};
+
+enum MetalShaderMode
+{
+    MetalShaderModeSurface = 0,
+    MetalShaderModeSky = 1,
+    // A portal opening, showing the view rendered behind it
+    MetalShaderModePortal = 2,
+};
+
+// Buffer indices of the world fragment shader's clustered lighting resources.
+enum MetalLightBuffer
+{
+    MetalLightBufferClusterUniforms = 1,
+    // MetalPointLight[], in view space
+    MetalLightBufferPointLights = 2,
+    // Per cluster: offset into the index list and light count
+    MetalLightBufferGrid = 3,
+    // Indices into the point lights, grouped by cluster
+    MetalLightBufferIndices = 4,
+};
+
+// Matches SceneUtil::PointLight.
+struct MetalPointLight
+{
+    METAL_FLOAT4 position;
+    METAL_FLOAT4 diffuse;
+    METAL_FLOAT4 ambient;
+    METAL_FLOAT4 specular;
+    float constantAttenuation;
+    float linearAttenuation;
+    float quadraticAttenuation;
+    float radius;
+};
+
+// The view frustum is split into gridSize.x by gridSize.y screen tiles and gridSize.z depth slices, spaced
+// logarithmically between near and far.
+struct ClusterUniforms
+{
+    // x: near, y: far, z: gridSize.z / log(far / near)
+    METAL_FLOAT4 depthParams;
+    // xyz: grid size
+    METAL_INT4 gridSize;
 };
 
 struct DrawUniforms
@@ -48,9 +100,9 @@ struct DrawUniforms
     // Eye-space clip planes; zero when unused
     METAL_FLOAT4 portalExitPlane;
     METAL_FLOAT4 portalBodyPlane;
-    // x: SceneUtil::VertexColorModes, y: lighting, z: diffuse texture, w: fog
+    // x: SceneUtil::VertexColorModes, y: unused, z: diffuse texture, w: fog
     METAL_INT4 flags;
-    // x: blend map, y: sky, z: terrain composite map pass, w: portal surface
+    // x: blend map, y: unused, z: terrain composite map pass, w: unused
     METAL_INT4 flags2;
 };
 

@@ -5,6 +5,7 @@
 
 #include <array>
 #include <map>
+#include <tuple>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -14,6 +15,8 @@
 #include <osg/Vec4f>
 #include <osg/observer_ptr>
 #include <osg/ref_ptr>
+
+#include "geometrycache.hpp"
 
 namespace osg
 {
@@ -51,6 +54,7 @@ namespace osgViewer
 namespace SceneUtil
 {
     class Material;
+    class ViewPointLights;
 }
 
 namespace Terrain
@@ -62,7 +66,6 @@ namespace Terrain
 namespace Metal
 {
     class FrameAllocator;
-    class GeometryCache;
     class TextureCache;
     struct SceneEnvironment;
 
@@ -141,6 +144,8 @@ namespace Metal
             Slot<osg::Uniform> mPortalExitPlane;
             Slot<osg::Uniform> mPortalBodyPlane;
             std::array<Slot<osg::Uniform>, 5> mPortalEnvironment;
+            // From the StateSet user data a LightManager pushes
+            const SceneUtil::ViewPointLights* mPointLights = nullptr;
             ModeSlot mBlend;
             ModeSlot mDepthTest;
             ModeSlot mCullFaceMode;
@@ -166,9 +171,12 @@ namespace Metal
             unsigned mSourceAlpha = 0;
             unsigned mDestinationAlpha = 0;
             unsigned mColorMask = 0xf;
-            // Fragment variants; see the function constants in files/shaders/metal/world.metal.
+            // Shader variant; see the function constants in files/shaders/metal/shaderinterface.h.
             bool mAlphaTest = false;
             bool mClipPlanes = false;
+            int mShaderMode = 0;
+            bool mLit = false;
+            bool mPointLights = false;
 
             auto operator<=>(const PipelineKey&) const = default;
         };
@@ -182,12 +190,30 @@ namespace Metal
             osg::Vec4f mFogRange;
         };
 
+        /// Point lights binned into view clusters for one light list seen through one projection.
+        struct LightClusters
+        {
+            bool mValid = false;
+            BufferRange mLights;
+            BufferRange mGrid;
+            BufferRange mIndices;
+            // See ClusterUniforms in files/shaders/metal/shaderinterface.h.
+            osg::Vec4f mDepthParams;
+        };
+
         struct DrawContext;
 
         static void applyStateSet(ResolvedState& state, const osg::StateSet& stateSet);
+        // Either makes the draw's fragment shader discard.
+        static bool usesAlphaTest(const ResolvedState& state);
+        static bool usesClipPlanes(const ResolvedState& state, ShaderKind kind);
         const ResolvedState& resolve(const osgUtil::StateGraph& graph);
         ShaderKind getShaderKind(const osg::Program* program);
+        id<MTLFunction> getVertexFunction(const PipelineKey& key);
+        id<MTLFunction> getFragmentFunction(const PipelineKey& key);
         id<MTLRenderPipelineState> getPipeline(const PipelineKey& key);
+        const LightClusters& getLightClusters(const SceneUtil::ViewPointLights& lights,
+            const osg::RefMatrix& projection, bool flipY, FrameAllocator& allocator);
         id<MTLDepthStencilState> getDepthState(unsigned function, bool write);
 
         void collectCompositeMapRenderers(const osgUtil::RenderStage& stage);
@@ -214,9 +240,9 @@ namespace Metal
         id<MTLDevice> mDevice;
         MTLPixelFormat mColorFormat;
         MTLPixelFormat mDepthFormat;
-        id<MTLFunction> mVertexFunction;
-        // Indexed by alpha test, then clip planes, as bits 0 and 1.
-        std::array<id<MTLFunction>, 4> mFragmentFunctions;
+        id<MTLLibrary> mLibrary;
+        std::map<int, id<MTLFunction>> mVertexFunctions;
+        std::map<std::tuple<bool, bool, int, bool, bool>, id<MTLFunction>> mFragmentFunctions;
         id<MTLBuffer> mDefaultAttributes;
         id<MTLTexture> mRenderTargetDepth;
 
@@ -229,6 +255,9 @@ namespace Metal
         std::unique_ptr<GeometryCache> mGeometry;
         std::vector<osg::observer_ptr<const Terrain::CompositeMapRenderer>> mCompositeMapRenderers;
         std::unordered_map<const osgUtil::StateGraph*, ResolvedState> mResolvedStates;
+        // Rebuilt every frame
+        std::map<std::tuple<const SceneUtil::ViewPointLights*, const osg::RefMatrix*, bool>, LightClusters>
+            mLightClusters;
         std::unordered_map<const osg::Program*, ShaderKind> mShaderKinds;
         std::map<PipelineKey, id<MTLRenderPipelineState>> mPipelines;
         std::map<std::pair<unsigned, bool>, id<MTLDepthStencilState>> mDepthStates;

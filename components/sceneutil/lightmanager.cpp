@@ -161,6 +161,48 @@ namespace SceneUtil
         if (clusterFar == 0.f)
             clusterFar = Constants::CellSizeInUnits;
 
+#ifdef OPENMW_RENDERER_METAL
+        // The Metal renderer bins this camera's lights into clusters itself; it finds them in the StateSet's user data.
+        auto& lightState = cache.mStateSet[frameId];
+        if (!lightState)
+        {
+            lightState = new osg::StateSet;
+            lightState->setUserData(new ViewPointLights);
+        }
+        if (frame != cache.mLastFrameNumber)
+        {
+            cache.mLastFrameNumber = frame;
+
+            // Don't use Camera::getViewMatrix, that one might be relative to another camera!
+            const osg::RefMatrix* viewMatrix = cv->getCurrentRenderStage()->getInitialViewMatrix();
+            auto& viewLights = static_cast<ViewPointLights&>(*lightState->getUserData());
+            viewLights.mClusterFar = clusterFar;
+            viewLights.mLights.clear();
+            for (const auto& bound : node->getLightsInViewSpace(cv, viewMatrix, frame))
+            {
+                if (bound.mCulled)
+                    continue;
+
+                const auto& light = bound.mLightSource->getLight(frame);
+                viewLights.mLights.push_back(PointLight{
+                    .mPosition = light->getPosition() * (*viewMatrix),
+                    .mDiffuse = light->getDiffuse(),
+                    .mAmbient = light->getAmbient(),
+                    .mSpecular = light->getSpecular(),
+                    .mConstant = light->getConstantAttenuation(),
+                    .mLinear = light->getLinearAttenuation(),
+                    .mQuadratic = light->getQuadraticAttenuation(),
+                    .mRadius = bound.mLightSource->getRadius() * node->getPointLightRadiusMultiplier(),
+                });
+            }
+        }
+
+        cv->pushStateSet(lightState);
+        traverse(node, cv);
+        cv->popStateSet();
+        return;
+#endif
+
         bool rebuildCluster = false;
 
         if (node->getClusteredLighting())
@@ -366,6 +408,10 @@ namespace SceneUtil
         //  2. GL_ARB_shading_language_420pack
         // However, this is not the case in practice and is known to be broken on at least Mesa drivers.
         bool supportsSSBO = exts && static_cast<int>(exts->glslLanguageVersion * 100) >= 430;
+#ifdef OPENMW_RENDERER_METAL
+        // Metal always lights with clusters; see LightManagerCullCallback.
+        supportsSSBO = true;
+#endif
 
         mSupportsClustered = supportsSSBO;
 
@@ -383,7 +429,12 @@ namespace SceneUtil
             hasLoggedWarnings = true;
         }
 
-        if (settings.mClusteredLighting && mSupportsClustered)
+        bool clustered = settings.mClusteredLighting && mSupportsClustered;
+#ifdef OPENMW_RENDERER_METAL
+        // Metal has no per-object lighting path.
+        clustered = true;
+#endif
+        if (clustered)
             initClustered();
         else
             initPerObjectUniform(settings.mMaxLights);
@@ -460,6 +511,10 @@ namespace SceneUtil
 
     void LightManager::enableClustered(bool enabled)
     {
+#ifdef OPENMW_RENDERER_METAL
+        // Metal has no per-object lighting path.
+        enabled = true;
+#endif
         if (!enabled)
         {
             initPerObjectUniform(mMaxLights);

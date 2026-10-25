@@ -4,13 +4,16 @@
 
 using namespace metal;
 
-// One directional light, fog, a diffuse texture and the sky passes. Point lights, normal maps and the
+// The sun, clustered point lights, fog, a diffuse texture and the sky passes. Specular lighting, normal maps and the
 // water shader are not ported yet.
 
-// Fragment variants. Without alpha testing or portal clipping, a draw never discards, so the GPU keeps hidden
-// surface removal and early depth testing for it.
+// Each pipeline specializes these, so a variant carries only the work its draws need. Without alpha testing or
+// portal clipping, a draw never discards, and the GPU keeps hidden surface removal and early depth testing for it.
 constant bool sAlphaTest [[function_constant(MetalFunctionConstantAlphaTest)]];
 constant bool sClipPlanes [[function_constant(MetalFunctionConstantClipPlanes)]];
+constant int sShaderMode [[function_constant(MetalFunctionConstantShaderMode)]];
+constant bool sLit [[function_constant(MetalFunctionConstantLit)]];
+constant bool sPointLights [[function_constant(MetalFunctionConstantPointLights)]];
 
 struct WorldVertexIn
 {
@@ -30,7 +33,8 @@ struct WorldVertexOut
     float3 viewNormal;
     float3 viewPosition;
     float2 blendMapTexCoord;
-    float4 portalPosition;
+    // The clip position before any depth adjustment, for screen-space lookups
+    float4 clipPosition;
 };
 
 constant int ColorMode_Emission = 1;
@@ -50,9 +54,9 @@ vertex WorldVertexOut worldVertex(WorldVertexIn in [[stage_in]], constant DrawUn
     WorldVertexOut out;
     // The CPU projection already maps depth to Metal's reversed [w, 0] range.
     out.position = u.modelViewProjection * float4(in.position, 1.0);
-    out.portalPosition = out.position;
+    out.clipPosition = out.position;
     // Reversed depth: retain portal coverage inside the near plane until the camera crosses the opening.
-    if (u.flags2.w != 0)
+    if (sShaderMode == MetalShaderModePortal)
         out.position.z = min(out.position.z, out.position.w);
     out.texCoord = (u.diffuseTexMatrix * float4(in.texCoord, 0.0, 1.0)).xy;
     out.blendMapTexCoord = (u.blendMapTexMatrix * float4(in.texCoord1, 0.0, 1.0)).xy;
@@ -131,10 +135,61 @@ static float4 paintSky(WorldVertexOut in, constant DrawUniforms& u, texture2d<fl
     return color;
 }
 
+// From lib/light/util.glsl
+static float fadeCurve(float x)
+{
+    x = clamp(x, 0.0, 1.0);
+    x = 1.0 - x * x;
+    return 1.0 - x * x;
+}
+
+// Adds the clustered point lights reaching this fragment, as calcPointLighting in lib/light/util.glsl does with
+// clustered lighting enabled.
+static void addPointLights(WorldVertexOut in, float3 viewNormal, constant ClusterUniforms& clusters,
+    device const MetalPointLight* lights, device const uint2* grid, device const uint* indices,
+    thread float3& diffuseLight, thread float3& ambientLight)
+{
+    const float near = clusters.depthParams.x;
+    const float far = clusters.depthParams.y;
+    const float depth = -in.viewPosition.z;
+    if (depth < near || depth >= far)
+        return;
+
+    const int3 gridSize = clusters.gridSize.xyz;
+    const float2 ndc = in.clipPosition.xy / in.clipPosition.w;
+    const int2 tile = clamp(int2((ndc * 0.5 + 0.5) * float2(gridSize.xy)), int2(0), gridSize.xy - 1);
+    const int slice = clamp(int(log(depth / near) * clusters.depthParams.z), 0, gridSize.z - 1);
+    const uint2 cell = grid[tile.x + tile.y * gridSize.x + slice * gridSize.x * gridSize.y];
+
+    for (uint i = 0; i < cell.y; ++i)
+    {
+        const MetalPointLight light = lights[indices[cell.x + i]];
+        const float3 toLight = light.position.xyz - in.viewPosition;
+        const float distance = length(toLight);
+        if (distance > light.radius)
+            continue;
+
+        float attenuation = 1.0
+            / (light.constantAttenuation + light.linearAttenuation * distance
+                + light.quadraticAttenuation * distance * distance);
+        // Fade illumination out to zero at the light's radius, and before the cluster far plane.
+        attenuation *= 1.0 - fadeCurve((distance / light.radius - 0.75) / 0.25);
+        attenuation *= 1.0 - fadeCurve((depth - (far - light.radius)) / light.radius);
+
+        const float lambert = max(dot(viewNormal, toLight / distance), 0.0);
+        diffuseLight += light.diffuse.rgb * lambert * attenuation;
+        ambientLight += light.ambient.rgb * attenuation;
+    }
+}
+
 fragment float4 worldFragment(WorldVertexOut in [[stage_in]], constant DrawUniforms& u [[buffer(0)]],
     texture2d<float> diffuseMap [[texture(0)]], sampler diffuseSampler [[sampler(0)]],
     // The terrain blend map, the global map's alpha map, or the moon's mask on the sky
-    texture2d<float> blendMap [[texture(1)]], sampler blendSampler [[sampler(1)]])
+    texture2d<float> blendMap [[texture(1)]], sampler blendSampler [[sampler(1)]],
+    constant ClusterUniforms& clusters [[buffer(MetalLightBufferClusterUniforms), function_constant(sPointLights)]],
+    device const MetalPointLight* lights [[buffer(MetalLightBufferPointLights), function_constant(sPointLights)]],
+    device const uint2* grid [[buffer(MetalLightBufferGrid), function_constant(sPointLights)]],
+    device const uint* indices [[buffer(MetalLightBufferIndices), function_constant(sPointLights)]])
 {
     if (sClipPlanes)
     {
@@ -142,12 +197,12 @@ fragment float4 worldFragment(WorldVertexOut in [[stage_in]], constant DrawUnifo
         if (dot(position, u.portalExitPlane) < 0.0 || dot(position, u.portalBodyPlane) < 0.0)
             discard_fragment();
     }
-    if (u.flags2.w != 0)
+    if (sShaderMode == MetalShaderModePortal)
     {
-        const float2 uv = in.portalPosition.xy / in.portalPosition.w * 0.5 + 0.5;
+        const float2 uv = in.clipPosition.xy / in.clipPosition.w * 0.5 + 0.5;
         return float4(diffuseMap.sample(diffuseSampler, uv).rgb, 1.0);
     }
-    if (u.flags2.y != 0)
+    if (sShaderMode == MetalShaderModeSky)
         return paintSky(in, u, diffuseMap, diffuseSampler, blendMap, blendSampler);
 
     const int colorMode = u.flags.x;
@@ -160,15 +215,19 @@ fragment float4 worldFragment(WorldVertexOut in [[stage_in]], constant DrawUnifo
 
     float4 color = float4(diffuse.rgb, diffuse.a * texel.a);
 
-    if (u.flags.y != 0)
+    if (sLit)
     {
         const float3 ambient = (colorMode == ColorMode_AmbientAndDiffuse || colorMode == ColorMode_Ambient)
             ? in.color.rgb
             : u.materialAmbient.rgb;
         const float3 emission
             = (colorMode == ColorMode_Emission ? in.color.rgb : u.materialEmission.rgb) * u.materialParams.x;
-        const float lambert = max(dot(normalize(in.viewNormal), u.sunDirection.xyz), 0.0);
-        color.rgb = clamp(u.sunAmbient.rgb * ambient + u.sunDiffuse.rgb * lambert * diffuse.rgb + emission, 0.0, 1.0);
+        const float3 viewNormal = normalize(in.viewNormal);
+        float3 diffuseLight = u.sunDiffuse.rgb * max(dot(viewNormal, u.sunDirection.xyz), 0.0);
+        float3 ambientLight = u.sunAmbient.rgb;
+        if (sPointLights)
+            addPointLights(in, viewNormal, clusters, lights, grid, indices, diffuseLight, ambientLight);
+        color.rgb = clamp(ambientLight * ambient + diffuseLight * diffuse.rgb + emission, 0.0, 1.0);
     }
     color.rgb *= texel.rgb;
 

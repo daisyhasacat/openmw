@@ -353,8 +353,8 @@ add_component_dir (loadinglistener
 
 if (OPENMW_RENDERER_METAL)
     add_component_dir (metal
-        blendfactor depth frameallocator geometrycache graphicswindow guirenderer renderer sceneenvironment scenerenderer
-        readback shaderlibrary texturecache viewer
+        blendfactor depth frameallocator geometrycache graphicswindow guirenderer lightclusters renderer sceneenvironment
+        scenerenderer readback shaderlibrary texturecache viewer
         )
 
     set(METAL_OBJCXX_FILES

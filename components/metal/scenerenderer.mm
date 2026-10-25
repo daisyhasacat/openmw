@@ -1,9 +1,11 @@
 #include "scenerenderer.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <stdexcept>
 #include <string_view>
+#include <vector>
 
 #include <osg/AlphaFunc>
 #include <osg/BlendFunc>
@@ -22,6 +24,7 @@
 
 #include <osgViewer/Viewer>
 
+#include <components/sceneutil/clusteredlighting.hpp>
 #include <components/sceneutil/material.hpp>
 #include <components/terrain/compositemaprenderer.hpp>
 
@@ -31,6 +34,7 @@
 #include "depth.hpp"
 #include "frameallocator.hpp"
 #include "geometrycache.hpp"
+#include "lightclusters.hpp"
 #include "readback.hpp"
 #include "sceneenvironment.hpp"
 #include "shaderlibrary.hpp"
@@ -109,6 +113,10 @@ namespace Metal
 
         // Placeholder until the water shader is ported.
         const osg::Vec4f sWaterColor(0.12f, 0.25f, 0.32f, 0.75f);
+
+        static_assert(sizeof(SceneUtil::PointLight) == sizeof(MetalPointLight));
+        static_assert(offsetof(SceneUtil::PointLight, mAmbient) == offsetof(MetalPointLight, ambient));
+        static_assert(offsetof(SceneUtil::PointLight, mRadius) == offsetof(MetalPointLight, radius));
 
         MTLVertexFormat toVertexFormat(const osg::Array& array)
         {
@@ -205,6 +213,8 @@ namespace Metal
         unsigned mDrawCalls = 0;
         // Set when drawing into a render target; see sRenderTargetFlip.
         bool mFlipY = false;
+        // The current leaf's projection, before any flip, for the light clusters
+        const osg::RefMatrix* mProjection = nullptr;
 
         void drawPrimitives(MTLPrimitiveType type, NSUInteger start, NSUInteger count)
         {
@@ -229,22 +239,12 @@ namespace Metal
         : mDevice(device)
         , mColorFormat(colorFormat)
         , mDepthFormat(depthFormat)
-        , mVertexFunction(getShaderFunction(library, "worldVertex"))
+        , mLibrary(library)
         , mCullVisitor(new osgUtil::CullVisitor)
         , mStateGraph(new osgUtil::StateGraph)
         , mRenderStage(new osgUtil::RenderStage)
         , mGeometry(std::make_unique<GeometryCache>(device))
     {
-        for (std::size_t variant = 0; variant < mFragmentFunctions.size(); ++variant)
-        {
-            const bool alphaTest = (variant & 1) != 0;
-            const bool clipPlanes = (variant & 2) != 0;
-            MTLFunctionConstantValues* constants = [MTLFunctionConstantValues new];
-            [constants setConstantValue:&alphaTest type:MTLDataTypeBool atIndex:MetalFunctionConstantAlphaTest];
-            [constants setConstantValue:&clipPlanes type:MTLDataTypeBool atIndex:MetalFunctionConstantClipPlanes];
-            mFragmentFunctions[variant] = getShaderFunction(library, "worldFragment", constants);
-        }
-
         const float defaults[12] = { 0.f, 0.f, 1.f, 0.f, 1.f, 1.f, 1.f, 1.f, 0.f, 0.f, 0.f, 0.f };
         mDefaultAttributes = [mDevice newBufferWithBytes:defaults
                                                   length:sizeof(defaults)
@@ -310,6 +310,7 @@ namespace Metal
     {
         mGeometry->beginFrame(frameNumber);
         mResolvedStates.clear();
+        mLightClusters.clear();
 
         osg::Vec3f sunDirection(
             environment.mSunPosition.x(), environment.mSunPosition.y(), environment.mSunPosition.z());
@@ -614,16 +615,71 @@ namespace Metal
             if (number < 0)
                 drawBin(*child, context);
 
+        std::vector<const osgUtil::RenderLeaf*> leaves;
+        leaves.reserve(bin.getRenderLeafList().size());
         for (const osgUtil::RenderLeaf* leaf : bin.getRenderLeafList())
-            drawLeaf(*leaf, context);
-
+            leaves.push_back(leaf);
         for (const osgUtil::StateGraph* graph : bin.getStateGraphList())
             for (const osg::ref_ptr<osgUtil::RenderLeaf>& leaf : graph->_leaves)
+                leaves.push_back(leaf.get());
+
+        if (bin.getSortMode() == osgUtil::RenderBin::SORT_BACK_TO_FRONT || bin.getSortCallback() != nullptr)
+        {
+            // Transparent bins depend on their order.
+            for (const osgUtil::RenderLeaf* leaf : leaves)
                 drawLeaf(*leaf, context);
+        }
+        else
+        {
+            // Apple GPUs remove hidden opaque fragments before shading them, but only for draws that cannot discard.
+            // Draw solid geometry first, in state order, then alpha tested geometry front to back so depth testing
+            // rejects what the solid geometry hides, then whatever blends or leaves depth alone, in its original
+            // order.
+            std::vector<const osgUtil::RenderLeaf*> solid;
+            std::vector<const osgUtil::RenderLeaf*> tested;
+            std::vector<const osgUtil::RenderLeaf*> rest;
+            for (const osgUtil::RenderLeaf* leaf : leaves)
+            {
+                if (leaf->_parent == nullptr || leaf->getDrawable() == nullptr
+                    || leaf->getDrawable()->asGeometry() == nullptr)
+                {
+                    rest.push_back(leaf);
+                    continue;
+                }
+                const ResolvedState& state = resolve(*leaf->_parent);
+                const ShaderKind kind = getShaderKind(state.mProgram.mValue);
+                const bool writesDepth = state.mDepthTest.mEnabled
+                    && (state.mDepth.mValue == nullptr || state.mDepth.mValue->getWriteMask());
+                if (!writesDepth || state.mBlend.mEnabled || kind == ShaderKind::Water || kind == ShaderKind::Sky)
+                    rest.push_back(leaf);
+                else if (usesAlphaTest(state) || usesClipPlanes(state, kind))
+                    tested.push_back(leaf);
+                else
+                    solid.push_back(leaf);
+            }
+            std::stable_sort(tested.begin(), tested.end(),
+                [](const osgUtil::RenderLeaf* left, const osgUtil::RenderLeaf* right) {
+                    return left->_depth < right->_depth;
+                });
+            for (const auto* group : { &solid, &tested, &rest })
+                for (const osgUtil::RenderLeaf* leaf : *group)
+                    drawLeaf(*leaf, context);
+        }
 
         for (const auto& [number, child] : bin.getRenderBinList())
             if (number >= 0)
                 drawBin(*child, context);
+    }
+
+    bool SceneRenderer::usesAlphaTest(const ResolvedState& state)
+    {
+        return state.mAlphaFunc.mValue != nullptr && state.mAlphaFunc.mValue->getFunction() != osg::AlphaFunc::ALWAYS;
+    }
+
+    bool SceneRenderer::usesClipPlanes(const ResolvedState& state, ShaderKind kind)
+    {
+        return (kind != ShaderKind::Sky && state.mPortalExitPlane.mValue != nullptr)
+            || state.mPortalBodyPlane.mValue != nullptr;
     }
 
     void SceneRenderer::applyStateSet(ResolvedState& state, const osg::StateSet& stateSet)
@@ -691,6 +747,10 @@ namespace Metal
             applyAttribute<osg::Texture>(unit == 0 ? state.mDiffuseMap : state.mBlendMap, texture->second.first.get(),
                 texture->second.second);
         }
+
+        if (const osg::Referenced* userData = stateSet.getUserData())
+            if (const auto* lights = dynamic_cast<const SceneUtil::ViewPointLights*>(userData))
+                state.mPointLights = lights;
 
         for (const auto& [name, value] : stateSet.getUniformList())
         {
@@ -773,6 +833,38 @@ namespace Metal
         return kind;
     }
 
+    id<MTLFunction> SceneRenderer::getVertexFunction(const PipelineKey& key)
+    {
+        const auto found = mVertexFunctions.find(key.mShaderMode);
+        if (found != mVertexFunctions.end())
+            return found->second;
+
+        MTLFunctionConstantValues* constants = [MTLFunctionConstantValues new];
+        [constants setConstantValue:&key.mShaderMode type:MTLDataTypeInt atIndex:MetalFunctionConstantShaderMode];
+        id<MTLFunction> function = getShaderFunction(mLibrary, "worldVertex", constants);
+        mVertexFunctions.emplace(key.mShaderMode, function);
+        return function;
+    }
+
+    id<MTLFunction> SceneRenderer::getFragmentFunction(const PipelineKey& key)
+    {
+        const auto variant
+            = std::make_tuple(key.mAlphaTest, key.mClipPlanes, key.mShaderMode, key.mLit, key.mPointLights);
+        const auto found = mFragmentFunctions.find(variant);
+        if (found != mFragmentFunctions.end())
+            return found->second;
+
+        MTLFunctionConstantValues* constants = [MTLFunctionConstantValues new];
+        [constants setConstantValue:&key.mAlphaTest type:MTLDataTypeBool atIndex:MetalFunctionConstantAlphaTest];
+        [constants setConstantValue:&key.mClipPlanes type:MTLDataTypeBool atIndex:MetalFunctionConstantClipPlanes];
+        [constants setConstantValue:&key.mShaderMode type:MTLDataTypeInt atIndex:MetalFunctionConstantShaderMode];
+        [constants setConstantValue:&key.mLit type:MTLDataTypeBool atIndex:MetalFunctionConstantLit];
+        [constants setConstantValue:&key.mPointLights type:MTLDataTypeBool atIndex:MetalFunctionConstantPointLights];
+        id<MTLFunction> function = getShaderFunction(mLibrary, "worldFragment", constants);
+        mFragmentFunctions.emplace(variant, function);
+        return function;
+    }
+
     id<MTLRenderPipelineState> SceneRenderer::getPipeline(const PipelineKey& key)
     {
         const auto found = mPipelines.find(key);
@@ -797,8 +889,8 @@ namespace Metal
 
         MTLRenderPipelineDescriptor* descriptor = [MTLRenderPipelineDescriptor new];
         descriptor.label = @"Scene";
-        descriptor.vertexFunction = mVertexFunction;
-        descriptor.fragmentFunction = mFragmentFunctions[(key.mAlphaTest ? 1 : 0) | (key.mClipPlanes ? 2 : 0)];
+        descriptor.vertexFunction = getVertexFunction(key);
+        descriptor.fragmentFunction = getFragmentFunction(key);
         descriptor.vertexDescriptor = vertexDescriptor;
         descriptor.depthAttachmentPixelFormat = key.mDepthFormat;
 
@@ -836,6 +928,33 @@ namespace Metal
         return state;
     }
 
+    const SceneRenderer::LightClusters& SceneRenderer::getLightClusters(const SceneUtil::ViewPointLights& lights,
+        const osg::RefMatrix& projection, bool flipY, FrameAllocator& allocator)
+    {
+        auto [found, inserted] = mLightClusters.try_emplace(std::make_tuple(&lights, &projection, flipY));
+        LightClusters& clusters = found->second;
+        if (!inserted)
+            return clusters;
+
+        // The shader finds a fragment's tile from its clip position, which is flipped in render targets.
+        const std::optional<LightClusterData> data = binLightClusters(lights.mLights, projection,
+            flipY ? projection * sRenderTargetFlip : osg::Matrixd(projection), lights.mClusterFar);
+        if (!data)
+            return clusters;
+
+        const auto upload = [&](const void* source, std::size_t size) {
+            const FrameAllocator::Allocation allocation = allocator.allocate(size);
+            std::memcpy(allocation.mData, source, size);
+            return BufferRange{ allocation.mBuffer, allocation.mOffset };
+        };
+        clusters.mValid = true;
+        clusters.mLights = upload(lights.mLights.data(), lights.mLights.size() * sizeof(SceneUtil::PointLight));
+        clusters.mGrid = upload(data->mGrid.data(), data->mGrid.size() * sizeof(std::uint32_t));
+        clusters.mIndices = upload(data->mIndices.data(), data->mIndices.size() * sizeof(std::uint32_t));
+        clusters.mDepthParams = osg::Vec4f(data->mNear, data->mFar, data->mSliceScale, 0.f);
+        return clusters;
+    }
+
     void SceneRenderer::drawLeaf(const osgUtil::RenderLeaf& leaf, DrawContext& context)
     {
         const osg::Drawable* drawable = leaf.getDrawable();
@@ -843,6 +962,7 @@ namespace Metal
             return;
 
         const osg::Matrixd projection = context.mFlipY ? *leaf._projection * sRenderTargetFlip : *leaf._projection;
+        context.mProjection = leaf._projection.get();
         if (const osg::Geometry* geometry = drawable->asGeometry())
             drawGeometry(*geometry, resolve(*leaf._parent), *leaf._modelview, projection, context);
         else if (const auto* particles = dynamic_cast<const osgParticle::ParticleSystem*>(drawable))
@@ -883,10 +1003,23 @@ namespace Metal
         }
 
         // Only draws that can reject fragments use a fragment variant that discards.
-        pipelineKey.mAlphaTest = state.mAlphaFunc.mValue != nullptr
-            && state.mAlphaFunc.mValue->getFunction() != osg::AlphaFunc::ALWAYS;
-        pipelineKey.mClipPlanes = (kind != ShaderKind::Sky && state.mPortalExitPlane.mValue != nullptr)
-            || state.mPortalBodyPlane.mValue != nullptr;
+        pipelineKey.mAlphaTest = usesAlphaTest(state);
+        pipelineKey.mClipPlanes = usesClipPlanes(state, kind);
+
+        pipelineKey.mShaderMode = kind == ShaderKind::Sky ? MetalShaderModeSky
+            : kind == ShaderKind::Portal                  ? MetalShaderModePortal
+                                                          : MetalShaderModeSurface;
+        const bool lit = kind == ShaderKind::Lit || kind == ShaderKind::Terrain;
+        pipelineKey.mLit = lit;
+        const LightClusters* clusters = nullptr;
+        if (lit && state.mPointLights != nullptr && !state.mPointLights->mLights.empty()
+            && context.mProjection != nullptr)
+        {
+            clusters = &getLightClusters(*state.mPointLights, *context.mProjection, context.mFlipY, context.mAllocator);
+            if (!clusters->mValid)
+                clusters = nullptr;
+        }
+        pipelineKey.mPointLights = clusters != nullptr;
 
         id<MTLRenderPipelineState> pipeline = getPipeline(pipelineKey);
         if (pipeline != context.mBoundPipeline)
@@ -941,7 +1074,6 @@ namespace Metal
         if (state.mBlendMapTexMatrix.mValue != nullptr)
             state.mBlendMapTexMatrix.mValue->get(uniforms.mBlendMapTexMatrix);
 
-        const bool lit = kind == ShaderKind::Lit || kind == ShaderKind::Terrain;
         // Only these shaders read a second texture unit as a coverage mask; others use it for detail or glow maps.
         const bool usesBlendMap = kind == ShaderKind::Terrain || kind == ShaderKind::TerrainComposite
             || kind == ShaderKind::GlobalMap;
@@ -990,13 +1122,10 @@ namespace Metal
         id<MTLTexture> blendTexture = blendMap != nullptr ? context.mTextures.getTexture(*blendMap) : nil;
 
         uniforms.mFlags[0] = static_cast<std::int32_t>(colorMode);
-        uniforms.mFlags[1] = lit ? 1 : 0;
         uniforms.mFlags[2] = diffuseTexture != nil ? 1 : 0;
         uniforms.mFlags[3] = lit || kind == ShaderKind::Water ? 1 : 0;
         uniforms.mFlags2[0] = blendTexture != nil && usesBlendMap ? 1 : 0;
-        uniforms.mFlags2[1] = kind == ShaderKind::Sky ? 1 : 0;
         uniforms.mFlags2[2] = kind == ShaderKind::TerrainComposite ? 1 : 0;
-        uniforms.mFlags2[3] = kind == ShaderKind::Portal ? 1 : 0;
         if (kind != ShaderKind::Sky && state.mPortalExitPlane.mValue != nullptr)
             state.mPortalExitPlane.mValue->get(uniforms.mPortalExitPlane);
         if (state.mPortalBodyPlane.mValue != nullptr)
@@ -1011,6 +1140,26 @@ namespace Metal
 
         [context.mEncoder setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:0];
         [context.mEncoder setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
+
+        if (clusters != nullptr)
+        {
+            ClusterUniforms clusterUniforms{};
+            clusterUniforms.depthParams = simd_make_float4(clusters->mDepthParams.x(), clusters->mDepthParams.y(),
+                clusters->mDepthParams.z(), clusters->mDepthParams.w());
+            clusterUniforms.gridSize = simd_make_int4(sClusterGridX, sClusterGridY, sClusterGridZ, 0);
+            [context.mEncoder setFragmentBytes:&clusterUniforms
+                                        length:sizeof(clusterUniforms)
+                                       atIndex:MetalLightBufferClusterUniforms];
+            [context.mEncoder setFragmentBuffer:clusters->mLights.mBuffer
+                                         offset:clusters->mLights.mOffset
+                                        atIndex:MetalLightBufferPointLights];
+            [context.mEncoder setFragmentBuffer:clusters->mGrid.mBuffer
+                                         offset:clusters->mGrid.mOffset
+                                        atIndex:MetalLightBufferGrid];
+            [context.mEncoder setFragmentBuffer:clusters->mIndices.mBuffer
+                                         offset:clusters->mIndices.mOffset
+                                        atIndex:MetalLightBufferIndices];
+        }
 
         [context.mEncoder setFragmentTexture:diffuseTexture != nil ? diffuseTexture : context.mTextures.getFallbackTexture()
                                      atIndex:0];
