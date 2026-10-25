@@ -143,6 +143,7 @@ namespace MWRender
     void RipplesSurface::updateState(const osg::FrameStamp& frameStamp, State& state)
     {
         state.mPaused = mPaused;
+        state.mFrame.mPaused = true;
 
         if (mPaused)
             return;
@@ -177,6 +178,10 @@ namespace MWRender
 
         osg::Uniform* const positions = state.mStateset->getUniform("positions");
 
+        state.mFrame.mPaused = false;
+        state.mFrame.mOffset = offset;
+        state.mFrame.mSimulationTime = simulationTime;
+        state.mFrame.mPositions.clear();
         for (std::size_t i = 0; i < mPositionCount; ++i)
         {
             osg::Vec3f pos = mPositions[i]
@@ -184,6 +189,7 @@ namespace MWRender
                 + osg::Vec3f(sRTTSize * sWorldScaleFactor / 2, sRTTSize * sWorldScaleFactor / 2, 0.0);
             pos /= sWorldScaleFactor;
             positions->setElement(static_cast<unsigned>(i), pos);
+            state.mFrame.mPositions.push_back(pos);
         }
         positions->dirty();
 

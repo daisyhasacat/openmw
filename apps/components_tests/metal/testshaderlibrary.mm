@@ -146,6 +146,47 @@ namespace
         }
     }
 
+    TEST_F(MetalShaderLibraryTest, builds_the_water_pipeline)
+    {
+        // As SceneRenderer: the water's vertex data has the world attributes; the water shader reads the position.
+        MTLVertexDescriptor* vertexDescriptor = [MTLVertexDescriptor vertexDescriptor];
+        const MTLVertexFormat formats[]
+            = { MTLVertexFormatFloat3, MTLVertexFormatFloat3, MTLVertexFormatFloat4, MTLVertexFormatFloat2,
+                  MTLVertexFormatFloat2 };
+        const unsigned strides[] = { 12, 12, 16, 8, 8 };
+        for (NSUInteger i = 0; i < 5; ++i)
+        {
+            vertexDescriptor.attributes[i].format = formats[i];
+            vertexDescriptor.attributes[i].bufferIndex = 30 - i;
+            vertexDescriptor.layouts[30 - i].stride = strides[i];
+        }
+
+        MTLRenderPipelineDescriptor* descriptor = [MTLRenderPipelineDescriptor new];
+        descriptor.vertexFunction = Metal::getShaderFunction(mLibrary, "waterVertex");
+        descriptor.fragmentFunction = Metal::getShaderFunction(mLibrary, "waterFragment");
+        descriptor.vertexDescriptor = vertexDescriptor;
+        descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+        descriptor.colorAttachments[0].blendingEnabled = YES;
+        descriptor.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+        NSError* error = nil;
+        EXPECT_NE([mDevice newRenderPipelineStateWithDescriptor:descriptor error:&error], nil)
+            << (error != nil ? error.localizedDescription.UTF8String : "");
+    }
+
+    TEST_F(MetalShaderLibraryTest, builds_the_ripple_pipelines)
+    {
+        for (const char* fragment : { "rippleBlobber", "rippleSimulate" })
+        {
+            MTLRenderPipelineDescriptor* descriptor = [MTLRenderPipelineDescriptor new];
+            descriptor.vertexFunction = Metal::getShaderFunction(mLibrary, "rippleVertex");
+            descriptor.fragmentFunction = Metal::getShaderFunction(mLibrary, fragment);
+            descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
+            NSError* error = nil;
+            EXPECT_NE([mDevice newRenderPipelineStateWithDescriptor:descriptor error:&error], nil)
+                << fragment << ": " << (error != nil ? error.localizedDescription.UTF8String : "");
+        }
+    }
+
     TEST_F(MetalShaderLibraryTest, builds_the_gui_pipeline)
     {
         // As GuiRenderer: MyGUI vertices in buffer 30, with OSG's attribute aliasing.

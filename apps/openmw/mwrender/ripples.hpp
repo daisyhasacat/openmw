@@ -6,6 +6,7 @@
 #include <osg/Camera>
 #include <osg/Geometry>
 
+#include <components/sceneutil/ripplesimulation.hpp>
 #include <components/sceneutil/rtt.hpp>
 #include <components/sceneutil/statesetupdater.hpp>
 
@@ -29,7 +30,7 @@ namespace osg
 
 namespace MWRender
 {
-    class RipplesSurface : public osg::Geometry
+    class RipplesSurface : public osg::Geometry, public SceneUtil::RippleSimulation
     {
     public:
         RipplesSurface(Resource::ResourceSystem* resourceSystem);
@@ -46,15 +47,21 @@ namespace MWRender
 
         void releaseGLObjects(osg::State* state) const override;
 
-        static constexpr size_t sRTTSize = 1024;
+        const Frame& getFrame(unsigned frameNumber) const override { return mState[frameNumber % 2].mFrame; }
+
+        osg::Texture2D* getTexture(std::size_t index) const override { return mTextures[index].get(); }
+
+        static constexpr size_t sRTTSize = sTextureSize;
         // e.g. texel to cell unit ratio
-        static constexpr float sWorldScaleFactor = 2.5;
+        static constexpr float sWorldScaleFactor = sWorldScale;
 
     private:
         struct State
         {
             bool mPaused = true;
             osg::ref_ptr<osg::StateSet> mStateset;
+            // The same step for renderers without the OpenGL passes
+            Frame mFrame;
         };
 
         void setupFragmentPipeline();

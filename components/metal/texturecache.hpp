@@ -34,8 +34,8 @@ namespace Metal
         /// The Metal texture that a render-to-texture attachment (an osg::Texture or osg::Image) is rendered into,
         /// created on first use or when its size changes, in which case created is set. Once a texture has a render
         /// target, getTexture returns it.
-        id<MTLTexture> getRenderTarget(
-            const osg::Object& attachment, unsigned width, unsigned height, bool mipmapped, bool* created = nullptr);
+        id<MTLTexture> getRenderTarget(const osg::Object& attachment, unsigned width, unsigned height, bool mipmapped,
+            bool* created = nullptr, MTLPixelFormat format = MTLPixelFormatRGBA8Unorm);
 
         /// Opaque black, to sample in place of a missing texture.
         id<MTLTexture> getFallbackTexture() const { return mFallbackTexture; }

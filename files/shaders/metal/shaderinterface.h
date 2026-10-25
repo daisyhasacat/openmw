@@ -91,6 +91,8 @@ enum MetalShaderMode
     MetalShaderModeSky = 1,
     // A portal opening, showing the view rendered behind it
     MetalShaderModePortal = 2,
+    // The shader water: waterVertex and waterFragment in water.metal
+    MetalShaderModeWater = 3,
 };
 
 // Buffer indices of the world fragment shader's clustered lighting resources.
@@ -142,6 +144,52 @@ struct MaterialUniforms
     METAL_FLOAT4 bumpMapMatrix;
     // xy: the environment map luma scale and bias
     METAL_FLOAT4 envMapLumaBias;
+};
+
+// Fragment texture indices of waterFragment
+enum MetalWaterTexture
+{
+    MetalWaterTextureNormalMap = 0,
+    // The reflection render target, in OpenGL row order
+    MetalWaterTextureReflection = 1,
+    // The ripple simulation's result
+    MetalWaterTextureRipples = 2,
+    // The scene before transparent geometry, as copied from the frame
+    MetalWaterTextureOpaqueColor = 3,
+    MetalWaterTextureOpaqueDepth = 4,
+};
+
+struct WaterUniforms
+{
+    METAL_FLOAT4X4 modelViewProjection;
+    METAL_FLOAT4X4 modelView;
+    // xyz: the water node's world position, w: simulation time in seconds
+    METAL_FLOAT4 nodePosition;
+    // xyz: the player's world position, w: rain intensity
+    METAL_FLOAT4 playerPosition;
+    // xyz: the camera position in the water's model space, w: near plane
+    METAL_FLOAT4 cameraPosition;
+    // xyz: the sun direction in the water's model space, w: far plane
+    METAL_FLOAT4 sunDirection;
+    // a: sun visibility
+    METAL_FLOAT4 sunSpecular;
+    METAL_FLOAT4 sunAmbient;
+    METAL_FLOAT4 fogColor;
+    // x: fog start, y: fog end
+    METAL_FLOAT4 fogRange;
+    // x: ripple map size in texels, y: world units per ripple texel, zw: opaque color texture size in pixels
+    METAL_FLOAT4 rippleParams;
+    // x: opaque copies available, y: sunlight scattering, z: wobbly shores, w: rain ripple detail (0 to 2)
+    METAL_INT4 flags;
+};
+
+// Uniforms of the ripple simulation passes in ripples.metal
+struct RippleUniforms
+{
+    // xy: offset in texels since the last step, z: simulation time, w: emitted ripple count
+    METAL_FLOAT4 params;
+    // xy: position in texels, z: wave size in texels
+    METAL_FLOAT4 positions[100];
 };
 
 struct DrawUniforms

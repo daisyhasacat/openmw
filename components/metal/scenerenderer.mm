@@ -9,9 +9,11 @@
 
 #include <osg/AlphaFunc>
 #include <osg/BlendFunc>
+#include <osg/ClipPlane>
 #include <osg/ColorMask>
 #include <osg/CullFace>
 #include <osg/Depth>
+#include <osg/FrontFace>
 #include <osg/Geometry>
 #include <osg/Point>
 #include <osg/Program>
@@ -20,6 +22,7 @@
 #include <osgParticle/ParticleSystem>
 
 #include <osgUtil/CullVisitor>
+#include <osgUtil/PositionalStateContainer>
 #include <osgUtil/RenderStage>
 #include <osgUtil/StateGraph>
 
@@ -27,6 +30,7 @@
 
 #include <components/sceneutil/clusteredlighting.hpp>
 #include <components/sceneutil/material.hpp>
+#include <components/sceneutil/ripplesimulation.hpp>
 #include <components/sceneutil/texturetype.hpp>
 #include <components/sceneutil/util.hpp>
 #include <components/settings/values.hpp>
@@ -139,9 +143,6 @@ namespace Metal
         // From files/shaders/lib/sky/passes.glsl
         constexpr int sSunflashQueryPass = 5;
 
-        // Placeholder until the water shader is ported.
-        const osg::Vec4f sWaterColor(0.12f, 0.25f, 0.32f, 0.75f);
-
         // SceneUtil::disableFog sets the fog distances to 10000000.
         constexpr float sDisabledFogDistance = 1000000.f;
 
@@ -246,6 +247,27 @@ namespace Metal
         bool mFlipY = false;
         // The current leaf's projection, before any flip, for the light clusters
         const osg::RefMatrix* mProjection = nullptr;
+        // The pass's front face winding; osg::FrontFace CLOCKWISE reverses it for a draw.
+        MTLWinding mWinding = MTLWindingCounterClockwise;
+        MTLWinding mBoundWinding = MTLWindingCounterClockwise;
+        // The stage's osg::ClipNode plane, in eye space
+        std::optional<osg::Vec4f> mClipPlane = std::nullopt;
+        // Splits the pass to copy the scene before transparent geometry, once, for shader water.
+        const OpaqueCapture* mCaptureOpaque = nullptr;
+        bool mOpaqueCaptured = false;
+        id<MTLTexture> mOpaqueColor = nil;
+        id<MTLTexture> mOpaqueDepth = nil;
+
+        void beginEncoder(id<MTLRenderCommandEncoder> encoder, MTLWinding winding)
+        {
+            mEncoder = encoder;
+            mBoundPipeline = nil;
+            mBoundDepthState = nil;
+            mWinding = mBoundWinding = winding;
+            mBoundCullMode = MTLCullModeNone;
+            [mEncoder setFrontFacingWinding:winding];
+            [mEncoder setCullMode:MTLCullModeNone];
+        }
 
         void drawPrimitives(MTLPrimitiveType type, NSUInteger start, NSUInteger count)
         {
@@ -281,6 +303,15 @@ namespace Metal
         mDefaultAttributes = [mDevice newBufferWithBytes:defaults
                                                   length:sizeof(defaults)
                                                  options:MTLResourceStorageModeShared];
+
+        MTLTextureDescriptor* depthDescriptor =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                                                               width:1
+                                                              height:1
+                                                           mipmapped:NO];
+        depthDescriptor.usage = MTLTextureUsageShaderRead;
+        depthDescriptor.storageMode = MTLStorageModePrivate;
+        mFallbackDepth = [mDevice newTextureWithDescriptor:depthDescriptor];
     }
 
     SceneRenderer::~SceneRenderer() = default;
@@ -334,12 +365,15 @@ namespace Metal
         mStateGraph->prune();
 
         mCompositeMapRenderers.clear();
-        collectCompositeMapRenderers(*mRenderStage);
+        mRippleSimulations.clear();
+        collectSpecialDrawables(*mRenderStage);
     }
 
-    void SceneRenderer::beginFrame(
-        unsigned frameNumber, const SceneEnvironment& environment, const osg::Matrixd& viewMatrix)
+    void SceneRenderer::beginFrame(unsigned frameNumber, double simulationTime, const SceneEnvironment& environment,
+        const osg::Matrixd& viewMatrix)
     {
+        mFrameNumber = frameNumber;
+        mSimulationTime = simulationTime;
         mGeometry->beginFrame(frameNumber);
         mResolvedStates.clear();
         mLightClusters.clear();
@@ -355,53 +389,162 @@ namespace Metal
         mFrame.mFogRange = osg::Vec4f(environment.mFogStart, environment.mFogEnd, 0.f, 0.f);
     }
 
-    unsigned SceneRenderer::draw(id<MTLRenderCommandEncoder> encoder, FrameAllocator& allocator, TextureCache& textures)
+    unsigned SceneRenderer::draw(__strong id<MTLRenderCommandEncoder>& encoder, FrameAllocator& allocator,
+        TextureCache& textures, const OpaqueCapture& captureOpaque)
     {
         DrawContext context{ encoder, allocator, textures, mColorFormat, mDepthFormat };
+        context.beginEncoder(encoder, MTLWindingCounterClockwise);
+        context.mClipPlane = getStageClipPlane(*mRenderStage);
+        if (captureOpaque)
+            context.mCaptureOpaque = &captureOpaque;
 
-        [encoder pushDebugGroup:@"Scene"];
-        [encoder setFrontFacingWinding:MTLWindingCounterClockwise];
-        [encoder setCullMode:MTLCullModeNone];
-
+        [context.mEncoder pushDebugGroup:@"Scene"];
         drawBin(*mRenderStage, context);
-
-        [encoder popDebugGroup];
+        [context.mEncoder popDebugGroup];
+        encoder = context.mEncoder;
 
         mGeometry->collectGarbage();
 
         return context.mDrawCalls;
     }
 
-    void SceneRenderer::collectCompositeMapRenderers(const osgUtil::RenderStage& stage)
+    void SceneRenderer::collectSpecialDrawables(const osgUtil::RenderStage& stage)
     {
-        // Terrain's compile camera is a PRE_RENDER stage without a color attachment. Its drawable must still
-        // be collected: renderStageToTexture deliberately skips cameras without an attachment.
+        // Terrain's compile camera and the ripple camera are PRE_RENDER stages without a color attachment. Their
+        // drawables must still be collected: renderStageToTexture deliberately skips cameras without an attachment.
         for (const auto& [order, child] : stage.getPreRenderList())
-            collectCompositeMapRenderers(*child);
-        collectCompositeMapRenderers(static_cast<const osgUtil::RenderBin&>(stage));
+            collectSpecialDrawables(*child);
+        collectSpecialDrawables(static_cast<const osgUtil::RenderBin&>(stage));
         for (const auto& [order, child] : stage.getPostRenderList())
-            collectCompositeMapRenderers(*child);
+            collectSpecialDrawables(*child);
     }
 
-    void SceneRenderer::collectCompositeMapRenderers(const osgUtil::RenderBin& bin)
+    void SceneRenderer::collectSpecialDrawables(const osgUtil::RenderBin& bin)
     {
         const auto collect = [this](const osgUtil::RenderLeaf& leaf) {
-            const auto* renderer = dynamic_cast<const Terrain::CompositeMapRenderer*>(leaf.getDrawable());
-            if (renderer == nullptr)
-                return;
-            for (const auto& known : mCompositeMapRenderers)
-                if (known.get() == renderer)
-                    return;
-            mCompositeMapRenderers.emplace_back(renderer);
+            const osg::Drawable* drawable = leaf.getDrawable();
+            if (const auto* renderer = dynamic_cast<const Terrain::CompositeMapRenderer*>(drawable))
+            {
+                for (const auto& known : mCompositeMapRenderers)
+                    if (known.get() == renderer)
+                        return;
+                mCompositeMapRenderers.emplace_back(renderer);
+            }
+            else if (const auto* simulation = dynamic_cast<const SceneUtil::RippleSimulation*>(drawable))
+            {
+                for (const auto& [known, knownSimulation] : mRippleSimulations)
+                    if (knownSimulation == simulation)
+                        return;
+                mRippleSimulations.emplace_back(drawable, simulation);
+            }
         };
 
         for (const auto& [number, child] : bin.getRenderBinList())
-            collectCompositeMapRenderers(*child);
+            collectSpecialDrawables(*child);
         for (const osgUtil::RenderLeaf* leaf : bin.getRenderLeafList())
             collect(*leaf);
         for (const osgUtil::StateGraph* graph : bin.getStateGraphList())
             for (const osg::ref_ptr<osgUtil::RenderLeaf>& leaf : graph->_leaves)
                 collect(*leaf);
+    }
+
+    id<MTLRenderPipelineState> SceneRenderer::getRipplePipeline(const char* fragmentFunction)
+    {
+        const auto found = mRipplePipelines.find(fragmentFunction);
+        if (found != mRipplePipelines.end())
+            return found->second;
+
+        MTLRenderPipelineDescriptor* descriptor = [MTLRenderPipelineDescriptor new];
+        descriptor.label = @"Water ripples";
+        descriptor.vertexFunction = getShaderFunction(mLibrary, "rippleVertex");
+        descriptor.fragmentFunction = getShaderFunction(mLibrary, fragmentFunction);
+        descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
+
+        NSError* error = nil;
+        id<MTLRenderPipelineState> pipeline = [mDevice newRenderPipelineStateWithDescriptor:descriptor error:&error];
+        if (pipeline == nil)
+            throw std::runtime_error(
+                std::string("Failed to create ripple pipeline: ") + error.localizedDescription.UTF8String);
+        mRipplePipelines.emplace(fragmentFunction, pipeline);
+        return pipeline;
+    }
+
+    void SceneRenderer::renderRipples(
+        id<MTLCommandBuffer> commandBuffer, FrameAllocator& /*allocator*/, TextureCache& textures)
+    {
+        constexpr unsigned size = SceneUtil::RippleSimulation::sTextureSize;
+        for (const auto& [observer, simulation] : mRippleSimulations)
+        {
+            osg::ref_ptr<const osg::Drawable> drawable;
+            if (!observer.lock(drawable))
+                continue;
+            const SceneUtil::RippleSimulation::Frame& frame = simulation->getFrame(mFrameNumber);
+            if (frame.mPaused)
+                continue;
+
+            bool created[2] = { false, false };
+            const id<MTLTexture> targets[2] = {
+                textures.getRenderTarget(*simulation->getTexture(0), size, size, false, &created[0],
+                    MTLPixelFormatRGBA16Float),
+                textures.getRenderTarget(*simulation->getTexture(1), size, size, false, &created[1],
+                    MTLPixelFormatRGBA16Float),
+            };
+
+            RippleUniforms uniforms{};
+            const std::size_t count = std::min<std::size_t>(frame.mPositions.size(), std::size(uniforms.positions));
+            uniforms.params = simd_make_float4(frame.mOffset.x(), frame.mOffset.y(),
+                static_cast<float>(frame.mSimulationTime), static_cast<float>(count));
+            for (std::size_t i = 0; i < count; ++i)
+                uniforms.positions[i]
+                    = simd_make_float4(frame.mPositions[i].x(), frame.mPositions[i].y(), frame.mPositions[i].z(), 0.f);
+
+            // Stamp the ripples from texture 0 into texture 1, then step the waves from texture 1 back into texture
+            // 0. A new texture 0 starts flat.
+            const auto pass = [&](id<MTLTexture> target, id<MTLTexture> source, const char* function, bool clearSource) {
+                if (clearSource)
+                {
+                    MTLRenderPassDescriptor* clear = [MTLRenderPassDescriptor renderPassDescriptor];
+                    clear.colorAttachments[0].texture = source;
+                    clear.colorAttachments[0].loadAction = MTLLoadActionClear;
+                    clear.colorAttachments[0].storeAction = MTLStoreActionStore;
+                    clear.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+                    [[commandBuffer renderCommandEncoderWithDescriptor:clear] endEncoding];
+                }
+                MTLRenderPassDescriptor* descriptor = [MTLRenderPassDescriptor renderPassDescriptor];
+                descriptor.colorAttachments[0].texture = target;
+                descriptor.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+                descriptor.colorAttachments[0].storeAction = MTLStoreActionStore;
+                id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:descriptor];
+                encoder.label = @"Water ripples";
+                [encoder setRenderPipelineState:getRipplePipeline(function)];
+                [encoder setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
+                [encoder setFragmentTexture:source atIndex:0];
+                [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                [encoder endEncoding];
+            };
+            pass(targets[1], targets[0], "rippleBlobber", created[0]);
+            pass(targets[0], targets[1], "rippleSimulate", false);
+        }
+    }
+
+    std::optional<osg::Vec4f> SceneRenderer::getStageClipPlane(const osgUtil::RenderStage& stage)
+    {
+        // The CullVisitor registers a ClipNode's planes with the stage, with the model view matrix at the node.
+        const osgUtil::PositionalStateContainer* container = stage.getPositionalStateContainer();
+        if (container == nullptr)
+            return std::nullopt;
+        for (const auto& [attribute, matrix] :
+            const_cast<osgUtil::PositionalStateContainer*>(container)->getAttrMatrixList())
+        {
+            const auto* clipPlane = dynamic_cast<const osg::ClipPlane*>(attribute.get());
+            if (clipPlane == nullptr)
+                continue;
+            osg::Plane plane(clipPlane->getClipPlane());
+            if (matrix != nullptr)
+                plane.transform(*matrix);
+            return osg::Vec4f(plane.asVec4());
+        }
+        return std::nullopt;
     }
 
     void SceneRenderer::renderCompositeMaps(
@@ -443,10 +586,10 @@ namespace Metal
         id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
         encoder.label = @"Terrain composite map";
         [encoder setViewport:MTLViewport{ 0, 0, static_cast<double>(width), static_cast<double>(height), 0, 1 }];
-        // The Y flip mirrors the image, which reverses winding.
-        [encoder setFrontFacingWinding:MTLWindingClockwise];
 
         DrawContext context{ encoder, allocator, textures, sRenderTargetFormat, MTLPixelFormatInvalid };
+        // The Y flip mirrors the image, which reverses winding.
+        context.beginEncoder(encoder, MTLWindingClockwise);
 
         // The passes are quads already in clip space.
         const osg::Matrixd modelView;
@@ -582,10 +725,11 @@ namespace Metal
                                      1 }];
         else
             [encoder setViewport:MTLViewport{ 0, 0, static_cast<double>(width), static_cast<double>(height), 0, 1 }];
-        [encoder setFrontFacingWinding:MTLWindingClockwise];
 
         DrawContext context{ encoder, allocator, textures, sRenderTargetFormat, sRenderTargetDepthFormat };
         context.mFlipY = true;
+        context.beginEncoder(encoder, MTLWindingClockwise);
+        context.mClipPlane = getStageClipPlane(stage);
         drawBin(stage, context);
 
         [encoder endEncoding];
@@ -750,6 +894,9 @@ namespace Metal
                 case osg::StateAttribute::POINT:
                     applyAttribute<osg::Point>(state.mPoint, attribute, value.second);
                     break;
+                case osg::StateAttribute::FRONTFACE:
+                    applyAttribute<osg::FrontFace>(state.mFrontFace, attribute, value.second);
+                    break;
                 default:
                     break;
             }
@@ -767,6 +914,9 @@ namespace Metal
                     break;
                 case GL_CULL_FACE:
                     applyMode(state.mCullFaceMode, value);
+                    break;
+                case GL_CLIP_PLANE0:
+                    applyMode(state.mClipPlane0, value);
                     break;
                 default:
                     break;
@@ -831,6 +981,12 @@ namespace Metal
                 applyAttribute<osg::Uniform>(state.mAlpha, value.first.get(), value.second);
             else if (name == "actorFade")
                 applyAttribute<osg::Uniform>(state.mActorFade, value.first.get(), value.second);
+            else if (name == "nodePosition")
+                applyAttribute<osg::Uniform>(state.mNodePosition, value.first.get(), value.second);
+            else if (name == "playerPos")
+                applyAttribute<osg::Uniform>(state.mPlayerPosition, value.first.get(), value.second);
+            else if (name == "rainIntensity")
+                applyAttribute<osg::Uniform>(state.mRainIntensity, value.first.get(), value.second);
             else if (name == "pass")
                 applyAttribute<osg::Uniform>(state.mSkyPass, value.first.get(), value.second);
             else if (name == "diffuseColor")
@@ -969,8 +1125,9 @@ namespace Metal
         [constants setConstantValue:&key.mShaderMode type:MTLDataTypeInt atIndex:MetalFunctionConstantShaderMode];
         [constants setConstantValue:&key.mMaps type:MTLDataTypeUInt atIndex:MetalFunctionConstantMaps];
         [constants setConstantValue:&key.mUVChannels type:MTLDataTypeInt atIndex:MetalFunctionConstantUVChannels];
-        id<MTLFunction> function
-            = getShaderFunction(mLibrary, key.mPoints ? "worldPointVertex" : "worldVertex", constants);
+        id<MTLFunction> function = key.mShaderMode == MetalShaderModeWater
+            ? getShaderFunction(mLibrary, "waterVertex")
+            : getShaderFunction(mLibrary, key.mPoints ? "worldPointVertex" : "worldVertex", constants);
         mVertexFunctions.emplace(variant, function);
         return function;
     }
@@ -991,7 +1148,9 @@ namespace Metal
         [constants setConstantValue:&key.mPointLights type:MTLDataTypeBool atIndex:MetalFunctionConstantPointLights];
         [constants setConstantValue:&key.mMaps type:MTLDataTypeUInt atIndex:MetalFunctionConstantMaps];
         [constants setConstantValue:&key.mUVChannels type:MTLDataTypeInt atIndex:MetalFunctionConstantUVChannels];
-        id<MTLFunction> function = getShaderFunction(mLibrary, "worldFragment", constants);
+        id<MTLFunction> function = key.mShaderMode == MetalShaderModeWater
+            ? getShaderFunction(mLibrary, "waterFragment")
+            : getShaderFunction(mLibrary, "worldFragment", constants);
         mFragmentFunctions.emplace(variant, function);
         return function;
     }
@@ -1094,12 +1253,24 @@ namespace Metal
         if (drawable == nullptr || leaf._parent == nullptr || !leaf._modelview || !leaf._projection)
             return;
 
+        const ResolvedState& state = resolve(*leaf._parent);
+        if (context.mCaptureOpaque != nullptr && !context.mOpaqueCaptured
+            && getShaderKind(state.mProgram.mValue) == ShaderKind::Water)
+        {
+            // Water refracts the scene drawn so far. Copy it before the first water draw, then continue the pass.
+            [context.mEncoder popDebugGroup];
+            id<MTLRenderCommandEncoder> encoder = (*context.mCaptureOpaque)(context.mOpaqueColor, context.mOpaqueDepth);
+            context.beginEncoder(encoder, context.mWinding);
+            context.mOpaqueCaptured = true;
+            [context.mEncoder pushDebugGroup:@"Scene"];
+        }
+
         const osg::Matrixd projection = context.mFlipY ? *leaf._projection * sRenderTargetFlip : *leaf._projection;
         context.mProjection = leaf._projection.get();
         if (const osg::Geometry* geometry = drawable->asGeometry())
-            drawGeometry(*geometry, resolve(*leaf._parent), *leaf._modelview, projection, context);
+            drawGeometry(*geometry, state, *leaf._modelview, projection, context);
         else if (const auto* particles = dynamic_cast<const osgParticle::ParticleSystem*>(drawable))
-            drawParticles(*particles, resolve(*leaf._parent), *leaf._modelview, projection, context);
+            drawParticles(*particles, state, *leaf._modelview, projection, context);
     }
 
     bool SceneRenderer::prepareDraw(const ResolvedState& state, const MaterialBinding& binding,
@@ -1136,12 +1307,16 @@ namespace Metal
             pipelineKey.mDestinationAlpha = state.mBlendFunc.mValue->getDestinationAlpha();
         }
 
-        // Only draws that can reject fragments use a fragment variant that discards.
+        // Only draws that can reject fragments use a fragment variant that discards. The stage's ClipNode plane
+        // applies where GL_CLIP_PLANE0 is enabled, unless a portal plane takes its place.
+        const bool stageClip
+            = state.mClipPlane0.mEnabled && context.mClipPlane.has_value() && state.mPortalExitPlane.mValue == nullptr;
         pipelineKey.mAlphaTest = usesAlphaTest(state);
-        pipelineKey.mClipPlanes = usesClipPlanes(state, kind);
+        pipelineKey.mClipPlanes = usesClipPlanes(state, kind) || stageClip;
 
         pipelineKey.mShaderMode = kind == ShaderKind::Sky ? MetalShaderModeSky
             : kind == ShaderKind::Portal                  ? MetalShaderModePortal
+            : kind == ShaderKind::Water                   ? MetalShaderModeWater
                                                           : MetalShaderModeSurface;
         const bool lit = kind == ShaderKind::Lit || kind == ShaderKind::Terrain;
         pipelineKey.mLit = lit;
@@ -1187,6 +1362,22 @@ namespace Metal
         {
             [context.mEncoder setCullMode:cullMode];
             context.mBoundCullMode = cullMode;
+        }
+
+        // Mirrored views, such as water reflections, flip the front face.
+        MTLWinding winding = context.mWinding;
+        if (state.mFrontFace.mValue != nullptr && state.mFrontFace.mValue->getMode() == osg::FrontFace::CLOCKWISE)
+            winding = winding == MTLWindingClockwise ? MTLWindingCounterClockwise : MTLWindingClockwise;
+        if (winding != context.mBoundWinding)
+        {
+            [context.mEncoder setFrontFacingWinding:winding];
+            context.mBoundWinding = winding;
+        }
+
+        if (kind == ShaderKind::Water)
+        {
+            bindWater(state, modelView, projection, context);
+            return true;
         }
 
         DrawUniforms uniforms{};
@@ -1294,20 +1485,15 @@ namespace Metal
 
         uniforms.mFlags[0] = static_cast<std::int32_t>(colorMode);
         uniforms.mFlags[2] = diffuseTexture != nil ? 1 : 0;
-        uniforms.mFlags[3] = lit || kind == ShaderKind::Water ? 1 : 0;
+        uniforms.mFlags[3] = lit ? 1 : 0;
         uniforms.mFlags2[0] = blendTexture != nil && usesBlendMap ? 1 : 0;
         uniforms.mFlags2[2] = kind == ShaderKind::TerrainComposite ? 1 : 0;
         if (kind != ShaderKind::Sky && state.mPortalExitPlane.mValue != nullptr)
             state.mPortalExitPlane.mValue->get(uniforms.mPortalExitPlane);
         if (state.mPortalBodyPlane.mValue != nullptr)
             state.mPortalBodyPlane.mValue->get(uniforms.mPortalBodyPlane);
-
-        if (kind == ShaderKind::Water)
-        {
-            uniforms.mMaterialDiffuse = sWaterColor;
-            uniforms.mFlags[0] = 0;
-            uniforms.mFlags[2] = 0;
-        }
+        if (stageClip)
+            uniforms.mPortalExitPlane = *context.mClipPlane;
 
         [context.mEncoder setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:0];
         [context.mEncoder setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
@@ -1346,6 +1532,89 @@ namespace Metal
         if (pipelineKey.mMaps != 0)
             bindMaterialMaps(state, binding, mapChannels, context);
         return true;
+    }
+
+    void SceneRenderer::bindWater(const ResolvedState& state, const osg::Matrixd& modelView,
+        const osg::Matrixd& projection, DrawContext& context)
+    {
+        WaterUniforms uniforms{};
+        const auto toSimd = [](const osg::Matrixf& matrix) {
+            simd_float4x4 result;
+            std::memcpy(&result, matrix.ptr(), sizeof(result));
+            return result;
+        };
+        const auto toSimd4 = [](const osg::Vec4f& v) { return simd_make_float4(v.x(), v.y(), v.z(), v.w()); };
+        uniforms.modelView = toSimd(osg::Matrixf(modelView));
+        uniforms.modelViewProjection = toSimd(osg::Matrixf(modelView * reverseDepthProjection(projection)));
+
+        osg::Vec3f nodePosition;
+        if (state.mNodePosition.mValue != nullptr)
+            state.mNodePosition.mValue->get(nodePosition);
+        uniforms.nodePosition = simd_make_float4(
+            nodePosition.x(), nodePosition.y(), nodePosition.z(), static_cast<float>(mSimulationTime));
+        osg::Vec3f playerPosition;
+        float rainIntensity = 0.f;
+        if (state.mPlayerPosition.mValue != nullptr)
+            state.mPlayerPosition.mValue->get(playerPosition);
+        if (state.mRainIntensity.mValue != nullptr)
+            state.mRainIntensity.mValue->get(rainIntensity);
+        uniforms.playerPosition = simd_make_float4(playerPosition.x(), playerPosition.y(), playerPosition.z(), rainIntensity);
+
+        // The shader works in the water's model space, as water.frag does with gl_ModelViewMatrixInverse.
+        double fovy = 0, aspectRatio = 0, near = 1, far = 100000;
+        if (context.mProjection != nullptr)
+            context.mProjection->getPerspective(fovy, aspectRatio, near, far);
+        const osg::Matrixd inverseModelView = osg::Matrixd::inverse(modelView);
+        const osg::Vec3f camera = osg::Vec3d() * inverseModelView;
+        uniforms.cameraPosition = simd_make_float4(camera.x(), camera.y(), camera.z(), static_cast<float>(near));
+        osg::Vec4f sunPosition = mFrame.mSunDirection;
+        if (state.mSunPosition.mValue != nullptr)
+            state.mSunPosition.mValue->get(sunPosition);
+        osg::Vec3f sunDirection = osg::Matrixd::transform3x3(
+            osg::Vec3d(sunPosition.x(), sunPosition.y(), sunPosition.z()), inverseModelView);
+        sunDirection.normalize();
+        uniforms.sunDirection
+            = simd_make_float4(sunDirection.x(), sunDirection.y(), sunDirection.z(), static_cast<float>(far));
+
+        osg::Vec4f sunSpecular;
+        osg::Vec4f sunAmbient = mFrame.mSunAmbient;
+        if (state.mSunSpecular.mValue != nullptr)
+            state.mSunSpecular.mValue->get(sunSpecular);
+        if (state.mSunAmbient.mValue != nullptr)
+            state.mSunAmbient.mValue->get(sunAmbient);
+        uniforms.sunSpecular = toSimd4(sunSpecular);
+        uniforms.sunAmbient = toSimd4(sunAmbient);
+        uniforms.fogColor = toSimd4(mFrame.mFogColor);
+        uniforms.fogRange = toSimd4(mFrame.mFogRange);
+
+        const bool hasOpaque = context.mOpaqueColor != nil && context.mOpaqueDepth != nil;
+        uniforms.rippleParams = simd_make_float4(static_cast<float>(SceneUtil::RippleSimulation::sTextureSize),
+            SceneUtil::RippleSimulation::sWorldScale,
+            hasOpaque ? static_cast<float>(context.mOpaqueColor.width) : 1.f,
+            hasOpaque ? static_cast<float>(context.mOpaqueColor.height) : 1.f);
+        uniforms.flags = simd_make_int4(hasOpaque ? 1 : 0, Settings::water().mSunlightScattering ? 1 : 0,
+            Settings::water().mWobblyShores ? 1 : 0, std::clamp(Settings::water().mRainRippleDetail.get(), 0, 2));
+
+        [context.mEncoder setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:0];
+        [context.mEncoder setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
+
+        // The water state set has the normal map on unit 0, the reflection on unit 1 and the ripples on unit 4.
+        const auto textureOf = [&](std::size_t unit) -> id<MTLTexture> {
+            osg::Texture* texture = const_cast<osg::Texture*>(state.mTextures[unit].mValue);
+            id<MTLTexture> result = texture != nullptr ? context.mTextures.getTexture(*texture) : nil;
+            return result != nil ? result : context.mTextures.getFallbackTexture();
+        };
+        osg::Texture* normalMap = const_cast<osg::Texture*>(state.mTextures[0].mValue);
+        [context.mEncoder setFragmentTexture:textureOf(0) atIndex:MetalWaterTextureNormalMap];
+        [context.mEncoder setFragmentSamplerState:normalMap != nullptr ? context.mTextures.getSampler(*normalMap)
+                                                                        : context.mTextures.getFallbackSampler()
+                                          atIndex:MetalWaterTextureNormalMap];
+        [context.mEncoder setFragmentTexture:textureOf(1) atIndex:MetalWaterTextureReflection];
+        [context.mEncoder setFragmentTexture:textureOf(4) atIndex:MetalWaterTextureRipples];
+        [context.mEncoder setFragmentTexture:hasOpaque ? context.mOpaqueColor : context.mTextures.getFallbackTexture()
+                                     atIndex:MetalWaterTextureOpaqueColor];
+        [context.mEncoder setFragmentTexture:hasOpaque ? context.mOpaqueDepth : mFallbackDepth
+                                     atIndex:MetalWaterTextureOpaqueDepth];
     }
 
     void SceneRenderer::bindMaterialMaps(const ResolvedState& state, const MaterialBinding& binding,

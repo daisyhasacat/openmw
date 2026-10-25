@@ -5,8 +5,11 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
+#include <optional>
+#include <string>
 #include <tuple>
 #include <unordered_map>
 #include <vector>
@@ -30,6 +33,7 @@ namespace osg
     class CullFace;
     class AlphaFunc;
     class ColorMask;
+    class FrontFace;
     class Point;
     class Uniform;
 }
@@ -56,6 +60,7 @@ namespace osgViewer
 namespace SceneUtil
 {
     class Material;
+    class RippleSimulation;
     class TextureType;
     class ViewPointLights;
 }
@@ -85,7 +90,11 @@ namespace Metal
         void cull(osgViewer::Viewer& viewer);
 
         /// Sets this frame's lighting and fog. viewMatrix is the main camera's.
-        void beginFrame(unsigned frameNumber, const SceneEnvironment& environment, const osg::Matrixd& viewMatrix);
+        void beginFrame(unsigned frameNumber, double simulationTime, const SceneEnvironment& environment,
+            const osg::Matrixd& viewMatrix);
+
+        /// Advances the water ripple simulations culled this frame. Call before draw.
+        void renderRipples(id<MTLCommandBuffer> commandBuffer, FrameAllocator& allocator, TextureCache& textures);
 
         /// Renders the terrain composite maps due this frame, each in its own render pass. Call before draw.
         void renderCompositeMaps(id<MTLCommandBuffer> commandBuffer, FrameAllocator& allocator, TextureCache& textures);
@@ -94,8 +103,15 @@ namespace Metal
         void renderPreRenderStages(
             id<MTLCommandBuffer> commandBuffer, FrameAllocator& allocator, TextureCache& textures);
 
-        /// Draws the culled scene. Returns the number of draw calls issued.
-        unsigned draw(id<MTLRenderCommandEncoder> encoder, FrameAllocator& allocator, TextureCache& textures);
+        /// Ends the scene's render pass, copies its color and depth into color and depth, and returns an encoder that
+        /// continues the pass. Shader water samples the copies as the scene before transparent geometry.
+        using OpaqueCapture
+            = std::function<id<MTLRenderCommandEncoder>(__strong id<MTLTexture>& color, __strong id<MTLTexture>& depth)>;
+
+        /// Draws the culled scene. Returns the number of draw calls issued. The scene's pass is split with
+        /// captureOpaque, if given, before the first shader water draw; encoder is then the continuing encoder.
+        unsigned draw(__strong id<MTLRenderCommandEncoder>& encoder, FrameAllocator& allocator, TextureCache& textures,
+            const OpaqueCapture& captureOpaque = {});
 
         std::size_t getNumPipelines() const { return mPipelines.size(); }
 
@@ -156,6 +172,7 @@ namespace Metal
             Slot<osg::CullFace> mCullFace;
             Slot<osg::AlphaFunc> mAlphaFunc;
             Slot<osg::ColorMask> mColorMask;
+            Slot<osg::FrontFace> mFrontFace;
             Slot<osg::Point> mPoint;
             Slot<osg::Uniform> mSkyPass;
             Slot<osg::Uniform> mSkyColor;
@@ -176,6 +193,10 @@ namespace Metal
             // Animation fading and transparency
             Slot<osg::Uniform> mAlpha;
             Slot<osg::Uniform> mActorFade;
+            // Shader water
+            Slot<osg::Uniform> mNodePosition;
+            Slot<osg::Uniform> mPlayerPosition;
+            Slot<osg::Uniform> mRainIntensity;
             // Read to honor SceneUtil::disableFog
             Slot<osg::Uniform> mFogEnd;
             // From the StateSet user data a LightManager pushes
@@ -183,6 +204,8 @@ namespace Metal
             ModeSlot mBlend;
             ModeSlot mDepthTest;
             ModeSlot mCullFaceMode;
+            // Clipping by the render stage's osg::ClipNode plane, as for water reflections
+            ModeSlot mClipPlane0;
             // Derived from the above once the whole path is applied
             MaterialBinding mBinding;
         };
@@ -258,8 +281,15 @@ namespace Metal
             const osg::RefMatrix& projection, bool flipY, FrameAllocator& allocator);
         id<MTLDepthStencilState> getDepthState(unsigned function, bool write);
 
-        void collectCompositeMapRenderers(const osgUtil::RenderStage& stage);
-        void collectCompositeMapRenderers(const osgUtil::RenderBin& bin);
+        /// Finds the drawables the renderer runs itself: terrain composite maps and ripple simulations.
+        void collectSpecialDrawables(const osgUtil::RenderStage& stage);
+        void collectSpecialDrawables(const osgUtil::RenderBin& bin);
+        /// The eye-space plane of the stage's first osg::ClipNode plane, if any.
+        static std::optional<osg::Vec4f> getStageClipPlane(const osgUtil::RenderStage& stage);
+        id<MTLRenderPipelineState> getRipplePipeline(const char* fragmentFunction);
+        /// Sets the uniforms and textures of a shader water draw.
+        void bindWater(const ResolvedState& state, const osg::Matrixd& modelView, const osg::Matrixd& projection,
+            DrawContext& context);
         void renderCompositeMap(Terrain::CompositeMap& compositeMap, id<MTLCommandBuffer> commandBuffer,
             FrameAllocator& allocator, TextureCache& textures);
 
@@ -301,6 +331,13 @@ namespace Metal
         FrameParameters mFrame;
         std::unique_ptr<GeometryCache> mGeometry;
         std::vector<osg::observer_ptr<const Terrain::CompositeMapRenderer>> mCompositeMapRenderers;
+        std::vector<std::pair<osg::observer_ptr<const osg::Drawable>, const SceneUtil::RippleSimulation*>>
+            mRippleSimulations;
+        std::map<std::string, id<MTLRenderPipelineState>> mRipplePipelines;
+        // Bound in place of the opaque depth copy where shader water has none
+        id<MTLTexture> mFallbackDepth;
+        unsigned mFrameNumber = 0;
+        double mSimulationTime = 0;
         std::unordered_map<const osgUtil::StateGraph*, ResolvedState> mResolvedStates;
         // Rebuilt every frame
         std::map<std::tuple<const SceneUtil::ViewPointLights*, const osg::RefMatrix*, bool>, LightClusters>

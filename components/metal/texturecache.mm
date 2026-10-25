@@ -282,12 +282,13 @@ namespace Metal
         return sampler;
     }
 
-    id<MTLTexture> TextureCache::getRenderTarget(
-        const osg::Object& attachment, unsigned width, unsigned height, bool mipmapped, bool* created)
+    id<MTLTexture> TextureCache::getRenderTarget(const osg::Object& attachment, unsigned width, unsigned height,
+        bool mipmapped, bool* created, MTLPixelFormat format)
     {
         RenderTarget& target = mRenderTargets[&attachment];
         const bool reuse = target.mSource.get() == &attachment && target.mTexture != nil
-            && target.mTexture.width == width && target.mTexture.height == height;
+            && target.mTexture.width == width && target.mTexture.height == height
+            && target.mTexture.pixelFormat == format;
         if (created != nullptr)
             *created = !reuse;
         if (reuse)
@@ -298,7 +299,7 @@ namespace Metal
             while ((std::max(width, height) >> levels) > 0)
                 ++levels;
 
-        MTLTextureDescriptor* descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+        MTLTextureDescriptor* descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
                                                                                               width:width
                                                                                              height:height
                                                                                           mipmapped:NO];

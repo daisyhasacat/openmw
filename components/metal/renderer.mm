@@ -16,6 +16,8 @@
 
 #include <osgViewer/Viewer>
 
+#include <components/settings/values.hpp>
+
 #include "frameallocator.hpp"
 #include "guirenderer.hpp"
 #include "sceneenvironment.hpp"
@@ -89,6 +91,11 @@ namespace Metal
         std::unique_ptr<SceneRenderer> mScene;
         SceneEnvironment mEnvironment;
         id<MTLTexture> mDepthTexture = nil;
+        // With shader water the depth is kept past the first part of the pass; otherwise it is memoryless.
+        bool mDepthStored = false;
+        // The scene before shader water, which refracts it
+        id<MTLTexture> mOpaqueColor = nil;
+        id<MTLTexture> mOpaqueDepth = nil;
 
         FrameStatistics mStatistics;
         // Written by command buffer completion handlers, which run on another thread.
@@ -199,17 +206,22 @@ namespace Metal
             if (!CGSizeEqualToSize(impl.mLayer.drawableSize, drawableSize))
                 impl.mLayer.drawableSize = drawableSize;
 
+            // Shader water samples copies of the scene's color and depth, taken partway through the pass.
+            const bool shaderWater = Settings::water().mShader;
+            if (shaderWater)
+                impl.mLayer.framebufferOnly = NO;
             if (impl.mDepthTexture == nil || impl.mDepthTexture.width != static_cast<NSUInteger>(size.x())
-                || impl.mDepthTexture.height != static_cast<NSUInteger>(size.y()))
+                || impl.mDepthTexture.height != static_cast<NSUInteger>(size.y()) || impl.mDepthStored != shaderWater)
             {
                 MTLTextureDescriptor* descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:sDepthFormat
                                                                                                       width:size.x()
                                                                                                      height:size.y()
                                                                                                   mipmapped:NO];
                 descriptor.usage = MTLTextureUsageRenderTarget;
-                descriptor.storageMode = MTLStorageModeMemoryless;
+                descriptor.storageMode = shaderWater ? MTLStorageModePrivate : MTLStorageModeMemoryless;
                 impl.mDepthTexture = [impl.mDevice newTextureWithDescriptor:descriptor];
                 impl.mDepthTexture.label = @"Depth";
+                impl.mDepthStored = shaderWater;
             }
 
             // Culling needs no GPU resources, so do it before waiting for a frame slot.
@@ -235,9 +247,10 @@ namespace Metal
             id<MTLCommandBuffer> commandBuffer = [impl.mQueue commandBuffer];
             commandBuffer.label = @"Frame";
 
-            impl.mScene->beginFrame(
-                viewer.getFrameStamp()->getFrameNumber(), impl.mEnvironment, viewer.getCamera()->getViewMatrix());
+            impl.mScene->beginFrame(viewer.getFrameStamp()->getFrameNumber(),
+                viewer.getFrameStamp()->getSimulationTime(), impl.mEnvironment, viewer.getCamera()->getViewMatrix());
             impl.mScene->renderCompositeMaps(commandBuffer, *impl.mAllocator, *impl.mTextures);
+            impl.mScene->renderRipples(commandBuffer, *impl.mAllocator, *impl.mTextures);
             impl.mScene->renderPreRenderStages(commandBuffer, *impl.mAllocator, *impl.mTextures);
 
             osg::Camera* camera = viewer.getCamera();
@@ -250,7 +263,7 @@ namespace Metal
                 = MTLClearColorMake(clearColor.r(), clearColor.g(), clearColor.b(), 1.0);
             pass.depthAttachment.texture = impl.mDepthTexture;
             pass.depthAttachment.loadAction = MTLLoadActionClear;
-            pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+            pass.depthAttachment.storeAction = shaderWater ? MTLStoreActionStore : MTLStoreActionDontCare;
             pass.depthAttachment.clearDepth = 1.0 - camera->getClearDepth();
 
             // Drawables vended before framebufferOnly was cleared cannot be read; those requests wait a frame.
@@ -259,7 +272,44 @@ namespace Metal
 
             id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
             [encoder setViewport:viewport];
-            impl.mStatistics.mDrawCalls = impl.mScene->draw(encoder, *impl.mAllocator, *impl.mTextures);
+
+            SceneRenderer::OpaqueCapture captureOpaque;
+            if (shaderWater && readable)
+                captureOpaque = [&](__strong id<MTLTexture>& color, __strong id<MTLTexture>& depth) {
+                    [encoder endEncoding];
+                    const auto makeCopyTarget = [&](__strong id<MTLTexture>& target, MTLPixelFormat format,
+                                                    NSString* label) {
+                        if (target != nil && target.width == drawable.texture.width
+                            && target.height == drawable.texture.height && target.pixelFormat == format)
+                            return;
+                        MTLTextureDescriptor* descriptor =
+                            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
+                                                                               width:drawable.texture.width
+                                                                              height:drawable.texture.height
+                                                                           mipmapped:NO];
+                        descriptor.usage = MTLTextureUsageShaderRead;
+                        descriptor.storageMode = MTLStorageModePrivate;
+                        target = [impl.mDevice newTextureWithDescriptor:descriptor];
+                        target.label = label;
+                    };
+                    makeCopyTarget(impl.mOpaqueColor, drawable.texture.pixelFormat, @"Opaque scene color");
+                    makeCopyTarget(impl.mOpaqueDepth, sDepthFormat, @"Opaque scene depth");
+
+                    id<MTLBlitCommandEncoder> blit = [commandBuffer blitCommandEncoder];
+                    [blit copyFromTexture:drawable.texture toTexture:impl.mOpaqueColor];
+                    [blit copyFromTexture:impl.mDepthTexture toTexture:impl.mOpaqueDepth];
+                    [blit endEncoding];
+
+                    pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
+                    pass.depthAttachment.loadAction = MTLLoadActionLoad;
+                    id<MTLRenderCommandEncoder> next = [commandBuffer renderCommandEncoderWithDescriptor:pass];
+                    [next setViewport:viewport];
+                    color = impl.mOpaqueColor;
+                    depth = impl.mOpaqueDepth;
+                    return next;
+                };
+            impl.mStatistics.mDrawCalls
+                = impl.mScene->draw(encoder, *impl.mAllocator, *impl.mTextures, captureOpaque);
             if (readable && !impl.mSceneCaptureRequests.empty())
             {
                 // Read the scene back before the GUI covers it, then draw the GUI over it in a second pass.
