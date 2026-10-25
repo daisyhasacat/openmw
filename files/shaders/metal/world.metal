@@ -4,8 +4,8 @@
 
 using namespace metal;
 
-// The sun, clustered point lights, fog, a diffuse texture and the sky passes. Specular lighting, normal maps and the
-// water shader are not ported yet.
+// Objects, terrain and the sky, as files/shaders/compatibility/objects.frag, terrain.frag and sky.frag do: the sun and
+// clustered point lights with specular highlights, fog, and the material maps. The water shader is not ported yet.
 
 // Each pipeline specializes these, so a variant carries only the work its draws need. Without alpha testing or
 // portal clipping, a draw never discards, and the GPU keeps hidden surface removal and early depth testing for it.
@@ -14,33 +14,74 @@ constant bool sClipPlanes [[function_constant(MetalFunctionConstantClipPlanes)]]
 constant int sShaderMode [[function_constant(MetalFunctionConstantShaderMode)]];
 constant bool sLit [[function_constant(MetalFunctionConstantLit)]];
 constant bool sPointLights [[function_constant(MetalFunctionConstantPointLights)]];
+constant uint sMaps [[function_constant(MetalFunctionConstantMaps)]];
+constant int sUVChannels [[function_constant(MetalFunctionConstantUVChannels)]];
+
+constant bool sDark = (sMaps & MetalMapDark) != 0;
+constant bool sDetail = (sMaps & MetalMapDetail) != 0;
+constant bool sDecal = (sMaps & MetalMapDecal) != 0;
+constant bool sEmissive = (sMaps & MetalMapEmissive) != 0;
+constant bool sNormal = (sMaps & MetalMapNormal) != 0;
+constant bool sBump = (sMaps & MetalMapBump) != 0;
+constant bool sSpecular = (sMaps & MetalMapSpecular) != 0;
+constant bool sGloss = (sMaps & MetalMapGloss) != 0;
+constant bool sEnv = (sMaps & MetalMapEnv) != 0;
+constant bool sNormalHeight = sNormal && (sMaps & MetalMapNormalHeight) != 0;
+constant bool sReconstructNormalZ = (sMaps & MetalMapReconstructNormalZ) != 0;
+constant bool sPreLightEnv = (sMaps & MetalMapPreLightEnv) != 0;
+// With a normal map, the environment map coordinates come from the per-pixel normal instead.
+constant bool sEnvFromVertex = sEnv && !sNormal;
+constant bool sMapCoords = sDark || sDetail || sDecal || sEmissive || sNormal || sBump || sSpecular || sGloss;
+constant bool sTexCoord2 = sUVChannels > 2;
+constant bool sTexCoord3 = sUVChannels > 3;
 
 struct WorldVertexIn
 {
     float3 position [[attribute(0)]];
     float3 normal [[attribute(1)]];
     float4 color [[attribute(2)]];
+    // Texture coordinate channels. Channel 1 is the second texture coordinate set, or the first one again when a mesh
+    // has only one.
     float2 texCoord [[attribute(3)]];
-    // The second texture coordinate set, or the first one again when a mesh has only one
     float2 texCoord1 [[attribute(4)]];
+    float2 texCoord2 [[attribute(5), function_constant(sTexCoord2)]];
+    float2 texCoord3 [[attribute(6), function_constant(sTexCoord3)]];
+    // xyz: object-space tangent, w: bitangent sign, as osgUtil::TangentSpaceGenerator writes them
+    float4 tangent [[attribute(7), function_constant(sNormal)]];
 };
+
+// Shared by WorldVertexOut and WorldPointVertexOut
+#define WORLD_VERTEX_OUT_MEMBERS                                                                                       \
+    float4 position [[position]];                                                                                      \
+    float2 texCoord;                                                                                                   \
+    float4 color;                                                                                                      \
+    float3 viewNormal;                                                                                                 \
+    float3 viewPosition;                                                                                               \
+    float2 blendMapTexCoord;                                                                                           \
+    /* The clip position before any depth adjustment, for screen-space lookups */                                      \
+    float4 clipPosition;                                                                                               \
+    float2 darkUV [[function_constant(sDark)]];                                                                        \
+    float2 detailUV [[function_constant(sDetail)]];                                                                    \
+    float2 decalUV [[function_constant(sDecal)]];                                                                      \
+    float2 emissiveUV [[function_constant(sEmissive)]];                                                                \
+    float2 normalUV [[function_constant(sNormal)]];                                                                    \
+    float2 bumpUV [[function_constant(sBump)]];                                                                        \
+    float2 specularUV [[function_constant(sSpecular)]];                                                                \
+    float2 glossUV [[function_constant(sGloss)]];                                                                      \
+    float2 envUV [[function_constant(sEnvFromVertex)]];                                                                \
+    /* xyz: view-space tangent, w: bitangent sign */                                                                   \
+    float4 viewTangent [[function_constant(sNormal)]];
 
 struct WorldVertexOut
 {
-    float4 position [[position]];
-    float2 texCoord;
-    float4 color;
-    float3 viewNormal;
-    float3 viewPosition;
-    float2 blendMapTexCoord;
-    // The clip position before any depth adjustment, for screen-space lookups
-    float4 clipPosition;
+    WORLD_VERTEX_OUT_MEMBERS
 };
 
 constant int ColorMode_Emission = 1;
 constant int ColorMode_AmbientAndDiffuse = 2;
 constant int ColorMode_Ambient = 3;
 constant int ColorMode_Diffuse = 4;
+constant int ColorMode_Specular = 5;
 
 constant int PASS_ATMOSPHERE = 0;
 constant int PASS_ATMOSPHERE_NIGHT = 1;
@@ -48,6 +89,37 @@ constant int PASS_CLOUDS = 2;
 constant int PASS_MOON = 3;
 constant int PASS_SUN = 4;
 constant int PASS_SUNGLARE = 6;
+
+// From lib/material/parallax.glsl
+constant float PARALLAX_SCALE = 0.04;
+constant float PARALLAX_BIAS = -0.02;
+
+static float2 texCoordChannel(WorldVertexIn in, int channel)
+{
+    if (sTexCoord3 && channel == 3)
+        return in.texCoord3;
+    if (sTexCoord2 && channel == 2)
+        return in.texCoord2;
+    if (channel == 1)
+        return in.texCoord1;
+    return in.texCoord;
+}
+
+static float2 mapCoord(WorldVertexIn in, constant MapUniforms& maps, int slot)
+{
+    const float4 row0 = maps.transforms[slot * 2];
+    const float4 row1 = maps.transforms[slot * 2 + 1];
+    const float3 uv = float3(texCoordChannel(in, int(row0.w)), 1.0);
+    return float2(dot(row0.xyz, uv), dot(row1.xyz, uv));
+}
+
+// Sphere map coordinates, as objects.vert generates them
+static float2 sphereMapCoord(float3 viewDirection, float3 viewNormal)
+{
+    const float3 r = reflect(viewDirection, viewNormal);
+    const float m = 2.0 * sqrt(r.x * r.x + r.y * r.y + (r.z + 1.0) * (r.z + 1.0));
+    return float2(r.x / m + 0.5, r.y / m + 0.5);
+}
 
 static WorldVertexOut transformVertex(WorldVertexIn in, constant DrawUniforms& u)
 {
@@ -63,29 +135,52 @@ static WorldVertexOut transformVertex(WorldVertexIn in, constant DrawUniforms& u
     out.color = in.color;
     out.viewNormal = (u.modelView * float4(in.normal, 0.0)).xyz;
     out.viewPosition = (u.modelView * float4(in.position, 1.0)).xyz;
+    if (sNormal)
+        out.viewTangent = float4((u.modelView * float4(in.tangent.xyz, 0.0)).xyz, in.tangent.w);
+    if (sEnvFromVertex)
+        out.envUV = sphereMapCoord(normalize(out.viewPosition), normalize(out.viewNormal));
     return out;
 }
 
-vertex WorldVertexOut worldVertex(WorldVertexIn in [[stage_in]], constant DrawUniforms& u [[buffer(0)]])
+#define SET_MAP_COORDS(out, in, maps)                                                                                  \
+    if (sDark)                                                                                                         \
+        out.darkUV = mapCoord(in, maps, MetalMapSlotDark);                                                             \
+    if (sDetail)                                                                                                       \
+        out.detailUV = mapCoord(in, maps, MetalMapSlotDetail);                                                         \
+    if (sDecal)                                                                                                        \
+        out.decalUV = mapCoord(in, maps, MetalMapSlotDecal);                                                           \
+    if (sEmissive)                                                                                                     \
+        out.emissiveUV = mapCoord(in, maps, MetalMapSlotEmissive);                                                     \
+    if (sNormal)                                                                                                       \
+        out.normalUV = mapCoord(in, maps, MetalMapSlotNormal);                                                         \
+    if (sBump)                                                                                                         \
+        out.bumpUV = mapCoord(in, maps, MetalMapSlotBump);                                                             \
+    if (sSpecular)                                                                                                     \
+        out.specularUV = mapCoord(in, maps, MetalMapSlotSpecular);                                                     \
+    if (sGloss)                                                                                                        \
+        out.glossUV = mapCoord(in, maps, MetalMapSlotGloss);
+
+vertex WorldVertexOut worldVertex(WorldVertexIn in [[stage_in]], constant DrawUniforms& u [[buffer(0)]],
+    constant MapUniforms& maps [[buffer(MetalMaterialBufferMaps), function_constant(sMapCoords)]])
 {
-    return transformVertex(in, u);
+    WorldVertexOut out = transformVertex(in, u);
+    if (sMapCoords)
+    {
+        SET_MAP_COORDS(out, in, maps)
+    }
+    return out;
 }
 
 // For geometry with point primitives, which need a size. The fragment shader reads the members it shares with
 // WorldVertexOut.
 struct WorldPointVertexOut
 {
-    float4 position [[position]];
-    float2 texCoord;
-    float4 color;
-    float3 viewNormal;
-    float3 viewPosition;
-    float2 blendMapTexCoord;
-    float4 clipPosition;
+    WORLD_VERTEX_OUT_MEMBERS
     float pointSize [[point_size]];
 };
 
-vertex WorldPointVertexOut worldPointVertex(WorldVertexIn in [[stage_in]], constant DrawUniforms& u [[buffer(0)]])
+vertex WorldPointVertexOut worldPointVertex(WorldVertexIn in [[stage_in]], constant DrawUniforms& u [[buffer(0)]],
+    constant MapUniforms& maps [[buffer(MetalMaterialBufferMaps), function_constant(sMapCoords)]])
 {
     const WorldVertexOut vertexOut = transformVertex(in, u);
     WorldPointVertexOut out;
@@ -96,6 +191,14 @@ vertex WorldPointVertexOut worldPointVertex(WorldVertexIn in [[stage_in]], const
     out.viewPosition = vertexOut.viewPosition;
     out.blendMapTexCoord = vertexOut.blendMapTexCoord;
     out.clipPosition = vertexOut.clipPosition;
+    if (sNormal)
+        out.viewTangent = vertexOut.viewTangent;
+    if (sEnvFromVertex)
+        out.envUV = vertexOut.envUV;
+    if (sMapCoords)
+    {
+        SET_MAP_COORDS(out, in, maps)
+    }
     out.pointSize = u.materialParams.y;
     return out;
 }
@@ -177,11 +280,26 @@ static float fadeCurve(float x)
     return 1.0 - x * x;
 }
 
+static float specularIntensity(float3 viewNormal, float3 viewDirection, float shininess, float3 lightDirection)
+{
+    if (dot(viewNormal, lightDirection) <= 0.0)
+        return 0.0;
+    const float3 halfVector = normalize(lightDirection - viewDirection);
+    return pow(max(dot(viewNormal, halfVector), 0.0), shininess);
+}
+
+struct Lighting
+{
+    float3 diffuse;
+    float3 ambient;
+    float3 specular;
+};
+
 // Adds the clustered point lights reaching this fragment, as calcPointLighting in lib/light/util.glsl does with
 // clustered lighting enabled.
-static void addPointLights(WorldVertexOut in, float3 viewNormal, constant ClusterUniforms& clusters,
-    device const MetalPointLight* lights, device const uint2* grid, device const uint* indices,
-    thread float3& diffuseLight, thread float3& ambientLight)
+static void addPointLights(WorldVertexOut in, float3 viewNormal, float3 viewDirection, float shininess,
+    constant ClusterUniforms& clusters, device const MetalPointLight* lights, device const uint2* grid,
+    device const uint* indices, thread Lighting& lighting)
 {
     const float near = clusters.depthParams.x;
     const float far = clusters.depthParams.y;
@@ -210,16 +328,40 @@ static void addPointLights(WorldVertexOut in, float3 viewNormal, constant Cluste
         attenuation *= 1.0 - fadeCurve((distance / light.radius - 0.75) / 0.25);
         attenuation *= 1.0 - fadeCurve((depth - (far - light.radius)) / light.radius);
 
-        const float lambert = max(dot(viewNormal, toLight / distance), 0.0);
-        diffuseLight += light.diffuse.rgb * lambert * attenuation;
-        ambientLight += light.ambient.rgb * attenuation;
+        const float3 lightDirection = toLight / distance;
+        lighting.diffuse += light.diffuse.rgb * max(dot(viewNormal, lightDirection), 0.0) * attenuation;
+        lighting.ambient += light.ambient.rgb * attenuation;
+        lighting.specular
+            += light.specular.rgb * specularIntensity(viewNormal, viewDirection, shininess, lightDirection) * attenuation;
     }
 }
 
 fragment float4 worldFragment(WorldVertexOut in [[stage_in]], constant DrawUniforms& u [[buffer(0)]],
-    texture2d<float> diffuseMap [[texture(0)]], sampler diffuseSampler [[sampler(0)]],
-    // The terrain blend map, the global map's alpha map, or the moon's mask on the sky
-    texture2d<float> blendMap [[texture(1)]], sampler blendSampler [[sampler(1)]],
+    texture2d<float> diffuseMap [[texture(MetalTextureDiffuse)]],
+    sampler diffuseSampler [[sampler(MetalTextureDiffuse)]],
+    texture2d<float> blendMap [[texture(MetalTextureBlendMap)]],
+    sampler blendSampler [[sampler(MetalTextureBlendMap)]],
+    texture2d<float> darkMap [[texture(MetalTextureFirstMap + MetalMapSlotDark), function_constant(sDark)]],
+    sampler darkSampler [[sampler(MetalTextureFirstMap + MetalMapSlotDark), function_constant(sDark)]],
+    texture2d<float> detailMap [[texture(MetalTextureFirstMap + MetalMapSlotDetail), function_constant(sDetail)]],
+    sampler detailSampler [[sampler(MetalTextureFirstMap + MetalMapSlotDetail), function_constant(sDetail)]],
+    texture2d<float> decalMap [[texture(MetalTextureFirstMap + MetalMapSlotDecal), function_constant(sDecal)]],
+    sampler decalSampler [[sampler(MetalTextureFirstMap + MetalMapSlotDecal), function_constant(sDecal)]],
+    texture2d<float> emissiveMap
+    [[texture(MetalTextureFirstMap + MetalMapSlotEmissive), function_constant(sEmissive)]],
+    sampler emissiveSampler [[sampler(MetalTextureFirstMap + MetalMapSlotEmissive), function_constant(sEmissive)]],
+    texture2d<float> normalMap [[texture(MetalTextureFirstMap + MetalMapSlotNormal), function_constant(sNormal)]],
+    sampler normalSampler [[sampler(MetalTextureFirstMap + MetalMapSlotNormal), function_constant(sNormal)]],
+    texture2d<float> bumpMap [[texture(MetalTextureFirstMap + MetalMapSlotBump), function_constant(sBump)]],
+    sampler bumpSampler [[sampler(MetalTextureFirstMap + MetalMapSlotBump), function_constant(sBump)]],
+    texture2d<float> specularMap
+    [[texture(MetalTextureFirstMap + MetalMapSlotSpecular), function_constant(sSpecular)]],
+    sampler specularSampler [[sampler(MetalTextureFirstMap + MetalMapSlotSpecular), function_constant(sSpecular)]],
+    texture2d<float> glossMap [[texture(MetalTextureFirstMap + MetalMapSlotGloss), function_constant(sGloss)]],
+    sampler glossSampler [[sampler(MetalTextureFirstMap + MetalMapSlotGloss), function_constant(sGloss)]],
+    texture2d<float> envMap [[texture(MetalTextureEnv), function_constant(sEnv)]],
+    sampler envSampler [[sampler(MetalTextureEnv), function_constant(sEnv)]],
+    constant MaterialUniforms& material [[buffer(MetalMaterialBufferMaterial), function_constant(sEnv)]],
     constant ClusterUniforms& clusters [[buffer(MetalLightBufferClusterUniforms), function_constant(sPointLights)]],
     device const MetalPointLight* lights [[buffer(MetalLightBufferPointLights), function_constant(sPointLights)]],
     device const uint2* grid [[buffer(MetalLightBufferGrid), function_constant(sPointLights)]],
@@ -240,36 +382,120 @@ fragment float4 worldFragment(WorldVertexOut in [[stage_in]], constant DrawUnifo
         return paintSky(in, u, diffuseMap, diffuseSampler, blendMap, blendSampler);
 
     const int colorMode = u.flags.x;
-    const float4 diffuse
+    const float4 diffuseColor
         = (colorMode == ColorMode_AmbientAndDiffuse || colorMode == ColorMode_Diffuse) ? in.color : u.materialDiffuse;
-    float4 texel = u.flags.z != 0 ? diffuseMap.sample(diffuseSampler, in.texCoord) : float4(1.0);
+    const float3 viewDirection = normalize(in.viewPosition);
+
+    // Tangent space, for normal and parallax mapping
+    float3x3 tangentToView = float3x3(1.0);
+    if (sNormal)
+    {
+        const float3 normal = normalize(in.viewNormal);
+        const float3 tangent = normalize(in.viewTangent.xyz);
+        tangentToView = float3x3(tangent, cross(normal, tangent) * in.viewTangent.w, normal);
+    }
+
+    // Parallax offsets only the diffuse and normal maps; the other maps likely use different coordinates.
+    float2 offset = float2(0.0);
+    if (sNormalHeight)
+    {
+        const float height = normalMap.sample(normalSampler, in.normalUV).a;
+        offset = (transpose(tangentToView) * -viewDirection).xy * (height * PARALLAX_SCALE + PARALLAX_BIAS);
+    }
+
+    float4 color = u.flags.z != 0 ? diffuseMap.sample(diffuseSampler, in.texCoord + offset) : float4(1.0);
     // As in compatibility/terrain_composite.frag, layer textures are opaque and only the blend map adds coverage.
     if (u.flags2.z != 0)
-        texel.a = 1.0;
+        color.a = 1.0;
+    color.a *= diffuseColor.a * u.materialParams.z;
 
-    float4 color = float4(diffuse.rgb, diffuse.a * texel.a);
-
-    if (sLit)
-    {
-        const float3 ambient = (colorMode == ColorMode_AmbientAndDiffuse || colorMode == ColorMode_Ambient)
-            ? in.color.rgb
-            : u.materialAmbient.rgb;
-        const float3 emission
-            = (colorMode == ColorMode_Emission ? in.color.rgb : u.materialEmission.rgb) * u.materialParams.x;
-        const float3 viewNormal = normalize(in.viewNormal);
-        float3 diffuseLight = u.sunDiffuse.rgb * max(dot(viewNormal, u.sunDirection.xyz), 0.0);
-        float3 ambientLight = u.sunAmbient.rgb;
-        if (sPointLights)
-            addPointLights(in, viewNormal, clusters, lights, grid, indices, diffuseLight, ambientLight);
-        color.rgb = clamp(ambientLight * ambient + diffuseLight * diffuse.rgb + emission, 0.0, 1.0);
-    }
-    color.rgb *= texel.rgb;
+    if (sDark)
+        color *= darkMap.sample(darkSampler, in.darkUV);
 
     if (u.flags2.x != 0)
         color.a *= blendMap.sample(blendSampler, in.blendMapTexCoord).a;
 
     if (sAlphaTest && !passesAlphaTest(color.a, u.alphaTest))
         discard_fragment();
+
+    float3 viewNormal;
+    if (sNormal)
+    {
+        float3 normal = normalMap.sample(normalSampler, in.normalUV + offset).xyz * 2.0 - 1.0;
+        if (sReconstructNormalZ)
+            normal.z = sqrt(saturate(1.0 - dot(normal.xy, normal.xy)));
+        viewNormal = normalize(tangentToView * normal);
+    }
+    else
+        viewNormal = normalize(in.viewNormal);
+
+    if (sDetail)
+        color.rgb *= detailMap.sample(detailSampler, in.detailUV).rgb * 2.0;
+
+    if (sDecal)
+    {
+        const float4 decal = decalMap.sample(decalSampler, in.decalUV);
+        color.rgb = mix(color.rgb, decal.rgb, decal.a * diffuseColor.a);
+    }
+
+    float3 envEffect = float3(0.0);
+    if (sEnv)
+    {
+        float2 envCoord;
+        if (sEnvFromVertex)
+            envCoord = in.envUV;
+        else
+            envCoord = sphereMapCoord(viewDirection, viewNormal);
+        float envLuma = 1.0;
+        if (sBump)
+        {
+            const float4 bump = bumpMap.sample(bumpSampler, in.bumpUV);
+            envCoord += float2(dot(bump.rg, material.bumpMapMatrix.xy), dot(bump.rg, material.bumpMapMatrix.zw));
+            envLuma = clamp(bump.b * material.envMapLumaBias.x + material.envMapLumaBias.y, 0.0, 1.0);
+        }
+        envEffect = envMap.sample(envSampler, envCoord).rgb * material.envMapColor.rgb * envLuma;
+        if (sGloss)
+            envEffect *= glossMap.sample(glossSampler, in.glossUV).rgb;
+        if (sPreLightEnv)
+            color.rgb += envEffect;
+    }
+
+    if (sLit)
+    {
+        float shininess = u.materialSpecular.a;
+        float3 specularColor = colorMode == ColorMode_Specular ? in.color.rgb : u.materialSpecular.rgb;
+        if (sSpecular)
+        {
+            const float4 specularTexel = specularMap.sample(specularSampler, in.specularUV);
+            shininess = specularTexel.a * 255.0;
+            specularColor = specularTexel.rgb;
+        }
+        shininess = max(shininess, 1e-4);
+
+        Lighting lighting;
+        lighting.diffuse = u.sunDiffuse.rgb * max(dot(viewNormal, u.sunDirection.xyz), 0.0);
+        lighting.ambient = u.sunAmbient.rgb;
+        lighting.specular = u.sunSpecular.rgb * specularIntensity(viewNormal, viewDirection, shininess, u.sunDirection.xyz);
+        if (sPointLights)
+            addPointLights(in, viewNormal, viewDirection, shininess, clusters, lights, grid, indices, lighting);
+
+        const float3 ambientColor = (colorMode == ColorMode_AmbientAndDiffuse || colorMode == ColorMode_Ambient)
+            ? in.color.rgb
+            : u.materialAmbient.rgb;
+        const float3 emissionColor
+            = (colorMode == ColorMode_Emission ? in.color.rgb : u.materialEmission.rgb) * u.materialParams.x;
+        const float3 light
+            = clamp(diffuseColor.rgb * lighting.diffuse + ambientColor * lighting.ambient + emissionColor, 0.0, 1.0);
+        color.rgb = color.rgb * light + specularColor * lighting.specular * u.materialParams.w;
+    }
+    else
+        color.rgb *= diffuseColor.rgb;
+
+    if (sEnv && !sPreLightEnv)
+        color.rgb += envEffect;
+
+    if (sEmissive)
+        color.rgb += emissiveMap.sample(emissiveSampler, in.emissiveUV).rgb;
 
     if (u.flags.w != 0)
     {

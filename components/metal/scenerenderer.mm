@@ -27,6 +27,9 @@
 
 #include <components/sceneutil/clusteredlighting.hpp>
 #include <components/sceneutil/material.hpp>
+#include <components/sceneutil/texturetype.hpp>
+#include <components/sceneutil/util.hpp>
+#include <components/settings/values.hpp>
 #include <components/terrain/compositemaprenderer.hpp>
 
 #include <shaderinterface.h>
@@ -45,13 +48,17 @@ namespace Metal
 {
     namespace
     {
-        // Attribute numbers in WorldVertexIn in world.metal: position, normal, color, and two texture coordinate sets.
+        // Attribute numbers in WorldVertexIn in world.metal: position, normal, color, four texture coordinate channels
+        // and the tangent. Attributes with an invalid format in a PipelineKey are left out of the pipeline.
         constexpr std::size_t sPositionAttribute = 0;
         constexpr std::size_t sNormalAttribute = 1;
         constexpr std::size_t sColorAttribute = 2;
         constexpr std::size_t sTexCoordAttribute = 3;
         constexpr std::size_t sTexCoord1Attribute = 4;
-        constexpr std::size_t sNumAttributes = 5;
+        constexpr std::size_t sNumAttributes = 8;
+        constexpr int sMaxUVChannels = 4;
+        // osgUtil::TangentSpaceGenerator's output, which the ShaderVisitor stores as texture coordinate set 7
+        constexpr unsigned sTangentTexCoordSet = 7;
 
         // Vertex attribute i is read from buffer index sFirstVertexBuffer - i, clear of the shaders' uniform buffer.
         constexpr NSUInteger sFirstVertexBuffer = 30;
@@ -60,6 +67,7 @@ namespace Metal
         constexpr NSUInteger sDefaultNormalOffset = 0;
         constexpr NSUInteger sDefaultColorOffset = 16;
         constexpr NSUInteger sDefaultTexCoordOffset = 32;
+        constexpr NSUInteger sDefaultTangentOffset = 48;
 
         constexpr MTLPixelFormat sRenderTargetFormat = MTLPixelFormatRGBA8Unorm;
         constexpr MTLPixelFormat sRenderTargetDepthFormat = MTLPixelFormatDepth32Float;
@@ -79,9 +87,11 @@ namespace Metal
             osg::Vec4f mMaterialAmbient;
             osg::Vec4f mMaterialEmission;
             osg::Vec4f mMaterialParams;
+            osg::Vec4f mMaterialSpecular;
             osg::Vec4f mSunDirection;
             osg::Vec4f mSunDiffuse;
             osg::Vec4f mSunAmbient;
+            osg::Vec4f mSunSpecular;
             osg::Vec4f mFogColor;
             osg::Vec4f mFogRange;
             osg::Vec4f mAlphaTest;
@@ -99,6 +109,23 @@ namespace Metal
         static_assert(offsetof(DrawUniforms, mFogRange) == offsetof(::DrawUniforms, fogRange));
         static_assert(offsetof(DrawUniforms, mPortalBodyPlane) == offsetof(::DrawUniforms, portalBodyPlane));
         static_assert(offsetof(DrawUniforms, mFlags2) == offsetof(::DrawUniforms, flags2));
+        static_assert(offsetof(DrawUniforms, mMaterialSpecular) == offsetof(::DrawUniforms, materialSpecular));
+        static_assert(offsetof(DrawUniforms, mSunSpecular) == offsetof(::DrawUniforms, sunSpecular));
+
+        // Must match ::MapUniforms and ::MaterialUniforms.
+        struct MapUniforms
+        {
+            osg::Vec4f mTransforms[MetalNumMapSlots * 2];
+        };
+        static_assert(sizeof(MapUniforms) == sizeof(::MapUniforms));
+
+        struct MaterialUniforms
+        {
+            osg::Vec4f mEnvMapColor;
+            osg::Vec4f mBumpMapMatrix;
+            osg::Vec4f mEnvMapLumaBias;
+        };
+        static_assert(sizeof(MaterialUniforms) == sizeof(::MaterialUniforms));
 
         // Interleaved vertex for particle quads built on the CPU.
         struct ParticleVertex
@@ -249,7 +276,8 @@ namespace Metal
         , mRenderStage(new osgUtil::RenderStage)
         , mGeometry(std::make_unique<GeometryCache>(device))
     {
-        const float defaults[12] = { 0.f, 0.f, 1.f, 0.f, 1.f, 1.f, 1.f, 1.f, 0.f, 0.f, 0.f, 0.f };
+        // Normal, color, texture coordinates and tangent, at the sDefault*Offset offsets
+        const float defaults[16] = { 0.f, 0.f, 1.f, 0.f, 1.f, 1.f, 1.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 1.f };
         mDefaultAttributes = [mDevice newBufferWithBytes:defaults
                                                   length:sizeof(defaults)
                                                  options:MTLResourceStorageModeShared];
@@ -432,6 +460,7 @@ namespace Metal
                 ResolvedState state;
                 if (const osg::StateSet* stateSet = geometry->getStateSet())
                     applyStateSet(state, *stateSet);
+                state.mBinding = getMaterialBinding(state, getShaderKind(state.mProgram.mValue));
                 drawGeometry(*geometry, state, modelView, projection, context);
             }
             compositeMap.mDrawables[i] = nullptr;
@@ -745,14 +774,18 @@ namespace Metal
         }
 
         const osg::StateSet::TextureAttributeList& textures = stateSet.getTextureAttributeList();
-        for (std::size_t unit = 0; unit < std::min<std::size_t>(textures.size(), 2); ++unit)
+        for (std::size_t unit = 0; unit < std::min(textures.size(), sNumTextureUnits); ++unit)
         {
             const auto texture
                 = textures[unit].find(osg::StateAttribute::TypeMemberPair(osg::StateAttribute::TEXTURE, 0));
-            if (texture == textures[unit].end())
-                continue;
-            applyAttribute<osg::Texture>(unit == 0 ? state.mDiffuseMap : state.mBlendMap, texture->second.first.get(),
-                texture->second.second);
+            if (texture != textures[unit].end())
+                applyAttribute<osg::Texture>(
+                    state.mTextures[unit], texture->second.first.get(), texture->second.second);
+            const auto type
+                = textures[unit].find(osg::StateAttribute::TypeMemberPair(SceneUtil::TextureType::AttributeType, 0));
+            if (type != textures[unit].end())
+                applyAttribute<SceneUtil::TextureType>(
+                    state.mTextureTypes[unit], type->second.first.get(), type->second.second);
         }
 
         if (const osg::Referenced* userData = stateSet.getUserData())
@@ -783,10 +816,21 @@ namespace Metal
                 applyAttribute<osg::Uniform>(state.mFogEnd, value.first.get(), value.second);
             else if (name == "metalPortalBodyPlane")
                 applyAttribute<osg::Uniform>(state.mPortalBodyPlane, value.first.get(), value.second);
-            else if (name == "texMat0")
-                applyAttribute<osg::Uniform>(state.mDiffuseTexMatrix, value.first.get(), value.second);
-            else if (name == "texMat1")
-                applyAttribute<osg::Uniform>(state.mBlendMapTexMatrix, value.first.get(), value.second);
+            else if (name.size() == 7 && name.starts_with("texMat") && name[6] >= '0'
+                && name[6] < '0' + static_cast<char>(sNumTextureUnits))
+                applyAttribute<osg::Uniform>(state.mTexMatrices[name[6] - '0'], value.first.get(), value.second);
+            else if (name == "sun.specular")
+                applyAttribute<osg::Uniform>(state.mSunSpecular, value.first.get(), value.second);
+            else if (name == "envMapColor")
+                applyAttribute<osg::Uniform>(state.mEnvMapColor, value.first.get(), value.second);
+            else if (name == "bumpMapMatrix")
+                applyAttribute<osg::Uniform>(state.mBumpMapMatrix, value.first.get(), value.second);
+            else if (name == "envMapLumaBias")
+                applyAttribute<osg::Uniform>(state.mEnvMapLumaBias, value.first.get(), value.second);
+            else if (name == "alpha")
+                applyAttribute<osg::Uniform>(state.mAlpha, value.first.get(), value.second);
+            else if (name == "actorFade")
+                applyAttribute<osg::Uniform>(state.mActorFade, value.first.get(), value.second);
             else if (name == "pass")
                 applyAttribute<osg::Uniform>(state.mSkyPass, value.first.get(), value.second);
             else if (name == "diffuseColor")
@@ -809,8 +853,74 @@ namespace Metal
         ResolvedState state = graph._parent != nullptr ? resolve(*graph._parent) : ResolvedState{};
         if (const osg::StateSet* stateSet = graph.getStateSet())
             applyStateSet(state, *stateSet);
+        state.mBinding = getMaterialBinding(state, getShaderKind(state.mProgram.mValue));
 
         return mResolvedStates.emplace(&graph, state).first->second;
+    }
+
+    SceneRenderer::MaterialBinding SceneRenderer::getMaterialBinding(const ResolvedState& state, ShaderKind kind)
+    {
+        MaterialBinding binding;
+        // Terrain, the sky and the global map use unit 0 and 1 in their own ways.
+        if (kind != ShaderKind::Lit)
+        {
+            binding.mBlendMapUnit = 1;
+            return binding;
+        }
+
+        // Identify each unit's texture as the ShaderVisitor does.
+        static const std::map<std::string_view, std::pair<int, std::uint32_t>> mapSlots = {
+            { "darkMap", { MetalMapSlotDark, MetalMapDark } },
+            { "detailMap", { MetalMapSlotDetail, MetalMapDetail } },
+            { "decalMap", { MetalMapSlotDecal, MetalMapDecal } },
+            { "emissiveMap", { MetalMapSlotEmissive, MetalMapEmissive } },
+            { "normalMap", { MetalMapSlotNormal, MetalMapNormal } },
+            { "normalHeightMap", { MetalMapSlotNormal, MetalMapNormal | MetalMapNormalHeight } },
+            { "bumpMap", { MetalMapSlotBump, MetalMapBump } },
+            { "specularMap", { MetalMapSlotSpecular, MetalMapSpecular } },
+            { "glossMap", { MetalMapSlotGloss, MetalMapGloss } },
+        };
+        binding.mDiffuseUnit = -1;
+        for (std::size_t unit = 0; unit < sNumTextureUnits; ++unit)
+        {
+            const osg::Texture* texture = state.mTextures[unit].mValue;
+            if (texture == nullptr)
+                continue;
+            const SceneUtil::TextureType* typeAttribute = state.mTextureTypes[unit].mValue;
+            const std::string& type = typeAttribute != nullptr ? typeAttribute->getName() : texture->getName();
+            const int textureUnit = static_cast<int>(unit);
+            if (type == "envMap")
+            {
+                binding.mEnvUnit = textureUnit;
+                binding.mMaps |= MetalMapEnv;
+            }
+            else if (const auto slot = mapSlots.find(type); slot != mapSlots.end())
+            {
+                binding.mMapUnits[slot->second.first] = textureUnit;
+                binding.mMaps |= slot->second.second;
+            }
+            else if (binding.mDiffuseUnit < 0 && (type == "diffuseMap" || unit == 0))
+                binding.mDiffuseUnit = textureUnit;
+        }
+
+        if (binding.mMaps & MetalMapNormal)
+        {
+            // Two-channel normal maps, such as BC5, store only x and y.
+            const osg::Texture* normalMap = state.mTextures[binding.mMapUnits[MetalMapSlotNormal]].mValue;
+            const osg::Image* image = normalMap->getNumImages() > 0 ? normalMap->getImage(0) : nullptr;
+            if (image != nullptr)
+            {
+                const GLenum format = SceneUtil::computeUnsizedPixelFormat(image->getPixelFormat());
+                if (format == GL_RG || format == GL_RG_INTEGER)
+                {
+                    binding.mMaps |= MetalMapReconstructNormalZ;
+                    binding.mMaps &= ~static_cast<std::uint32_t>(MetalMapNormalHeight);
+                }
+            }
+        }
+        if ((binding.mMaps & MetalMapEnv) && Settings::shaders().mApplyLightingToEnvironmentMaps)
+            binding.mMaps |= MetalMapPreLightEnv;
+        return binding;
     }
 
     SceneRenderer::ShaderKind SceneRenderer::getShaderKind(const osg::Program* program)
@@ -850,13 +960,15 @@ namespace Metal
 
     id<MTLFunction> SceneRenderer::getVertexFunction(const PipelineKey& key)
     {
-        const auto variant = std::make_pair(key.mShaderMode, key.mPoints);
+        const auto variant = std::make_tuple(key.mShaderMode, key.mPoints, key.mMaps, key.mUVChannels);
         const auto found = mVertexFunctions.find(variant);
         if (found != mVertexFunctions.end())
             return found->second;
 
         MTLFunctionConstantValues* constants = [MTLFunctionConstantValues new];
         [constants setConstantValue:&key.mShaderMode type:MTLDataTypeInt atIndex:MetalFunctionConstantShaderMode];
+        [constants setConstantValue:&key.mMaps type:MTLDataTypeUInt atIndex:MetalFunctionConstantMaps];
+        [constants setConstantValue:&key.mUVChannels type:MTLDataTypeInt atIndex:MetalFunctionConstantUVChannels];
         id<MTLFunction> function
             = getShaderFunction(mLibrary, key.mPoints ? "worldPointVertex" : "worldVertex", constants);
         mVertexFunctions.emplace(variant, function);
@@ -865,8 +977,8 @@ namespace Metal
 
     id<MTLFunction> SceneRenderer::getFragmentFunction(const PipelineKey& key)
     {
-        const auto variant
-            = std::make_tuple(key.mAlphaTest, key.mClipPlanes, key.mShaderMode, key.mLit, key.mPointLights);
+        const auto variant = std::make_tuple(key.mAlphaTest, key.mClipPlanes, key.mShaderMode, key.mLit,
+            key.mPointLights, key.mMaps, key.mUVChannels);
         const auto found = mFragmentFunctions.find(variant);
         if (found != mFragmentFunctions.end())
             return found->second;
@@ -877,6 +989,8 @@ namespace Metal
         [constants setConstantValue:&key.mShaderMode type:MTLDataTypeInt atIndex:MetalFunctionConstantShaderMode];
         [constants setConstantValue:&key.mLit type:MTLDataTypeBool atIndex:MetalFunctionConstantLit];
         [constants setConstantValue:&key.mPointLights type:MTLDataTypeBool atIndex:MetalFunctionConstantPointLights];
+        [constants setConstantValue:&key.mMaps type:MTLDataTypeUInt atIndex:MetalFunctionConstantMaps];
+        [constants setConstantValue:&key.mUVChannels type:MTLDataTypeInt atIndex:MetalFunctionConstantUVChannels];
         id<MTLFunction> function = getShaderFunction(mLibrary, "worldFragment", constants);
         mFragmentFunctions.emplace(variant, function);
         return function;
@@ -892,6 +1006,8 @@ namespace Metal
         for (std::size_t i = 0; i < sNumAttributes; ++i)
         {
             const VertexAttributeKey& attribute = key.mAttributes[i];
+            if (attribute.mFormat == MTLVertexFormatInvalid)
+                continue;
             const NSUInteger bufferIndex = sFirstVertexBuffer - i;
             vertexDescriptor.attributes[i].format = attribute.mFormat;
             vertexDescriptor.attributes[i].offset = 0;
@@ -986,7 +1102,8 @@ namespace Metal
             drawParticles(*particles, resolve(*leaf._parent), *leaf._modelview, projection, context);
     }
 
-    bool SceneRenderer::prepareDraw(const ResolvedState& state, PipelineKey& pipelineKey, bool hasVertexColors,
+    bool SceneRenderer::prepareDraw(const ResolvedState& state, const MaterialBinding& binding,
+        const std::array<int, sNumMapSlots>& mapChannels, PipelineKey& pipelineKey, bool hasVertexColors,
         const osg::Matrixd& modelView, const osg::Matrixd& projection, DrawContext& context)
     {
         const ShaderKind kind = getShaderKind(state.mProgram.mValue);
@@ -1103,10 +1220,12 @@ namespace Metal
         uniforms.mModelView = modelView;
         // OSG retains its original projection for culling; only the GPU projection uses reversed depth.
         uniforms.mModelViewProjection = modelView * reverseDepthProjection(projection);
-        if (state.mDiffuseTexMatrix.mValue != nullptr)
-            state.mDiffuseTexMatrix.mValue->get(uniforms.mDiffuseTexMatrix);
-        if (state.mBlendMapTexMatrix.mValue != nullptr)
-            state.mBlendMapTexMatrix.mValue->get(uniforms.mBlendMapTexMatrix);
+        const int diffuseUnit = std::max(binding.mDiffuseUnit, 0);
+        const int blendMapUnit = binding.mBlendMapUnit >= 0 ? binding.mBlendMapUnit : 1;
+        if (const osg::Uniform* matrix = state.mTexMatrices[diffuseUnit].mValue)
+            matrix->get(uniforms.mDiffuseTexMatrix);
+        if (const osg::Uniform* matrix = state.mTexMatrices[blendMapUnit].mValue)
+            matrix->get(uniforms.mBlendMapTexMatrix);
 
         // Only these shaders read a second texture unit as a coverage mask; others use it for detail or glow maps.
         const bool usesBlendMap = kind == ShaderKind::Terrain || kind == ShaderKind::TerrainComposite
@@ -1120,6 +1239,10 @@ namespace Metal
             uniforms.mMaterialAmbient = material->getAmbient();
             uniforms.mMaterialEmission = material->getEmission();
             uniforms.mMaterialParams = osg::Vec4f(material->getEmissiveMultiplier(), 0.f, 0.f, 0.f);
+            uniforms.mMaterialParams.w() = material->getSpecularStrength();
+            const osg::Vec4f specular = material->getSpecular();
+            uniforms.mMaterialSpecular
+                = osg::Vec4f(specular.x(), specular.y(), specular.z(), material->getShininess());
             colorMode = hasVertexColors ? material->getVertexColorMode() : SceneUtil::VertexColorModes::None;
         }
         else
@@ -1130,6 +1253,16 @@ namespace Metal
             uniforms.mMaterialParams = osg::Vec4f(1.f, 0.f, 0.f, 0.f);
         }
         uniforms.mMaterialParams.y() = state.mPoint.mValue != nullptr ? state.mPoint.mValue->getSize() : 1.f;
+        // Transparency and actor fading, as objects.frag applies them
+        float alpha = 1.f;
+        float actorFade = 1.f;
+        if (state.mAlpha.mValue != nullptr)
+            state.mAlpha.mValue->get(alpha);
+        if (state.mActorFade.mValue != nullptr)
+            state.mActorFade.mValue->get(actorFade);
+        uniforms.mMaterialParams.z() = kind == ShaderKind::Lit ? alpha * actorFade : 1.f;
+        if (state.mSunSpecular.mValue != nullptr)
+            state.mSunSpecular.mValue->get(uniforms.mSunSpecular);
 
         if (kind == ShaderKind::Sky)
         {
@@ -1151,9 +1284,12 @@ namespace Metal
         else
             uniforms.mAlphaTest = osg::Vec4f(0.f, static_cast<float>(GL_ALWAYS - GL_NEVER), 0.f, 0.f);
 
-        osg::Texture* diffuseMap = const_cast<osg::Texture*>(state.mDiffuseMap.mValue);
+        osg::Texture* diffuseMap
+            = binding.mDiffuseUnit >= 0 ? const_cast<osg::Texture*>(state.mTextures[diffuseUnit].mValue) : nullptr;
         id<MTLTexture> diffuseTexture = diffuseMap != nullptr ? context.mTextures.getTexture(*diffuseMap) : nil;
-        osg::Texture* blendMap = const_cast<osg::Texture*>(state.mBlendMap.mValue);
+        osg::Texture* blendMap = binding.mBlendMapUnit >= 0
+            ? const_cast<osg::Texture*>(state.mTextures[blendMapUnit].mValue)
+            : nullptr;
         id<MTLTexture> blendTexture = blendMap != nullptr ? context.mTextures.getTexture(*blendMap) : nil;
 
         uniforms.mFlags[0] = static_cast<std::int32_t>(colorMode);
@@ -1206,7 +1342,68 @@ namespace Metal
         [context.mEncoder setFragmentSamplerState:blendTexture != nil ? context.mTextures.getSampler(*blendMap)
                                                                       : context.mTextures.getFallbackSampler()
                                           atIndex:1];
+
+        if (pipelineKey.mMaps != 0)
+            bindMaterialMaps(state, binding, mapChannels, context);
         return true;
+    }
+
+    void SceneRenderer::bindMaterialMaps(const ResolvedState& state, const MaterialBinding& binding,
+        const std::array<int, sNumMapSlots>& mapChannels, DrawContext& context)
+    {
+        const auto bindTexture = [&](int unit, NSUInteger index) {
+            osg::Texture* texture = const_cast<osg::Texture*>(state.mTextures[unit].mValue);
+            id<MTLTexture> metalTexture = texture != nullptr ? context.mTextures.getTexture(*texture) : nil;
+            [context.mEncoder setFragmentTexture:metalTexture != nil ? metalTexture : context.mTextures.getFallbackTexture()
+                                         atIndex:index];
+            [context.mEncoder setFragmentSamplerState:metalTexture != nil ? context.mTextures.getSampler(*texture)
+                                                                           : context.mTextures.getFallbackSampler()
+                                              atIndex:index];
+        };
+
+        // Each map's texture matrix, reduced to its 2D affine part, and texture coordinate channel. OSG matrices
+        // transform row vectors, so (u, v, 0, 1) * M gives u' = m00 u + m10 v + m30.
+        MapUniforms maps{};
+        bool anyCoordinates = false;
+        for (std::size_t slot = 0; slot < sNumMapSlots; ++slot)
+        {
+            const int unit = binding.mMapUnits[slot];
+            if (unit < 0)
+                continue;
+            anyCoordinates = true;
+            bindTexture(unit, MetalTextureFirstMap + slot);
+            osg::Matrixf matrix;
+            if (const osg::Uniform* uniform = state.mTexMatrices[unit].mValue)
+                uniform->get(matrix);
+            maps.mTransforms[slot * 2]
+                = osg::Vec4f(matrix(0, 0), matrix(1, 0), matrix(3, 0), static_cast<float>(mapChannels[slot]));
+            maps.mTransforms[slot * 2 + 1] = osg::Vec4f(matrix(0, 1), matrix(1, 1), matrix(3, 1), 0.f);
+        }
+        if (anyCoordinates)
+            [context.mEncoder setVertexBytes:&maps length:sizeof(maps) atIndex:MetalMaterialBufferMaps];
+
+        if (binding.mEnvUnit >= 0)
+        {
+            bindTexture(binding.mEnvUnit, MetalTextureEnv);
+            MaterialUniforms material{};
+            material.mEnvMapColor = osg::Vec4f(1.f, 1.f, 1.f, 1.f);
+            if (state.mEnvMapColor.mValue != nullptr)
+                state.mEnvMapColor.mValue->get(material.mEnvMapColor);
+            if (state.mBumpMapMatrix.mValue != nullptr)
+            {
+                osg::Matrix2 bump;
+                state.mBumpMapMatrix.mValue->get(bump);
+                // objects.frag computes bumpTex.rg * bumpMapMatrix, with OSG's rows as GLSL's columns.
+                material.mBumpMapMatrix = osg::Vec4f(bump(0, 0), bump(0, 1), bump(1, 0), bump(1, 1));
+            }
+            if (state.mEnvMapLumaBias.mValue != nullptr)
+            {
+                osg::Vec2f lumaBias;
+                state.mEnvMapLumaBias.mValue->get(lumaBias);
+                material.mEnvMapLumaBias = osg::Vec4f(lumaBias.x(), lumaBias.y(), 0.f, 0.f);
+            }
+            [context.mEncoder setFragmentBytes:&material length:sizeof(material) atIndex:MetalMaterialBufferMaterial];
+        }
     }
 
     void SceneRenderer::drawGeometry(const osg::Geometry& geometry, const ResolvedState& state,
@@ -1217,21 +1414,57 @@ namespace Metal
             || toVertexFormat(*vertices) != MTLVertexFormatFloat3)
             return;
 
-        // Bind vertex attributes. Missing or per-primitive attributes read a single default value.
+        // Texture coordinate channels: the diffuse map's, then the blend map's or the second set, then any other sets
+        // the material maps use. Maps beyond sMaxUVChannels distinct sets fall back to the first channel.
+        const MaterialBinding& binding = state.mBinding;
+        const osg::Array* firstTexCoords = geometry.getTexCoordArray(0);
+        const auto texCoordsOf = [&](int unit) {
+            const osg::Array* array = unit >= 0 ? geometry.getTexCoordArray(static_cast<unsigned>(unit)) : nullptr;
+            return array != nullptr ? array : firstTexCoords;
+        };
+        std::array<const osg::Array*, sMaxUVChannels> channels{ texCoordsOf(std::max(binding.mDiffuseUnit, 0)) };
+        channels[1] = texCoordsOf(binding.mBlendMapUnit >= 0 ? binding.mBlendMapUnit : 1);
+        int numChannels = 2;
+        std::array<int, sNumMapSlots> mapChannels{};
+        for (std::size_t slot = 0; slot < sNumMapSlots; ++slot)
+        {
+            if (binding.mMapUnits[slot] < 0)
+                continue;
+            const osg::Array* array = texCoordsOf(binding.mMapUnits[slot]);
+            const auto end = channels.begin() + numChannels;
+            if (const auto found = std::find(channels.begin(), end, array); found != end)
+                mapChannels[slot] = static_cast<int>(found - channels.begin());
+            else if (numChannels < sMaxUVChannels)
+            {
+                channels[numChannels] = array;
+                mapChannels[slot] = numChannels++;
+            }
+        }
+
+        // Bind vertex attributes. Missing or per-primitive attributes read a single default value. Attributes the
+        // shader variant does not read are left out of the pipeline.
         PipelineKey pipelineKey;
+        pipelineKey.mMaps = binding.mMaps;
+        pipelineKey.mUVChannels = numChannels;
         const unsigned vertexCount = vertices->getNumElements();
-        const osg::Array* texCoords = geometry.getTexCoordArray(0);
-        const osg::Array* texCoords1 = geometry.getTexCoordArray(1) != nullptr ? geometry.getTexCoordArray(1) : texCoords;
-        const osg::Array* arrays[sNumAttributes]
-            = { vertices, geometry.getNormalArray(), geometry.getColorArray(), texCoords, texCoords1 };
-        const NSUInteger defaultOffsets[sNumAttributes]
-            = { 0, sDefaultNormalOffset, sDefaultColorOffset, sDefaultTexCoordOffset, sDefaultTexCoordOffset };
+        const bool tangents = (binding.mMaps & MetalMapNormal) != 0;
+        const osg::Array* arrays[sNumAttributes] = { vertices, geometry.getNormalArray(), geometry.getColorArray(),
+            channels[0], channels[1], channels[2], channels[3],
+            tangents ? geometry.getTexCoordArray(sTangentTexCoordSet) : nullptr };
+        const bool present[sNumAttributes]
+            = { true, true, true, true, true, numChannels > 2, numChannels > 3, tangents };
+        const NSUInteger defaultOffsets[sNumAttributes] = { 0, sDefaultNormalOffset, sDefaultColorOffset,
+            sDefaultTexCoordOffset, sDefaultTexCoordOffset, sDefaultTexCoordOffset, sDefaultTexCoordOffset,
+            sDefaultTangentOffset };
         const MTLVertexFormat defaultFormats[sNumAttributes] = { MTLVertexFormatFloat3, MTLVertexFormatFloat3,
-            MTLVertexFormatFloat4, MTLVertexFormatFloat2, MTLVertexFormatFloat2 };
+            MTLVertexFormatFloat4, MTLVertexFormatFloat2, MTLVertexFormatFloat2, MTLVertexFormatFloat2,
+            MTLVertexFormatFloat2, MTLVertexFormatFloat4 };
         bool hasVertexColors = false;
 
         for (std::size_t i = 0; i < sNumAttributes; ++i)
         {
+            if (!present[i])
+                continue;
             const osg::Array* array = arrays[i];
             VertexAttributeKey& attribute = pipelineKey.mAttributes[i];
             const NSUInteger bufferIndex = sFirstVertexBuffer - i;
@@ -1262,7 +1495,7 @@ namespace Metal
             if (geometry.getPrimitiveSet(i)->getMode() == GL_POINTS)
                 pipelineKey.mPoints = true;
 
-        if (!prepareDraw(state, pipelineKey, hasVertexColors, modelView, projection, context))
+        if (!prepareDraw(state, binding, mapChannels, pipelineKey, hasVertexColors, modelView, projection, context))
             return;
 
         for (unsigned i = 0; i < geometry.getNumPrimitiveSets(); ++i)
@@ -1458,7 +1691,11 @@ namespace Metal
                                    offset:allocation.mOffset + offsetof(ParticleVertex, mTexCoord)
                                   atIndex:sFirstVertexBuffer - sTexCoord1Attribute];
 
-        if (!prepareDraw(state, pipelineKey, true, modelView, projection, context))
+        // Particles draw with their diffuse texture only.
+        MaterialBinding binding;
+        binding.mDiffuseUnit = std::max(state.mBinding.mDiffuseUnit, 0);
+        binding.mBlendMapUnit = state.mBinding.mBlendMapUnit;
+        if (!prepareDraw(state, binding, {}, pipelineKey, true, modelView, projection, context))
             return;
 
         context.drawPrimitives(MTLPrimitiveTypeTriangle, 0, vertexCount);

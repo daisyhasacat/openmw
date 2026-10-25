@@ -4,9 +4,10 @@
 #import <Metal/Metal.h>
 
 #include <array>
+#include <cstdint>
 #include <map>
-#include <tuple>
 #include <memory>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -55,6 +56,7 @@ namespace osgViewer
 namespace SceneUtil
 {
     class Material;
+    class TextureType;
     class ViewPointLights;
 }
 
@@ -123,11 +125,30 @@ namespace Metal
             unsigned mOverride = 0;
         };
 
+        // Texture units the renderer reads; objects.frag's maps use units 0 to 7.
+        static constexpr std::size_t sNumTextureUnits = 8;
+        // As MetalNumMapSlots in files/shaders/metal/shaderinterface.h
+        static constexpr std::size_t sNumMapSlots = 8;
+
+        /// Which texture units feed the world shaders' textures.
+        struct MaterialBinding
+        {
+            // MetalMaterialMap bits
+            std::uint32_t mMaps = 0;
+            int mDiffuseUnit = 0;
+            // Terrain, the global map and the sky read a second texture as a blend map or mask.
+            int mBlendMapUnit = -1;
+            std::array<int, sNumMapSlots> mMapUnits{ -1, -1, -1, -1, -1, -1, -1, -1 };
+            int mEnvUnit = -1;
+        };
+
         /// The OSG state a draw uses, accumulated along its state graph path.
         struct ResolvedState
         {
-            Slot<osg::Texture> mDiffuseMap;
-            Slot<osg::Texture> mBlendMap;
+            std::array<Slot<osg::Texture>, sNumTextureUnits> mTextures;
+            std::array<Slot<SceneUtil::TextureType>, sNumTextureUnits> mTextureTypes;
+            // The texMat<unit> uniforms
+            std::array<Slot<osg::Uniform>, sNumTextureUnits> mTexMatrices;
             Slot<osg::Program> mProgram;
             Slot<SceneUtil::Material> mMaterial;
             Slot<osg::BlendFunc> mBlendFunc;
@@ -136,8 +157,6 @@ namespace Metal
             Slot<osg::AlphaFunc> mAlphaFunc;
             Slot<osg::ColorMask> mColorMask;
             Slot<osg::Point> mPoint;
-            Slot<osg::Uniform> mDiffuseTexMatrix;
-            Slot<osg::Uniform> mBlendMapTexMatrix;
             Slot<osg::Uniform> mSkyPass;
             Slot<osg::Uniform> mSkyColor;
             Slot<osg::Uniform> mSkyOpacity;
@@ -150,6 +169,13 @@ namespace Metal
             Slot<osg::Uniform> mSunPosition;
             Slot<osg::Uniform> mSunDiffuse;
             Slot<osg::Uniform> mSunAmbient;
+            Slot<osg::Uniform> mSunSpecular;
+            Slot<osg::Uniform> mEnvMapColor;
+            Slot<osg::Uniform> mBumpMapMatrix;
+            Slot<osg::Uniform> mEnvMapLumaBias;
+            // Animation fading and transparency
+            Slot<osg::Uniform> mAlpha;
+            Slot<osg::Uniform> mActorFade;
             // Read to honor SceneUtil::disableFog
             Slot<osg::Uniform> mFogEnd;
             // From the StateSet user data a LightManager pushes
@@ -157,6 +183,8 @@ namespace Metal
             ModeSlot mBlend;
             ModeSlot mDepthTest;
             ModeSlot mCullFaceMode;
+            // Derived from the above once the whole path is applied
+            MaterialBinding mBinding;
         };
 
         struct VertexAttributeKey
@@ -170,7 +198,7 @@ namespace Metal
 
         struct PipelineKey
         {
-            std::array<VertexAttributeKey, 5> mAttributes;
+            std::array<VertexAttributeKey, 8> mAttributes;
             MTLPixelFormat mColorFormat = MTLPixelFormatInvalid;
             MTLPixelFormat mDepthFormat = MTLPixelFormatInvalid;
             bool mBlend = false;
@@ -187,6 +215,9 @@ namespace Metal
             bool mPointLights = false;
             // The geometry draws points, so the vertex function writes a point size.
             bool mPoints = false;
+            std::uint32_t mMaps = 0;
+            // Texture coordinate channels in the vertex data, 2 to 4
+            int mUVChannels = 2;
 
             auto operator<=>(const PipelineKey&) const = default;
         };
@@ -214,6 +245,7 @@ namespace Metal
         struct DrawContext;
 
         static void applyStateSet(ResolvedState& state, const osg::StateSet& stateSet);
+        static MaterialBinding getMaterialBinding(const ResolvedState& state, ShaderKind kind);
         // Either makes the draw's fragment shader discard.
         static bool usesAlphaTest(const ResolvedState& state);
         static bool usesClipPlanes(const ResolvedState& state, ShaderKind kind);
@@ -242,17 +274,22 @@ namespace Metal
         void drawParticles(const osgParticle::ParticleSystem& particles, const ResolvedState& state,
             const osg::Matrixd& modelView, const osg::Matrixd& projection, DrawContext& context);
 
+        /// Binds the material maps' textures and their MapUniforms and MaterialUniforms.
+        void bindMaterialMaps(const ResolvedState& state, const MaterialBinding& binding,
+            const std::array<int, sNumMapSlots>& mapChannels, DrawContext& context);
+
         /// Sets the pipeline, depth, culling, uniforms and textures for a draw. Returns false if nothing would be
         /// drawn. The vertex attributes of pipelineKey must already be filled in.
-        bool prepareDraw(const ResolvedState& state, PipelineKey& pipelineKey, bool hasVertexColors,
+        bool prepareDraw(const ResolvedState& state, const MaterialBinding& binding,
+            const std::array<int, sNumMapSlots>& mapChannels, PipelineKey& pipelineKey, bool hasVertexColors,
             const osg::Matrixd& modelView, const osg::Matrixd& projection, DrawContext& context);
 
         id<MTLDevice> mDevice;
         MTLPixelFormat mColorFormat;
         MTLPixelFormat mDepthFormat;
         id<MTLLibrary> mLibrary;
-        std::map<std::pair<int, bool>, id<MTLFunction>> mVertexFunctions;
-        std::map<std::tuple<bool, bool, int, bool, bool>, id<MTLFunction>> mFragmentFunctions;
+        std::map<std::tuple<int, bool, std::uint32_t, int>, id<MTLFunction>> mVertexFunctions;
+        std::map<std::tuple<bool, bool, int, bool, bool, std::uint32_t, int>, id<MTLFunction>> mFragmentFunctions;
         id<MTLBuffer> mDefaultAttributes;
         id<MTLTexture> mRenderTargetDepth;
 

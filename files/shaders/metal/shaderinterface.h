@@ -27,6 +27,62 @@ enum MetalFunctionConstant
     MetalFunctionConstantLit = 3,
     // bool: the draw is also lit by the clustered point lights; implies MetalFunctionConstantLit
     MetalFunctionConstantPointLights = 4,
+    // uint: the MetalMaterialMap bits of the draw's material
+    MetalFunctionConstantMaps = 5,
+    // int: how many texture coordinate channels (WorldVertexIn texCoord0 to texCoord3) the vertex data provides
+    MetalFunctionConstantUVChannels = 6,
+};
+
+// Material textures and options beyond the diffuse map, as for files/shaders/compatibility/objects.frag
+enum MetalMaterialMap
+{
+    MetalMapDark = 1 << 0,
+    MetalMapDetail = 1 << 1,
+    MetalMapDecal = 1 << 2,
+    MetalMapEmissive = 1 << 3,
+    MetalMapNormal = 1 << 4,
+    MetalMapBump = 1 << 5,
+    MetalMapSpecular = 1 << 6,
+    MetalMapGloss = 1 << 7,
+    MetalMapEnv = 1 << 8,
+    // The normal map's alpha is a height for parallax mapping.
+    MetalMapNormalHeight = 1 << 9,
+    // The normal map only stores x and y.
+    MetalMapReconstructNormalZ = 1 << 10,
+    // The environment map is added before lighting rather than after.
+    MetalMapPreLightEnv = 1 << 11,
+};
+
+// The material maps with their own texture coordinates, in MapUniforms order. Map slot i uses texture and sampler
+// index MetalTextureFirstMap + i; the environment map's coordinates are generated instead.
+enum MetalMapSlot
+{
+    MetalMapSlotDark = 0,
+    MetalMapSlotDetail,
+    MetalMapSlotDecal,
+    MetalMapSlotEmissive,
+    MetalMapSlotNormal,
+    MetalMapSlotBump,
+    MetalMapSlotSpecular,
+    MetalMapSlotGloss,
+    MetalNumMapSlots,
+};
+
+// Fragment texture and sampler indices
+enum MetalTexture
+{
+    MetalTextureDiffuse = 0,
+    // The terrain blend map, the global map's alpha map, or the moon's mask on the sky
+    MetalTextureBlendMap = 1,
+    MetalTextureFirstMap = 2,
+    MetalTextureEnv = MetalTextureFirstMap + MetalNumMapSlots,
+};
+
+// Further buffer indices: MapUniforms for the vertex function, MaterialUniforms for the fragment function
+enum MetalMaterialBuffer
+{
+    MetalMaterialBufferMaps = 1,
+    MetalMaterialBufferMaterial = 5,
 };
 
 enum MetalShaderMode
@@ -72,6 +128,22 @@ struct ClusterUniforms
     METAL_INT4 gridSize;
 };
 
+// Texture coordinates of each MetalMapSlot: its texture matrix's 2D affine part as rows, applied to (u, v, 1) of a
+// texture coordinate channel. row0.w holds that channel's index.
+struct MapUniforms
+{
+    METAL_FLOAT4 transforms[MetalNumMapSlots * 2];
+};
+
+struct MaterialUniforms
+{
+    METAL_FLOAT4 envMapColor;
+    // The bump map's 2x2 matrix, row by row
+    METAL_FLOAT4 bumpMapMatrix;
+    // xy: the environment map luma scale and bias
+    METAL_FLOAT4 envMapLumaBias;
+};
+
 struct DrawUniforms
 {
     METAL_FLOAT4X4 modelViewProjection;
@@ -81,11 +153,14 @@ struct DrawUniforms
     METAL_FLOAT4 materialDiffuse;
     METAL_FLOAT4 materialAmbient;
     METAL_FLOAT4 materialEmission;
-    // x: emissive multiplier, y: point size in pixels
+    // x: emissive multiplier, y: point size in pixels, z: alpha (including actor fade), w: specular strength
     METAL_FLOAT4 materialParams;
+    // rgb: specular color, a: shininess
+    METAL_FLOAT4 materialSpecular;
     METAL_FLOAT4 sunDirection;
     METAL_FLOAT4 sunDiffuse;
     METAL_FLOAT4 sunAmbient;
+    METAL_FLOAT4 sunSpecular;
     METAL_FLOAT4 fogColor;
     // x: fog start, y: fog end
     METAL_FLOAT4 fogRange;

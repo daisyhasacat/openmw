@@ -116,7 +116,12 @@ target_link_libraries(components-tests
 )
 
 if (OPENMW_RENDERER_METAL)
-    target_sources(components-tests PRIVATE metal/testdepth.cpp metal/testlightclusters.cpp metal/testreadback.cpp)
+    target_sources(components-tests PRIVATE metal/testdepth.cpp metal/testlightclusters.cpp metal/testreadback.cpp
+        metal/testshaderlibrary.mm)
+    set_source_files_properties(metal/testshaderlibrary.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    # The shader interface header, and the built shader library the test loads
+    target_include_directories(components-tests PRIVATE ${OpenMW_SOURCE_DIR}/files/shaders/metal)
+    add_dependencies(components-tests metal-shaders)
 endif()
 
 if (USE_QT)

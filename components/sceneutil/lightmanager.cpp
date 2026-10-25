@@ -172,6 +172,7 @@ namespace SceneUtil
             lightState->addUniform(new osg::Uniform("sun.position", osg::Vec4f{}));
             lightState->addUniform(new osg::Uniform("sun.diffuse", osg::Vec4f{}));
             lightState->addUniform(new osg::Uniform("sun.ambient", osg::Vec4f{}));
+            lightState->addUniform(new osg::Uniform("sun.specular", osg::Vec4f{}));
         }
         if (frame != cache.mLastFrameNumber)
         {
@@ -184,6 +185,7 @@ namespace SceneUtil
                 lightState->getUniform("sun.position")->set(sun->getPosition() * (*viewMatrix));
                 lightState->getUniform("sun.diffuse")->set(sun->getDiffuse());
                 lightState->getUniform("sun.ambient")->set(sun->getAmbient());
+                lightState->getUniform("sun.specular")->set(sun->getSpecular());
             }
             auto& viewLights = static_cast<ViewPointLights&>(*lightState->getUserData());
             viewLights.mClusterFar = clusterFar;
