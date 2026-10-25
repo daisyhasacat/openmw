@@ -174,6 +174,8 @@ namespace Metal
             Slot<osg::ColorMask> mColorMask;
             Slot<osg::FrontFace> mFrontFace;
             Slot<osg::Point> mPoint;
+            // The ShaderVisitor's alpha test threshold, which a Shader::RemovedAlphaFunc leaves out
+            Slot<osg::Uniform> mAlphaRef;
             Slot<osg::Uniform> mSkyPass;
             Slot<osg::Uniform> mSkyColor;
             Slot<osg::Uniform> mSkyOpacity;

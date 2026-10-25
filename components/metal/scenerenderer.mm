@@ -987,6 +987,8 @@ namespace Metal
                 applyAttribute<osg::Uniform>(state.mPlayerPosition, value.first.get(), value.second);
             else if (name == "rainIntensity")
                 applyAttribute<osg::Uniform>(state.mRainIntensity, value.first.get(), value.second);
+            else if (name == "alphaRef")
+                applyAttribute<osg::Uniform>(state.mAlphaRef, value.first.get(), value.second);
             else if (name == "pass")
                 applyAttribute<osg::Uniform>(state.mSkyPass, value.first.get(), value.second);
             else if (name == "diffuseColor")
@@ -1470,8 +1472,15 @@ namespace Metal
         }
 
         if (const osg::AlphaFunc* alphaFunc = state.mAlphaFunc.mValue)
-            uniforms.mAlphaTest = osg::Vec4f(
-                alphaFunc->getReferenceValue(), static_cast<float>(alphaFunc->getFunction() - GL_NEVER), 0.f, 0.f);
+        {
+            // With shaders forced, the ShaderVisitor swaps the AlphaFunc for a Shader::RemovedAlphaFunc with a
+            // default threshold and moves the real one into the alphaRef uniform.
+            float reference = alphaFunc->getReferenceValue();
+            if (state.mAlphaRef.mValue != nullptr)
+                state.mAlphaRef.mValue->get(reference);
+            uniforms.mAlphaTest
+                = osg::Vec4f(reference, static_cast<float>(alphaFunc->getFunction() - GL_NEVER), 0.f, 0.f);
+        }
         else
             uniforms.mAlphaTest = osg::Vec4f(0.f, static_cast<float>(GL_ALWAYS - GL_NEVER), 0.f, 0.f);
 
