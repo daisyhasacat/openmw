@@ -114,6 +114,9 @@ namespace Metal
         // Placeholder until the water shader is ported.
         const osg::Vec4f sWaterColor(0.12f, 0.25f, 0.32f, 0.75f);
 
+        // SceneUtil::disableFog sets the fog distances to 10000000.
+        constexpr float sDisabledFogDistance = 1000000.f;
+
         static_assert(sizeof(SceneUtil::PointLight) == sizeof(MetalPointLight));
         static_assert(offsetof(SceneUtil::PointLight, mAmbient) == offsetof(MetalPointLight, ambient));
         static_assert(offsetof(SceneUtil::PointLight, mRadius) == offsetof(MetalPointLight, radius));
@@ -766,6 +769,14 @@ namespace Metal
                 applyAttribute<osg::Uniform>(state.mPortalEnvironment[4], value.first.get(), value.second);
             else if (name == "metalPortalExitPlane")
                 applyAttribute<osg::Uniform>(state.mPortalExitPlane, value.first.get(), value.second);
+            else if (name == "sun.position")
+                applyAttribute<osg::Uniform>(state.mSunPosition, value.first.get(), value.second);
+            else if (name == "sun.diffuse")
+                applyAttribute<osg::Uniform>(state.mSunDiffuse, value.first.get(), value.second);
+            else if (name == "sun.ambient")
+                applyAttribute<osg::Uniform>(state.mSunAmbient, value.first.get(), value.second);
+            else if (name == "fog.end")
+                applyAttribute<osg::Uniform>(state.mFogEnd, value.first.get(), value.second);
             else if (name == "metalPortalBodyPlane")
                 applyAttribute<osg::Uniform>(state.mPortalBodyPlane, value.first.get(), value.second);
             else if (name == "texMat0")
@@ -1061,6 +1072,23 @@ namespace Metal
         uniforms.mSunAmbient = mFrame.mSunAmbient;
         uniforms.mFogColor = mFrame.mFogColor;
         uniforms.mFogRange = mFrame.mFogRange;
+        if (state.mSunPosition.mValue != nullptr)
+        {
+            osg::Vec4f position;
+            state.mSunPosition.mValue->get(position);
+            osg::Vec3f direction(position.x(), position.y(), position.z());
+            if (direction.normalize() > 0.f)
+                uniforms.mSunDirection = osg::Vec4f(direction, 0.f);
+        }
+        if (state.mSunDiffuse.mValue != nullptr)
+            state.mSunDiffuse.mValue->get(uniforms.mSunDiffuse);
+        if (state.mSunAmbient.mValue != nullptr)
+            state.mSunAmbient.mValue->get(uniforms.mSunAmbient);
+        // SceneUtil::disableFog moves the fog out of reach, as for the local map and character previews. Otherwise
+        // the frame's fog applies, which also covers underwater fog.
+        float fogEnd = 0.f;
+        if (state.mFogEnd.mValue != nullptr && state.mFogEnd.mValue->get(fogEnd) && fogEnd >= sDisabledFogDistance)
+            uniforms.mFogRange = osg::Vec4f(fogEnd, fogEnd, 0.f, 0.f);
         osg::Vec4f* environment[] = { &uniforms.mSunDirection, &uniforms.mSunDiffuse, &uniforms.mSunAmbient,
             &uniforms.mFogColor, &uniforms.mFogRange };
         for (std::size_t i = 0; i < state.mPortalEnvironment.size(); ++i)

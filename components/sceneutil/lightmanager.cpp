@@ -163,11 +163,15 @@ namespace SceneUtil
 
 #ifdef OPENMW_RENDERER_METAL
         // The Metal renderer bins this camera's lights into clusters itself; it finds them in the StateSet's user data.
+        // As with OpenGL, the sun uniforms are in view space, and a parent's overrides, such as the local map's, win.
         auto& lightState = cache.mStateSet[frameId];
         if (!lightState)
         {
             lightState = new osg::StateSet;
             lightState->setUserData(new ViewPointLights);
+            lightState->addUniform(new osg::Uniform("sun.position", osg::Vec4f{}));
+            lightState->addUniform(new osg::Uniform("sun.diffuse", osg::Vec4f{}));
+            lightState->addUniform(new osg::Uniform("sun.ambient", osg::Vec4f{}));
         }
         if (frame != cache.mLastFrameNumber)
         {
@@ -175,6 +179,12 @@ namespace SceneUtil
 
             // Don't use Camera::getViewMatrix, that one might be relative to another camera!
             const osg::RefMatrix* viewMatrix = cv->getCurrentRenderStage()->getInitialViewMatrix();
+            if (const auto& sun = node->getSunlight())
+            {
+                lightState->getUniform("sun.position")->set(sun->getPosition() * (*viewMatrix));
+                lightState->getUniform("sun.diffuse")->set(sun->getDiffuse());
+                lightState->getUniform("sun.ambient")->set(sun->getAmbient());
+            }
             auto& viewLights = static_cast<ViewPointLights&>(*lightState->getUserData());
             viewLights.mClusterFar = clusterFar;
             viewLights.mLights.clear();

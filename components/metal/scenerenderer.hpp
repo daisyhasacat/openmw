@@ -144,6 +144,12 @@ namespace Metal
             Slot<osg::Uniform> mPortalExitPlane;
             Slot<osg::Uniform> mPortalBodyPlane;
             std::array<Slot<osg::Uniform>, 5> mPortalEnvironment;
+            // The sun uniforms a LightManager pushes, or an override such as the local map's
+            Slot<osg::Uniform> mSunPosition;
+            Slot<osg::Uniform> mSunDiffuse;
+            Slot<osg::Uniform> mSunAmbient;
+            // Read to honor SceneUtil::disableFog
+            Slot<osg::Uniform> mFogEnd;
             // From the StateSet user data a LightManager pushes
             const SceneUtil::ViewPointLights* mPointLights = nullptr;
             ModeSlot mBlend;
