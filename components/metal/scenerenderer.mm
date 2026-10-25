@@ -276,9 +276,22 @@ namespace Metal
         id<MTLTexture> mOpaqueColor = nil;
         id<MTLTexture> mOpaqueDepth = nil;
 
+        // What is bound to the encoder, to skip redundant bindings, which cost the driver resource tracking per call.
+        static constexpr std::size_t sNumBindings = 32;
+        std::array<__unsafe_unretained id<MTLBuffer>, sNumBindings> mVertexBuffers{};
+        std::array<NSUInteger, sNumBindings> mVertexOffsets{};
+        std::array<__unsafe_unretained id<MTLBuffer>, sNumBindings> mFragmentBuffers{};
+        std::array<NSUInteger, sNumBindings> mFragmentOffsets{};
+        std::array<__unsafe_unretained id<MTLTexture>, sNumBindings> mFragmentTextures{};
+        std::array<__unsafe_unretained id<MTLSamplerState>, sNumBindings> mFragmentSamplers{};
+
         void beginEncoder(id<MTLRenderCommandEncoder> encoder, MTLWinding winding)
         {
             mEncoder = encoder;
+            mVertexBuffers.fill(nil);
+            mFragmentBuffers.fill(nil);
+            mFragmentTextures.fill(nil);
+            mFragmentSamplers.fill(nil);
             mBoundPipeline = nil;
             mBoundDepthState = nil;
             mWinding = mBoundWinding = winding;
@@ -289,6 +302,83 @@ namespace Metal
             [mEncoder setCullMode:MTLCullModeNone];
             [mEncoder setDepthBias:0 slopeScale:0 clamp:0];
             [mEncoder setDepthClipMode:MTLDepthClipModeClip];
+        }
+
+        // The bound objects are only compared by identity. The command buffer retains whatever is bound to it, so an
+        // object recorded here outlives the encoder and its address cannot be reused for another object meanwhile.
+        void setVertexBuffer(id<MTLBuffer> buffer, NSUInteger offset, NSUInteger index)
+        {
+            if (index >= sNumBindings)
+                return [mEncoder setVertexBuffer:buffer offset:offset atIndex:index];
+            if (mVertexBuffers[index] == buffer)
+            {
+                if (mVertexOffsets[index] != offset)
+                    [mEncoder setVertexBufferOffset:offset atIndex:index];
+            }
+            else
+                [mEncoder setVertexBuffer:buffer offset:offset atIndex:index];
+            mVertexBuffers[index] = buffer;
+            mVertexOffsets[index] = offset;
+        }
+
+        void setFragmentBuffer(id<MTLBuffer> buffer, NSUInteger offset, NSUInteger index)
+        {
+            if (index >= sNumBindings)
+                return [mEncoder setFragmentBuffer:buffer offset:offset atIndex:index];
+            if (mFragmentBuffers[index] == buffer)
+            {
+                if (mFragmentOffsets[index] != offset)
+                    [mEncoder setFragmentBufferOffset:offset atIndex:index];
+            }
+            else
+                [mEncoder setFragmentBuffer:buffer offset:offset atIndex:index];
+            mFragmentBuffers[index] = buffer;
+            mFragmentOffsets[index] = offset;
+        }
+
+        void setVertexBytes(const void* bytes, NSUInteger length, NSUInteger index)
+        {
+            [mEncoder setVertexBytes:bytes length:length atIndex:index];
+            if (index < sNumBindings)
+                mVertexBuffers[index] = nil;
+        }
+
+        void setFragmentBytes(const void* bytes, NSUInteger length, NSUInteger index)
+        {
+            [mEncoder setFragmentBytes:bytes length:length atIndex:index];
+            if (index < sNumBindings)
+                mFragmentBuffers[index] = nil;
+        }
+
+        // Copies a draw's uniforms once, for both stages at buffer 0.
+        void setUniforms(const void* bytes, std::size_t length)
+        {
+            const FrameAllocator::Allocation allocation = mAllocator.allocate(length);
+            std::memcpy(allocation.mData, bytes, length);
+            setVertexBuffer(allocation.mBuffer, allocation.mOffset, 0);
+            setFragmentBuffer(allocation.mBuffer, allocation.mOffset, 0);
+        }
+
+        void setFragmentTexture(id<MTLTexture> texture, NSUInteger index)
+        {
+            if (index < sNumBindings)
+            {
+                if (mFragmentTextures[index] == texture)
+                    return;
+                mFragmentTextures[index] = texture;
+            }
+            [mEncoder setFragmentTexture:texture atIndex:index];
+        }
+
+        void setFragmentSamplerState(id<MTLSamplerState> sampler, NSUInteger index)
+        {
+            if (index < sNumBindings)
+            {
+                if (mFragmentSamplers[index] == sampler)
+                    return;
+                mFragmentSamplers[index] = sampler;
+            }
+            [mEncoder setFragmentSamplerState:sampler atIndex:index];
         }
 
         void drawPrimitives(MTLPrimitiveType type, NSUInteger start, NSUInteger count)
@@ -1122,7 +1212,7 @@ namespace Metal
             applyStateSet(state, *stateSet);
         state.mBinding = getMaterialBinding(state, getShaderKind(state.mProgram.mValue));
 
-        return mResolvedStates.emplace(&graph, state).first->second;
+        return mResolvedStates.emplace(&graph, std::move(state)).first->second;
     }
 
     SceneRenderer::MaterialBinding SceneRenderer::getMaterialBinding(const ResolvedState& state, ShaderKind kind)
@@ -1281,9 +1371,16 @@ namespace Metal
 
     id<MTLRenderPipelineState> SceneRenderer::getPipeline(const PipelineKey& key)
     {
+        // Consecutive draws mostly share a pipeline, and comparing for equality is cheaper than searching the map.
+        if (mLastPipeline != nil && key == mLastPipelineKey)
+            return mLastPipeline;
         const auto found = mPipelines.find(key);
         if (found != mPipelines.end())
+        {
+            mLastPipelineKey = key;
+            mLastPipeline = found->second;
             return found->second;
+        }
 
         MTLVertexDescriptor* vertexDescriptor = [MTLVertexDescriptor vertexDescriptor];
         for (std::size_t i = 0; i < sNumAttributes; ++i)
@@ -1669,8 +1766,7 @@ namespace Metal
         if (stageClip)
             uniforms.mPortalExitPlane = *context.mClipPlane;
 
-        [context.mEncoder setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:0];
-        [context.mEncoder setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
+        context.setUniforms(&uniforms, sizeof(uniforms));
 
         if (clusters != nullptr)
         {
@@ -1678,30 +1774,20 @@ namespace Metal
             clusterUniforms.depthParams = simd_make_float4(clusters->mDepthParams.x(), clusters->mDepthParams.y(),
                 clusters->mDepthParams.z(), clusters->mDepthParams.w());
             clusterUniforms.gridSize = simd_make_int4(sClusterGridX, sClusterGridY, sClusterGridZ, 0);
-            [context.mEncoder setFragmentBytes:&clusterUniforms
-                                        length:sizeof(clusterUniforms)
-                                       atIndex:MetalLightBufferClusterUniforms];
-            [context.mEncoder setFragmentBuffer:clusters->mLights.mBuffer
-                                         offset:clusters->mLights.mOffset
-                                        atIndex:MetalLightBufferPointLights];
-            [context.mEncoder setFragmentBuffer:clusters->mGrid.mBuffer
-                                         offset:clusters->mGrid.mOffset
-                                        atIndex:MetalLightBufferGrid];
-            [context.mEncoder setFragmentBuffer:clusters->mIndices.mBuffer
-                                         offset:clusters->mIndices.mOffset
-                                        atIndex:MetalLightBufferIndices];
+            context.setFragmentBytes(&clusterUniforms, sizeof(clusterUniforms), MetalLightBufferClusterUniforms);
+            context.setFragmentBuffer(
+                clusters->mLights.mBuffer, clusters->mLights.mOffset, MetalLightBufferPointLights);
+            context.setFragmentBuffer(clusters->mGrid.mBuffer, clusters->mGrid.mOffset, MetalLightBufferGrid);
+            context.setFragmentBuffer(clusters->mIndices.mBuffer, clusters->mIndices.mOffset, MetalLightBufferIndices);
         }
 
-        [context.mEncoder setFragmentTexture:diffuseTexture != nil ? diffuseTexture : context.mTextures.getFallbackTexture()
-                                     atIndex:0];
-        [context.mEncoder setFragmentSamplerState:diffuseTexture != nil ? context.mTextures.getSampler(*diffuseMap)
-                                                                        : context.mTextures.getFallbackSampler()
-                                          atIndex:0];
-        [context.mEncoder setFragmentTexture:blendTexture != nil ? blendTexture : context.mTextures.getFallbackTexture()
-                                     atIndex:1];
-        [context.mEncoder setFragmentSamplerState:blendTexture != nil ? context.mTextures.getSampler(*blendMap)
-                                                                      : context.mTextures.getFallbackSampler()
-                                          atIndex:1];
+        context.setFragmentTexture(diffuseTexture != nil ? diffuseTexture : context.mTextures.getFallbackTexture(), 0);
+        context.setFragmentSamplerState(
+            diffuseTexture != nil ? context.mTextures.getSampler(*diffuseMap) : context.mTextures.getFallbackSampler(),
+            0);
+        context.setFragmentTexture(blendTexture != nil ? blendTexture : context.mTextures.getFallbackTexture(), 1);
+        context.setFragmentSamplerState(
+            blendTexture != nil ? context.mTextures.getSampler(*blendMap) : context.mTextures.getFallbackSampler(), 1);
 
         if (pipelineKey.mMaps != 0)
             bindMaterialMaps(state, binding, mapChannels, context);
@@ -1760,11 +1846,11 @@ namespace Metal
             state.mShadowFadeStart.mValue->get(fadeStart);
         uniforms.params = simd_make_float4(maximumDistance, fadeStart,
             Settings::shadows().mNormalOffsetDistance, validRegions ? 1.f : 0.f);
-        [context.mEncoder setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:MetalShadowBuffer];
+        context.setFragmentBytes(&uniforms, sizeof(uniforms), MetalShadowBuffer);
 
         for (std::size_t i = 0; i < sMaxShadowMaps; ++i)
-            [context.mEncoder setFragmentTexture:static_cast<int>(i) < count ? shadowMaps[i] : mFallbackDepth
-                                         atIndex:MetalTextureFirstShadowMap + i];
+            context.setFragmentTexture(
+                static_cast<int>(i) < count ? shadowMaps[i] : mFallbackDepth, MetalTextureFirstShadowMap + i);
     }
 
     void SceneRenderer::bindWater(const ResolvedState& state, const osg::Matrixd& modelView,
@@ -1828,8 +1914,7 @@ namespace Metal
         uniforms.flags = simd_make_int4(hasOpaque ? 1 : 0, Settings::water().mSunlightScattering ? 1 : 0,
             Settings::water().mWobblyShores ? 1 : 0, std::clamp(Settings::water().mRainRippleDetail.get(), 0, 2));
 
-        [context.mEncoder setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:0];
-        [context.mEncoder setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
+        context.setUniforms(&uniforms, sizeof(uniforms));
 
         // The water state set has the normal map on unit 0, the reflection on unit 1 and the ripples on unit 4.
         const auto textureOf = [&](std::size_t unit) -> id<MTLTexture> {
@@ -1838,16 +1923,15 @@ namespace Metal
             return result != nil ? result : context.mTextures.getFallbackTexture();
         };
         osg::Texture* normalMap = const_cast<osg::Texture*>(state.mTextures[0].mValue);
-        [context.mEncoder setFragmentTexture:textureOf(0) atIndex:MetalWaterTextureNormalMap];
-        [context.mEncoder setFragmentSamplerState:normalMap != nullptr ? context.mTextures.getSampler(*normalMap)
-                                                                        : context.mTextures.getFallbackSampler()
-                                          atIndex:MetalWaterTextureNormalMap];
-        [context.mEncoder setFragmentTexture:textureOf(1) atIndex:MetalWaterTextureReflection];
-        [context.mEncoder setFragmentTexture:textureOf(4) atIndex:MetalWaterTextureRipples];
-        [context.mEncoder setFragmentTexture:hasOpaque ? context.mOpaqueColor : context.mTextures.getFallbackTexture()
-                                     atIndex:MetalWaterTextureOpaqueColor];
-        [context.mEncoder setFragmentTexture:hasOpaque ? context.mOpaqueDepth : mFallbackDepth
-                                     atIndex:MetalWaterTextureOpaqueDepth];
+        context.setFragmentTexture(textureOf(0), MetalWaterTextureNormalMap);
+        context.setFragmentSamplerState(
+            normalMap != nullptr ? context.mTextures.getSampler(*normalMap) : context.mTextures.getFallbackSampler(),
+            MetalWaterTextureNormalMap);
+        context.setFragmentTexture(textureOf(1), MetalWaterTextureReflection);
+        context.setFragmentTexture(textureOf(4), MetalWaterTextureRipples);
+        context.setFragmentTexture(
+            hasOpaque ? context.mOpaqueColor : context.mTextures.getFallbackTexture(), MetalWaterTextureOpaqueColor);
+        context.setFragmentTexture(hasOpaque ? context.mOpaqueDepth : mFallbackDepth, MetalWaterTextureOpaqueDepth);
     }
 
     void SceneRenderer::bindMaterialMaps(const ResolvedState& state, const MaterialBinding& binding,
@@ -1856,11 +1940,11 @@ namespace Metal
         const auto bindTexture = [&](int unit, NSUInteger index) {
             osg::Texture* texture = const_cast<osg::Texture*>(state.mTextures[unit].mValue);
             id<MTLTexture> metalTexture = texture != nullptr ? context.mTextures.getTexture(*texture) : nil;
-            [context.mEncoder setFragmentTexture:metalTexture != nil ? metalTexture : context.mTextures.getFallbackTexture()
-                                         atIndex:index];
-            [context.mEncoder setFragmentSamplerState:metalTexture != nil ? context.mTextures.getSampler(*texture)
-                                                                           : context.mTextures.getFallbackSampler()
-                                              atIndex:index];
+            context.setFragmentTexture(
+                metalTexture != nil ? metalTexture : context.mTextures.getFallbackTexture(), index);
+            context.setFragmentSamplerState(
+                metalTexture != nil ? context.mTextures.getSampler(*texture) : context.mTextures.getFallbackSampler(),
+                index);
         };
 
         // Each map's texture matrix, reduced to its 2D affine part, and texture coordinate channel. OSG matrices
@@ -1882,7 +1966,7 @@ namespace Metal
             maps.mTransforms[slot * 2 + 1] = osg::Vec4f(matrix(0, 1), matrix(1, 1), matrix(3, 1), 0.f);
         }
         if (anyCoordinates)
-            [context.mEncoder setVertexBytes:&maps length:sizeof(maps) atIndex:MetalMaterialBufferMaps];
+            context.setVertexBytes(&maps, sizeof(maps), MetalMaterialBufferMaps);
 
         if (binding.mEnvUnit >= 0)
         {
@@ -1904,7 +1988,7 @@ namespace Metal
                 state.mEnvMapLumaBias.mValue->get(lumaBias);
                 material.mEnvMapLumaBias = osg::Vec4f(lumaBias.x(), lumaBias.y(), 0.f, 0.f);
             }
-            [context.mEncoder setFragmentBytes:&material length:sizeof(material) atIndex:MetalMaterialBufferMaterial];
+            context.setFragmentBytes(&material, sizeof(material), MetalMaterialBufferMaterial);
         }
     }
 
@@ -1977,7 +2061,7 @@ namespace Metal
             if (!usable)
             {
                 attribute = VertexAttributeKey{ defaultFormats[i], 16, true };
-                [context.mEncoder setVertexBuffer:mDefaultAttributes offset:defaultOffsets[i] atIndex:bufferIndex];
+                context.setVertexBuffer(mDefaultAttributes, defaultOffsets[i], bufferIndex);
                 continue;
             }
 
@@ -1987,7 +2071,7 @@ namespace Metal
             const BufferRange range = mGeometry->getBuffer(*array, context.mAllocator);
             if (range.mBuffer == nil)
                 return;
-            [context.mEncoder setVertexBuffer:range.mBuffer offset:range.mOffset atIndex:bufferIndex];
+            context.setVertexBuffer(range.mBuffer, range.mOffset, bufferIndex);
 
             if (i == sColorAttribute)
                 hasVertexColors = true;
@@ -2177,21 +2261,15 @@ namespace Metal
         pipelineKey.mAttributes[sTexCoordAttribute] = VertexAttributeKey{ MTLVertexFormatFloat2, 36, false };
         pipelineKey.mAttributes[sTexCoord1Attribute] = VertexAttributeKey{ MTLVertexFormatFloat2, 36, false };
 
-        [context.mEncoder setVertexBuffer:allocation.mBuffer
-                                   offset:allocation.mOffset + offsetof(ParticleVertex, mPosition)
-                                  atIndex:sFirstVertexBuffer - sPositionAttribute];
-        [context.mEncoder setVertexBuffer:mDefaultAttributes
-                                   offset:sDefaultNormalOffset
-                                  atIndex:sFirstVertexBuffer - sNormalAttribute];
-        [context.mEncoder setVertexBuffer:allocation.mBuffer
-                                   offset:allocation.mOffset + offsetof(ParticleVertex, mColor)
-                                  atIndex:sFirstVertexBuffer - sColorAttribute];
-        [context.mEncoder setVertexBuffer:allocation.mBuffer
-                                   offset:allocation.mOffset + offsetof(ParticleVertex, mTexCoord)
-                                  atIndex:sFirstVertexBuffer - sTexCoordAttribute];
-        [context.mEncoder setVertexBuffer:allocation.mBuffer
-                                   offset:allocation.mOffset + offsetof(ParticleVertex, mTexCoord)
-                                  atIndex:sFirstVertexBuffer - sTexCoord1Attribute];
+        context.setVertexBuffer(allocation.mBuffer, allocation.mOffset + offsetof(ParticleVertex, mPosition),
+            sFirstVertexBuffer - sPositionAttribute);
+        context.setVertexBuffer(mDefaultAttributes, sDefaultNormalOffset, sFirstVertexBuffer - sNormalAttribute);
+        context.setVertexBuffer(allocation.mBuffer, allocation.mOffset + offsetof(ParticleVertex, mColor),
+            sFirstVertexBuffer - sColorAttribute);
+        context.setVertexBuffer(allocation.mBuffer, allocation.mOffset + offsetof(ParticleVertex, mTexCoord),
+            sFirstVertexBuffer - sTexCoordAttribute);
+        context.setVertexBuffer(allocation.mBuffer, allocation.mOffset + offsetof(ParticleVertex, mTexCoord),
+            sFirstVertexBuffer - sTexCoord1Attribute);
 
         // Particles draw with their diffuse texture only.
         MaterialBinding binding;

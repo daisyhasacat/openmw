@@ -389,6 +389,8 @@ namespace Metal
             mLightClusters;
         std::unordered_map<const osg::Program*, ShaderKind> mShaderKinds;
         std::map<PipelineKey, id<MTLRenderPipelineState>> mPipelines;
+        PipelineKey mLastPipelineKey;
+        id<MTLRenderPipelineState> mLastPipeline = nil;
         std::map<std::pair<unsigned, bool>, id<MTLDepthStencilState>> mDepthStates;
     };
 }

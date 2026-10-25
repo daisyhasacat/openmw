@@ -72,6 +72,7 @@ namespace Metal
 
         id<MTLDevice> mDevice;
         unsigned mFrameNumber = 0;
+        unsigned mLastCollectFrame = 0;
         std::unordered_map<const void*, Entry> mBuffers;
         std::unordered_map<const void*, Entry> mIndexBuffers;
         std::unordered_map<const void*, Entry> mConvertedIndices;
