@@ -35,6 +35,7 @@ namespace osg
     class ColorMask;
     class FrontFace;
     class Point;
+    class PolygonOffset;
     class Uniform;
 }
 
@@ -126,6 +127,8 @@ namespace Metal
             TerrainComposite,
             GlobalMap,
             Portal,
+            // The shadow casting program the shadow technique overrides casters with
+            ShadowCast,
         };
 
         template <class T>
@@ -141,8 +144,12 @@ namespace Metal
             unsigned mOverride = 0;
         };
 
-        // Texture units the renderer reads; objects.frag's maps use units 0 to 7.
-        static constexpr std::size_t sNumTextureUnits = 8;
+        // Texture units the renderer reads: objects.frag's maps use units 0 to 7, and shared textures such as shadow
+        // maps are reserved from the top of the 16 the engine assumes.
+        static constexpr std::size_t sNumTextureUnits = 16;
+        static constexpr std::size_t sNumMaterialUnits = 8;
+        // As MetalMaxShadowMaps
+        static constexpr std::size_t sMaxShadowMaps = 8;
         // As MetalNumMapSlots in files/shaders/metal/shaderinterface.h
         static constexpr std::size_t sNumMapSlots = 8;
 
@@ -162,9 +169,20 @@ namespace Metal
         struct ResolvedState
         {
             std::array<Slot<osg::Texture>, sNumTextureUnits> mTextures;
-            std::array<Slot<SceneUtil::TextureType>, sNumTextureUnits> mTextureTypes;
+            std::array<Slot<SceneUtil::TextureType>, sNumMaterialUnits> mTextureTypes;
             // The texMat<unit> uniforms
-            std::array<Slot<osg::Uniform>, sNumTextureUnits> mTexMatrices;
+            std::array<Slot<osg::Uniform>, sNumMaterialUnits> mTexMatrices;
+            // Shadow receiving: the shadowTexture<i> unit uniforms and the shadowSpaceMatrix<i> and
+            // validRegionMatrix<i> uniforms
+            std::array<Slot<osg::Uniform>, sMaxShadowMaps> mShadowTextureUnits;
+            std::array<Slot<osg::Uniform>, sMaxShadowMaps> mShadowSpaceMatrices;
+            std::array<Slot<osg::Uniform>, sMaxShadowMaps> mValidRegionMatrices;
+            Slot<osg::Uniform> mMaximumShadowMapDistance;
+            Slot<osg::Uniform> mShadowFadeStart;
+            // Shadow casting
+            Slot<osg::Uniform> mUseDiffuseMapForShadowAlpha;
+            Slot<osg::Uniform> mAlphaTestShadows;
+            Slot<osg::PolygonOffset> mPolygonOffset;
             Slot<osg::Program> mProgram;
             Slot<SceneUtil::Material> mMaterial;
             Slot<osg::BlendFunc> mBlendFunc;
@@ -208,6 +226,8 @@ namespace Metal
             ModeSlot mCullFaceMode;
             // Clipping by the render stage's osg::ClipNode plane, as for water reflections
             ModeSlot mClipPlane0;
+            ModeSlot mPolygonOffsetFill;
+            ModeSlot mDepthClamp;
             // Derived from the above once the whole path is applied
             MaterialBinding mBinding;
         };
@@ -243,6 +263,7 @@ namespace Metal
             std::uint32_t mMaps = 0;
             // Texture coordinate channels in the vertex data, 2 to 4
             int mUVChannels = 2;
+            int mShadowMaps = 0;
 
             auto operator<=>(const PipelineKey&) const = default;
         };
@@ -306,6 +327,15 @@ namespace Metal
         void drawParticles(const osgParticle::ParticleSystem& particles, const ResolvedState& state,
             const osg::Matrixd& modelView, const osg::Matrixd& projection, DrawContext& context);
 
+        using ShadowMaps = std::array<id<MTLTexture>, sMaxShadowMaps>;
+        /// Finds the sun shadow maps a draw receives, in order, stopping at the first one that is missing or disabled.
+        /// Returns how many there are.
+        static int getShadowMaps(const ResolvedState& state, DrawContext& context, ShadowMaps& shadowMaps);
+        void bindShadows(const ResolvedState& state, const ShadowMaps& shadowMaps, int count, DrawContext& context);
+        /// Renders a camera that only has a depth attachment, such as a shadow map.
+        void renderDepthStage(const osgUtil::RenderStage& stage, const osg::Texture& texture,
+            id<MTLCommandBuffer> commandBuffer, FrameAllocator& allocator, TextureCache& textures);
+
         /// Binds the material maps' textures and their MapUniforms and MaterialUniforms.
         void bindMaterialMaps(const ResolvedState& state, const MaterialBinding& binding,
             const std::array<int, sNumMapSlots>& mapChannels, DrawContext& context);
@@ -321,7 +351,7 @@ namespace Metal
         MTLPixelFormat mDepthFormat;
         id<MTLLibrary> mLibrary;
         std::map<std::tuple<int, bool, std::uint32_t, int>, id<MTLFunction>> mVertexFunctions;
-        std::map<std::tuple<bool, bool, int, bool, bool, std::uint32_t, int>, id<MTLFunction>> mFragmentFunctions;
+        std::map<std::tuple<bool, bool, int, bool, bool, std::uint32_t, int, int>, id<MTLFunction>> mFragmentFunctions;
         id<MTLBuffer> mDefaultAttributes;
         id<MTLTexture> mRenderTargetDepth;
 

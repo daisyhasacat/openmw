@@ -31,6 +31,13 @@ enum MetalFunctionConstant
     MetalFunctionConstantMaps = 5,
     // int: how many texture coordinate channels (WorldVertexIn texCoord0 to texCoord3) the vertex data provides
     MetalFunctionConstantUVChannels = 6,
+    // int: how many sun shadow maps the draw receives, up to MetalMaxShadowMaps
+    MetalFunctionConstantShadowMaps = 7,
+};
+
+enum
+{
+    MetalMaxShadowMaps = 8,
 };
 
 // Material textures and options beyond the diffuse map, as for files/shaders/compatibility/objects.frag
@@ -76,6 +83,8 @@ enum MetalTexture
     MetalTextureBlendMap = 1,
     MetalTextureFirstMap = 2,
     MetalTextureEnv = MetalTextureFirstMap + MetalNumMapSlots,
+    // MetalMaxShadowMaps depth textures, sampled with comparison
+    MetalTextureFirstShadowMap = MetalTextureEnv + 1,
 };
 
 // Further buffer indices: MapUniforms for the vertex function, MaterialUniforms for the fragment function
@@ -83,6 +92,18 @@ enum MetalMaterialBuffer
 {
     MetalMaterialBufferMaps = 1,
     MetalMaterialBufferMaterial = 5,
+    // ShadowUniforms for the fragment function
+    MetalShadowBuffer = 6,
+};
+
+struct ShadowUniforms
+{
+    // Eye space to each shadow map's texture coordinates and OpenGL window depth
+    METAL_FLOAT4X4 shadowSpace[MetalMaxShadowMaps];
+    // Eye space to each shadow map's valid region, for perspective shadow maps
+    METAL_FLOAT4X4 validRegion[MetalMaxShadowMaps];
+    // x: maximum shadow distance, y: fade start, z: normal offset distance, w: valid regions given
+    METAL_FLOAT4 params;
 };
 
 enum MetalShaderMode
@@ -93,6 +114,8 @@ enum MetalShaderMode
     MetalShaderModePortal = 2,
     // The shader water: waterVertex and waterFragment in water.metal
     MetalShaderModeWater = 3,
+    // Depth-only shadow map casting; shadowCastFragment, when alpha matters
+    MetalShaderModeShadowCast = 4,
 };
 
 // Buffer indices of the world fragment shader's clustered lighting resources.
@@ -225,7 +248,8 @@ struct DrawUniforms
     METAL_FLOAT4 portalBodyPlane;
     // x: SceneUtil::VertexColorModes, y: unused, z: diffuse texture, w: fog
     METAL_INT4 flags;
-    // x: blend map, y: unused, z: terrain composite map pass, w: unused
+    // x: blend map, y: shadow casting with the diffuse map's alpha, z: terrain composite map pass, w: shadow casting
+    // discards translucent fragments
     METAL_INT4 flags2;
 };
 

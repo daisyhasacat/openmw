@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -16,6 +17,7 @@
 #include <osg/FrontFace>
 #include <osg/Geometry>
 #include <osg/Point>
+#include <osg/PolygonOffset>
 #include <osg/Program>
 #include <osg/Texture2D>
 
@@ -222,6 +224,17 @@ namespace Metal
             slot.mOverride = value;
         }
 
+        // The index of a uniform named prefix followed by one digit below count
+        std::optional<std::size_t> getUniformIndex(std::string_view name, std::string_view prefix, std::size_t count)
+        {
+            if (name.size() != prefix.size() + 1 || !name.starts_with(prefix) || name.back() < '0')
+                return std::nullopt;
+            const auto index = static_cast<std::size_t>(name.back() - '0');
+            if (index >= count)
+                return std::nullopt;
+            return index;
+        }
+
         template <class Slot>
         void applyMode(Slot& slot, unsigned value)
         {
@@ -250,6 +263,9 @@ namespace Metal
         // The pass's front face winding; osg::FrontFace CLOCKWISE reverses it for a draw.
         MTLWinding mWinding = MTLWindingCounterClockwise;
         MTLWinding mBoundWinding = MTLWindingCounterClockwise;
+        // osg::PolygonOffset as depth bias, and GL_DEPTH_CLAMP
+        osg::Vec2f mBoundDepthBias = osg::Vec2f();
+        MTLDepthClipMode mBoundDepthClipMode = MTLDepthClipModeClip;
         // The stage's osg::ClipNode plane, in eye space
         std::optional<osg::Vec4f> mClipPlane = std::nullopt;
         // Splits the pass to copy the scene before transparent geometry, once, for shader water.
@@ -265,8 +281,12 @@ namespace Metal
             mBoundDepthState = nil;
             mWinding = mBoundWinding = winding;
             mBoundCullMode = MTLCullModeNone;
+            mBoundDepthBias = osg::Vec2f();
+            mBoundDepthClipMode = MTLDepthClipModeClip;
             [mEncoder setFrontFacingWinding:winding];
             [mEncoder setCullMode:MTLCullModeNone];
+            [mEncoder setDepthBias:0 slopeScale:0 clamp:0];
+            [mEncoder setDepthClipMode:MTLDepthClipModeClip];
         }
 
         void drawPrimitives(MTLPrimitiveType type, NSUInteger start, NSUInteger count)
@@ -647,6 +667,49 @@ namespace Metal
         return mRenderTargetDepth;
     }
 
+    void SceneRenderer::renderDepthStage(const osgUtil::RenderStage& stage, const osg::Texture& texture,
+        id<MTLCommandBuffer> commandBuffer, FrameAllocator& allocator, TextureCache& textures)
+    {
+        const osg::Viewport* viewport = stage.getViewport();
+        unsigned width = static_cast<unsigned>(std::max(texture.getTextureWidth(), 0));
+        unsigned height = static_cast<unsigned>(std::max(texture.getTextureHeight(), 0));
+        if ((width == 0 || height == 0) && viewport != nullptr)
+        {
+            width = static_cast<unsigned>(viewport->x() + viewport->width());
+            height = static_cast<unsigned>(viewport->y() + viewport->height());
+        }
+        if (width == 0 || height == 0)
+            return;
+
+        // Receivers sample this as a depth texture, in OpenGL row order like the other render targets.
+        id<MTLTexture> target
+            = textures.getRenderTarget(texture, width, height, false, nullptr, sRenderTargetDepthFormat);
+
+        MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+        pass.depthAttachment.texture = target;
+        pass.depthAttachment.loadAction = MTLLoadActionClear;
+        pass.depthAttachment.storeAction = MTLStoreActionStore;
+        pass.depthAttachment.clearDepth = 1.0 - stage.getClearDepth();
+
+        id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
+        encoder.label = stage.getCamera()->getName().empty()
+            ? @"Depth"
+            : [NSString stringWithUTF8String:stage.getCamera()->getName().c_str()];
+        if (viewport != nullptr)
+            [encoder setViewport:MTLViewport{ viewport->x(), viewport->y(), viewport->width(), viewport->height(), 0,
+                                     1 }];
+        else
+            [encoder setViewport:MTLViewport{ 0, 0, static_cast<double>(width), static_cast<double>(height), 0, 1 }];
+
+        DrawContext context{ encoder, allocator, textures, MTLPixelFormatInvalid, sRenderTargetDepthFormat };
+        context.mFlipY = true;
+        context.beginEncoder(encoder, MTLWindingClockwise);
+        context.mClipPlane = getStageClipPlane(stage);
+        drawBin(stage, context);
+
+        [encoder endEncoding];
+    }
+
     void SceneRenderer::renderStageToTexture(const osgUtil::RenderStage& stage, id<MTLCommandBuffer> commandBuffer,
         FrameAllocator& allocator, TextureCache& textures)
     {
@@ -663,7 +726,13 @@ namespace Metal
         if (found == attachments.end())
             found = attachments.find(osg::Camera::COLOR_BUFFER0);
         if (found == attachments.end())
+        {
+            // Shadow maps render depth only.
+            const auto depth = attachments.find(osg::Camera::DEPTH_BUFFER);
+            if (depth != attachments.end() && depth->second._texture != nullptr)
+                renderDepthStage(stage, *depth->second._texture, commandBuffer, allocator, textures);
             return;
+        }
 
         // A camera can render into a texture, an image, or both, such as GlobalMap's overlay updates with a CPU copy.
         const osg::Camera::Attachment& colorAttachment = found->second;
@@ -897,6 +966,9 @@ namespace Metal
                 case osg::StateAttribute::FRONTFACE:
                     applyAttribute<osg::FrontFace>(state.mFrontFace, attribute, value.second);
                     break;
+                case osg::StateAttribute::POLYGONOFFSET:
+                    applyAttribute<osg::PolygonOffset>(state.mPolygonOffset, attribute, value.second);
+                    break;
                 default:
                     break;
             }
@@ -918,6 +990,12 @@ namespace Metal
                 case GL_CLIP_PLANE0:
                     applyMode(state.mClipPlane0, value);
                     break;
+                case GL_POLYGON_OFFSET_FILL:
+                    applyMode(state.mPolygonOffsetFill, value);
+                    break;
+                case GL_DEPTH_CLAMP:
+                    applyMode(state.mDepthClamp, value);
+                    break;
                 default:
                     break;
             }
@@ -931,6 +1009,8 @@ namespace Metal
             if (texture != textures[unit].end())
                 applyAttribute<osg::Texture>(
                     state.mTextures[unit], texture->second.first.get(), texture->second.second);
+            if (unit >= sNumMaterialUnits)
+                continue;
             const auto type
                 = textures[unit].find(osg::StateAttribute::TypeMemberPair(SceneUtil::TextureType::AttributeType, 0));
             if (type != textures[unit].end())
@@ -966,9 +1046,22 @@ namespace Metal
                 applyAttribute<osg::Uniform>(state.mFogEnd, value.first.get(), value.second);
             else if (name == "metalPortalBodyPlane")
                 applyAttribute<osg::Uniform>(state.mPortalBodyPlane, value.first.get(), value.second);
-            else if (name.size() == 7 && name.starts_with("texMat") && name[6] >= '0'
-                && name[6] < '0' + static_cast<char>(sNumTextureUnits))
-                applyAttribute<osg::Uniform>(state.mTexMatrices[name[6] - '0'], value.first.get(), value.second);
+            else if (const auto unit = getUniformIndex(name, "texMat", sNumMaterialUnits))
+                applyAttribute<osg::Uniform>(state.mTexMatrices[*unit], value.first.get(), value.second);
+            else if (const auto textureMap = getUniformIndex(name, "shadowTexture", sMaxShadowMaps))
+                applyAttribute<osg::Uniform>(state.mShadowTextureUnits[*textureMap], value.first.get(), value.second);
+            else if (const auto spaceMap = getUniformIndex(name, "shadowSpaceMatrix", sMaxShadowMaps))
+                applyAttribute<osg::Uniform>(state.mShadowSpaceMatrices[*spaceMap], value.first.get(), value.second);
+            else if (const auto regionMap = getUniformIndex(name, "validRegionMatrix", sMaxShadowMaps))
+                applyAttribute<osg::Uniform>(state.mValidRegionMatrices[*regionMap], value.first.get(), value.second);
+            else if (name == "maximumShadowMapDistance")
+                applyAttribute<osg::Uniform>(state.mMaximumShadowMapDistance, value.first.get(), value.second);
+            else if (name == "shadowFadeStart")
+                applyAttribute<osg::Uniform>(state.mShadowFadeStart, value.first.get(), value.second);
+            else if (name == "useDiffuseMapForShadowAlpha")
+                applyAttribute<osg::Uniform>(state.mUseDiffuseMapForShadowAlpha, value.first.get(), value.second);
+            else if (name == "alphaTestShadows")
+                applyAttribute<osg::Uniform>(state.mAlphaTestShadows, value.first.get(), value.second);
             else if (name == "sun.specular")
                 applyAttribute<osg::Uniform>(state.mSunSpecular, value.first.get(), value.second);
             else if (name == "envMapColor")
@@ -1039,7 +1132,7 @@ namespace Metal
             { "glossMap", { MetalMapSlotGloss, MetalMapGloss } },
         };
         binding.mDiffuseUnit = -1;
-        for (std::size_t unit = 0; unit < sNumTextureUnits; ++unit)
+        for (std::size_t unit = 0; unit < sNumMaterialUnits; ++unit)
         {
             const osg::Texture* texture = state.mTextures[unit].mValue;
             if (texture == nullptr)
@@ -1098,7 +1191,9 @@ namespace Metal
         for (unsigned i = 0; i < program->getNumShaders(); ++i)
         {
             const std::string_view name = program->getShader(i)->getName();
-            if (name.find("terrain_composite") != std::string_view::npos)
+            if (name.find("shadowcasting") != std::string_view::npos)
+                kind = ShaderKind::ShadowCast;
+            else if (name.find("terrain_composite") != std::string_view::npos)
                 kind = ShaderKind::TerrainComposite;
             else if (name.find("terrain") != std::string_view::npos)
                 kind = ShaderKind::Terrain;
@@ -1136,8 +1231,12 @@ namespace Metal
 
     id<MTLFunction> SceneRenderer::getFragmentFunction(const PipelineKey& key)
     {
+        // Shadow casters whose alpha does not matter only write depth.
+        if (key.mShaderMode == MetalShaderModeShadowCast && !key.mAlphaTest)
+            return nil;
+
         const auto variant = std::make_tuple(key.mAlphaTest, key.mClipPlanes, key.mShaderMode, key.mLit,
-            key.mPointLights, key.mMaps, key.mUVChannels);
+            key.mPointLights, key.mMaps, key.mUVChannels, key.mShadowMaps);
         const auto found = mFragmentFunctions.find(variant);
         if (found != mFragmentFunctions.end())
             return found->second;
@@ -1150,9 +1249,14 @@ namespace Metal
         [constants setConstantValue:&key.mPointLights type:MTLDataTypeBool atIndex:MetalFunctionConstantPointLights];
         [constants setConstantValue:&key.mMaps type:MTLDataTypeUInt atIndex:MetalFunctionConstantMaps];
         [constants setConstantValue:&key.mUVChannels type:MTLDataTypeInt atIndex:MetalFunctionConstantUVChannels];
-        id<MTLFunction> function = key.mShaderMode == MetalShaderModeWater
-            ? getShaderFunction(mLibrary, "waterFragment")
-            : getShaderFunction(mLibrary, "worldFragment", constants);
+        [constants setConstantValue:&key.mShadowMaps type:MTLDataTypeInt atIndex:MetalFunctionConstantShadowMaps];
+        id<MTLFunction> function;
+        if (key.mShaderMode == MetalShaderModeWater)
+            function = getShaderFunction(mLibrary, "waterFragment");
+        else if (key.mShaderMode == MetalShaderModeShadowCast)
+            function = getShaderFunction(mLibrary, "shadowCastFragment", constants);
+        else
+            function = getShaderFunction(mLibrary, "worldFragment", constants);
         mFragmentFunctions.emplace(variant, function);
         return function;
     }
@@ -1191,7 +1295,8 @@ namespace Metal
         MTLRenderPipelineColorAttachmentDescriptor* color = descriptor.colorAttachments[0];
         color.pixelFormat = key.mColorFormat;
         color.writeMask = static_cast<MTLColorWriteMask>(key.mColorMask);
-        color.blendingEnabled = key.mBlend;
+        // Depth-only passes, such as shadow maps, have no color to blend.
+        color.blendingEnabled = key.mBlend && key.mColorFormat != MTLPixelFormatInvalid;
         color.sourceRGBBlendFactor = toBlendFactor(key.mSource);
         color.destinationRGBBlendFactor = toBlendFactor(key.mDestination);
         color.sourceAlphaBlendFactor = toBlendFactor(key.mSourceAlpha);
@@ -1313,12 +1418,23 @@ namespace Metal
         // applies where GL_CLIP_PLANE0 is enabled, unless a portal plane takes its place.
         const bool stageClip
             = state.mClipPlane0.mEnabled && context.mClipPlane.has_value() && state.mPortalExitPlane.mValue == nullptr;
-        pipelineKey.mAlphaTest = usesAlphaTest(state);
+        // Shadow casters may also discard translucent fragments.
+        bool alphaTestShadows = false;
+        bool useDiffuseMapForShadowAlpha = true;
+        if (kind == ShaderKind::ShadowCast)
+        {
+            if (state.mAlphaTestShadows.mValue != nullptr)
+                state.mAlphaTestShadows.mValue->get(alphaTestShadows);
+            if (state.mUseDiffuseMapForShadowAlpha.mValue != nullptr)
+                state.mUseDiffuseMapForShadowAlpha.mValue->get(useDiffuseMapForShadowAlpha);
+        }
+        pipelineKey.mAlphaTest = usesAlphaTest(state) || alphaTestShadows;
         pipelineKey.mClipPlanes = usesClipPlanes(state, kind) || stageClip;
 
         pipelineKey.mShaderMode = kind == ShaderKind::Sky ? MetalShaderModeSky
             : kind == ShaderKind::Portal                  ? MetalShaderModePortal
             : kind == ShaderKind::Water                   ? MetalShaderModeWater
+            : kind == ShaderKind::ShadowCast              ? MetalShaderModeShadowCast
                                                           : MetalShaderModeSurface;
         const bool lit = kind == ShaderKind::Lit || kind == ShaderKind::Terrain;
         pipelineKey.mLit = lit;
@@ -1331,6 +1447,9 @@ namespace Metal
                 clusters = nullptr;
         }
         pipelineKey.mPointLights = clusters != nullptr;
+        ShadowMaps shadowMaps{};
+        const int shadowCount = lit ? getShadowMaps(state, context, shadowMaps) : 0;
+        pipelineKey.mShadowMaps = shadowCount;
 
         id<MTLRenderPipelineState> pipeline = getPipeline(pipelineKey);
         if (pipeline != context.mBoundPipeline)
@@ -1349,6 +1468,22 @@ namespace Metal
         {
             [context.mEncoder setDepthStencilState:depthState];
             context.mBoundDepthState = depthState;
+        }
+
+        // Polygon offset pushes depth away from the eye, which is toward 0 in reversed depth.
+        osg::Vec2f depthBias;
+        if (state.mPolygonOffsetFill.mEnabled && state.mPolygonOffset.mValue != nullptr)
+            depthBias = osg::Vec2f(-state.mPolygonOffset.mValue->getUnits(), -state.mPolygonOffset.mValue->getFactor());
+        if (depthBias != context.mBoundDepthBias)
+        {
+            [context.mEncoder setDepthBias:depthBias.x() slopeScale:depthBias.y() clamp:0];
+            context.mBoundDepthBias = depthBias;
+        }
+        const MTLDepthClipMode depthClipMode = state.mDepthClamp.mEnabled ? MTLDepthClipModeClamp : MTLDepthClipModeClip;
+        if (depthClipMode != context.mBoundDepthClipMode)
+        {
+            [context.mEncoder setDepthClipMode:depthClipMode];
+            context.mBoundDepthClipMode = depthClipMode;
         }
 
         MTLCullMode cullMode = MTLCullModeNone;
@@ -1453,7 +1588,8 @@ namespace Metal
             state.mAlpha.mValue->get(alpha);
         if (state.mActorFade.mValue != nullptr)
             state.mActorFade.mValue->get(actorFade);
-        uniforms.mMaterialParams.z() = kind == ShaderKind::Lit ? alpha * actorFade : 1.f;
+        uniforms.mMaterialParams.z()
+            = kind == ShaderKind::Lit || kind == ShaderKind::ShadowCast ? alpha * actorFade : 1.f;
         if (state.mSunSpecular.mValue != nullptr)
             state.mSunSpecular.mValue->get(uniforms.mSunSpecular);
 
@@ -1496,7 +1632,9 @@ namespace Metal
         uniforms.mFlags[2] = diffuseTexture != nil ? 1 : 0;
         uniforms.mFlags[3] = lit ? 1 : 0;
         uniforms.mFlags2[0] = blendTexture != nil && usesBlendMap ? 1 : 0;
+        uniforms.mFlags2[1] = useDiffuseMapForShadowAlpha && diffuseTexture != nil ? 1 : 0;
         uniforms.mFlags2[2] = kind == ShaderKind::TerrainComposite ? 1 : 0;
+        uniforms.mFlags2[3] = alphaTestShadows ? 1 : 0;
         if (kind != ShaderKind::Sky && state.mPortalExitPlane.mValue != nullptr)
             state.mPortalExitPlane.mValue->get(uniforms.mPortalExitPlane);
         if (state.mPortalBodyPlane.mValue != nullptr)
@@ -1540,7 +1678,66 @@ namespace Metal
 
         if (pipelineKey.mMaps != 0)
             bindMaterialMaps(state, binding, mapChannels, context);
+        if (shadowCount > 0)
+            bindShadows(state, shadowMaps, shadowCount, context);
         return true;
+    }
+
+    int SceneRenderer::getShadowMaps(const ResolvedState& state, DrawContext& context, ShadowMaps& shadowMaps)
+    {
+        int count = 0;
+        for (std::size_t i = 0; i < sMaxShadowMaps; ++i)
+        {
+            int unit = -1;
+            if (state.mShadowTextureUnits[i].mValue == nullptr || state.mShadowSpaceMatrices[i].mValue == nullptr
+                || !state.mShadowTextureUnits[i].mValue->get(unit) || unit < 0
+                || static_cast<std::size_t>(unit) >= sNumTextureUnits)
+                break;
+            // Disabled shadows bind a placeholder that compares as ALWAYS.
+            osg::Texture* texture = const_cast<osg::Texture*>(state.mTextures[unit].mValue);
+            if (texture == nullptr || !texture->getShadowComparison()
+                || texture->getShadowCompareFunc() == osg::Texture::ALWAYS)
+                break;
+            // Only shadow maps already rendered this run have a depth render target.
+            id<MTLTexture> metalTexture = context.mTextures.getTexture(*texture);
+            if (metalTexture == nil || metalTexture.pixelFormat != MTLPixelFormatDepth32Float)
+                break;
+            shadowMaps[count++] = metalTexture;
+        }
+        return count;
+    }
+
+    void SceneRenderer::bindShadows(
+        const ResolvedState& state, const ShadowMaps& shadowMaps, int count, DrawContext& context)
+    {
+        ShadowUniforms uniforms{};
+        bool validRegions = true;
+        for (int i = 0; i < count; ++i)
+        {
+            osg::Matrixf matrix;
+            state.mShadowSpaceMatrices[i].mValue->get(matrix);
+            std::memcpy(&uniforms.shadowSpace[i], matrix.ptr(), sizeof(uniforms.shadowSpace[i]));
+            if (state.mValidRegionMatrices[i].mValue != nullptr)
+            {
+                state.mValidRegionMatrices[i].mValue->get(matrix);
+                std::memcpy(&uniforms.validRegion[i], matrix.ptr(), sizeof(uniforms.validRegion[i]));
+            }
+            else
+                validRegions = false;
+        }
+        float maximumDistance = std::numeric_limits<float>::max();
+        float fadeStart = std::numeric_limits<float>::max();
+        if (state.mMaximumShadowMapDistance.mValue != nullptr)
+            state.mMaximumShadowMapDistance.mValue->get(maximumDistance);
+        if (state.mShadowFadeStart.mValue != nullptr)
+            state.mShadowFadeStart.mValue->get(fadeStart);
+        uniforms.params = simd_make_float4(maximumDistance, fadeStart,
+            Settings::shadows().mNormalOffsetDistance, validRegions ? 1.f : 0.f);
+        [context.mEncoder setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:MetalShadowBuffer];
+
+        for (std::size_t i = 0; i < sMaxShadowMaps; ++i)
+            [context.mEncoder setFragmentTexture:static_cast<int>(i) < count ? shadowMaps[i] : mFallbackDepth
+                                         atIndex:MetalTextureFirstShadowMap + i];
     }
 
     void SceneRenderer::bindWater(const ResolvedState& state, const osg::Matrixd& modelView,

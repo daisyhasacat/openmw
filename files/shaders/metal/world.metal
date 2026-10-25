@@ -4,8 +4,9 @@
 
 using namespace metal;
 
-// Objects, terrain and the sky, as files/shaders/compatibility/objects.frag, terrain.frag and sky.frag do: the sun and
-// clustered point lights with specular highlights, fog, and the material maps. The water shader is not ported yet.
+// Objects, terrain and the sky, as files/shaders/compatibility/objects.frag, terrain.frag and sky.frag do: the sun with
+// its shadow maps and the clustered point lights with specular highlights, fog, and the material maps. Shadow map
+// casting is here too; the water is in water.metal.
 
 // Each pipeline specializes these, so a variant carries only the work its draws need. Without alpha testing or
 // portal clipping, a draw never discards, and the GPU keeps hidden surface removal and early depth testing for it.
@@ -16,6 +17,8 @@ constant bool sLit [[function_constant(MetalFunctionConstantLit)]];
 constant bool sPointLights [[function_constant(MetalFunctionConstantPointLights)]];
 constant uint sMaps [[function_constant(MetalFunctionConstantMaps)]];
 constant int sUVChannels [[function_constant(MetalFunctionConstantUVChannels)]];
+constant int sShadowMaps [[function_constant(MetalFunctionConstantShadowMaps)]];
+constant bool sShadows = sShadowMaps > 0;
 
 constant bool sDark = (sMaps & MetalMapDark) != 0;
 constant bool sDetail = (sMaps & MetalMapDetail) != 0;
@@ -288,6 +291,42 @@ static float specularIntensity(float3 viewNormal, float3 viewDirection, float sh
     return pow(max(dot(viewNormal, halfVector), 0.0), shininess);
 }
 
+// As unshadowedLightRatio in compatibility/shadows_fragment.glsl. The shadow maps store Metal's reversed depth, so the
+// OpenGL window depth d of a shadow coordinate compares as 1 - d >= stored.
+static float unshadowedLightRatio(float3 viewPosition, float3 viewNormal, constant ShadowUniforms& shadows,
+    array<depth2d<float>, MetalMaxShadowMaps> shadowMaps)
+{
+    constexpr sampler shadowSampler(compare_func::greater_equal, filter::linear, address::clamp_to_edge);
+    const float distance = -viewPosition.z;
+    const float maximumDistance = shadows.params.x;
+    const float fadeStart = shadows.params.y;
+    const float fade = clamp((distance - fadeStart) / max(maximumDistance - fadeStart, 1e-4), 0.0, 1.0);
+    if (fade >= 1.0)
+        return 1.0;
+
+    const float4 offsetPosition = float4(viewPosition + viewNormal * shadows.params.z, 1.0);
+    float shadowing = 1.0;
+    for (int i = 0; i < sShadowMaps; ++i)
+    {
+        const float4 coords = shadows.shadowSpace[i] * offsetPosition;
+        const float3 xyz = coords.xyz / coords.w;
+        if (any(xyz.xy <= 0.0) || any(xyz.xy >= 1.0))
+            continue;
+        shadowing = min(shadowMaps[i].sample_compare(shadowSampler, xyz.xy, 1.0 - xyz.z), shadowing);
+
+        bool done = all(xyz < float3(0.95, 0.95, 1.0)) && all(xyz > float3(0.05, 0.05, 0.0));
+        if (shadows.params.w != 0.0)
+        {
+            const float4 region = shadows.validRegion[i] * float4(viewPosition, 1.0);
+            const float3 regionXYZ = region.xyz / region.w;
+            done = done && all(regionXYZ < float3(1.0)) && all(regionXYZ.xy > float2(-1.0));
+        }
+        if (done)
+            break;
+    }
+    return mix(shadowing, 1.0, fade);
+}
+
 struct Lighting
 {
     float3 diffuse;
@@ -365,7 +404,10 @@ fragment float4 worldFragment(WorldVertexOut in [[stage_in]], constant DrawUnifo
     constant ClusterUniforms& clusters [[buffer(MetalLightBufferClusterUniforms), function_constant(sPointLights)]],
     device const MetalPointLight* lights [[buffer(MetalLightBufferPointLights), function_constant(sPointLights)]],
     device const uint2* grid [[buffer(MetalLightBufferGrid), function_constant(sPointLights)]],
-    device const uint* indices [[buffer(MetalLightBufferIndices), function_constant(sPointLights)]])
+    device const uint* indices [[buffer(MetalLightBufferIndices), function_constant(sPointLights)]],
+    constant ShadowUniforms& shadows [[buffer(MetalShadowBuffer), function_constant(sShadows)]],
+    array<depth2d<float>, MetalMaxShadowMaps> shadowMaps
+    [[texture(MetalTextureFirstShadowMap), function_constant(sShadows)]])
 {
     if (sClipPlanes)
     {
@@ -472,10 +514,16 @@ fragment float4 worldFragment(WorldVertexOut in [[stage_in]], constant DrawUnifo
         }
         shininess = max(shininess, 1e-4);
 
+        // Shadows dim the sun only; the offset follows the geometry's normal, as shadows_vertex.glsl does.
+        float shadowing = 1.0;
+        if (sShadows)
+            shadowing = unshadowedLightRatio(in.viewPosition, normalize(in.viewNormal), shadows, shadowMaps);
+
         Lighting lighting;
-        lighting.diffuse = u.sunDiffuse.rgb * max(dot(viewNormal, u.sunDirection.xyz), 0.0);
+        lighting.diffuse = u.sunDiffuse.rgb * max(dot(viewNormal, u.sunDirection.xyz), 0.0) * shadowing;
         lighting.ambient = u.sunAmbient.rgb;
-        lighting.specular = u.sunSpecular.rgb * specularIntensity(viewNormal, viewDirection, shininess, u.sunDirection.xyz);
+        lighting.specular = u.sunSpecular.rgb
+            * specularIntensity(viewNormal, viewDirection, shininess, u.sunDirection.xyz) * shadowing;
         if (sPointLights)
             addPointLights(in, viewNormal, viewDirection, shininess, clusters, lights, grid, indices, lighting);
 
@@ -505,4 +553,21 @@ fragment float4 worldFragment(WorldVertexOut in [[stage_in]], constant DrawUnifo
     }
 
     return color;
+}
+
+// Shadow map casting where alpha decides coverage, as compatibility/shadowcasting.frag. Opaque casters draw without a
+// fragment function.
+fragment void shadowCastFragment(WorldVertexOut in [[stage_in]], constant DrawUniforms& u [[buffer(0)]],
+    texture2d<float> diffuseMap [[texture(MetalTextureDiffuse)]],
+    sampler diffuseSampler [[sampler(MetalTextureDiffuse)]])
+{
+    // Vertex colors carry the alpha only in this color mode; otherwise the material's diffuse alpha does.
+    float alpha = (u.flags.x == ColorMode_AmbientAndDiffuse ? in.color.a : u.materialDiffuse.a) * u.materialParams.z;
+    if (u.flags2.y != 0)
+        alpha *= diffuseMap.sample(diffuseSampler, in.texCoord).a;
+    if (sAlphaTest && !passesAlphaTest(alpha, u.alphaTest))
+        discard_fragment();
+    // Translucent things, including invisible actors, cast no shadow.
+    if (u.flags2.w != 0 && alpha <= 0.5)
+        discard_fragment();
 }

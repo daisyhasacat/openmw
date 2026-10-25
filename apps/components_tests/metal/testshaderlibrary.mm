@@ -43,6 +43,9 @@ namespace
             std::uint32_t mMaps = 0;
             int mUVChannels = 2;
             bool mPoints = false;
+            int mShadowMaps = 0;
+            // Depth-only, as shadow map casting
+            bool mDepthOnly = false;
         };
 
         void expectWorldPipeline(const WorldVariant& variant)
@@ -63,6 +66,9 @@ namespace
             [constants setConstantValue:&variant.mUVChannels
                                    type:MTLDataTypeInt
                                 atIndex:MetalFunctionConstantUVChannels];
+            [constants setConstantValue:&variant.mShadowMaps
+                                   type:MTLDataTypeInt
+                                atIndex:MetalFunctionConstantShadowMaps];
 
             // As SceneRenderer: attribute i reads buffer 30 - i; channels 2 and 3 and the tangent only when used.
             MTLVertexDescriptor* vertexDescriptor = [MTLVertexDescriptor vertexDescriptor];
@@ -84,9 +90,16 @@ namespace
             MTLRenderPipelineDescriptor* descriptor = [MTLRenderPipelineDescriptor new];
             descriptor.vertexFunction = Metal::getShaderFunction(
                 mLibrary, variant.mPoints ? "worldPointVertex" : "worldVertex", constants);
-            descriptor.fragmentFunction = Metal::getShaderFunction(mLibrary, "worldFragment", constants);
+            // As SceneRenderer: shadow casters without an alpha test have no fragment function.
+            if (variant.mShaderMode == MetalShaderModeShadowCast)
+                descriptor.fragmentFunction = variant.mAlphaTest
+                    ? Metal::getShaderFunction(mLibrary, "shadowCastFragment", constants)
+                    : nil;
+            else
+                descriptor.fragmentFunction = Metal::getShaderFunction(mLibrary, "worldFragment", constants);
             descriptor.vertexDescriptor = vertexDescriptor;
-            descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+            if (!variant.mDepthOnly)
+                descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
             descriptor.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
 
             NSError* error = nil;
@@ -142,6 +155,27 @@ namespace
             WorldVariant variant;
             variant.mPoints = true;
             variant.mMaps = maps;
+            expectWorldPipeline(variant);
+        }
+    }
+
+    TEST_F(MetalShaderLibraryTest, builds_shadow_receiving_and_casting_variants)
+    {
+        for (int shadowMaps = 1; shadowMaps <= MetalMaxShadowMaps; ++shadowMaps)
+        {
+            WorldVariant variant;
+            variant.mShadowMaps = shadowMaps;
+            variant.mPointLights = true;
+            variant.mMaps = MetalMapNormal | MetalMapSpecular;
+            expectWorldPipeline(variant);
+        }
+        for (bool alphaTest : { false, true })
+        {
+            WorldVariant variant;
+            variant.mShaderMode = MetalShaderModeShadowCast;
+            variant.mLit = false;
+            variant.mAlphaTest = alphaTest;
+            variant.mDepthOnly = true;
             expectWorldPipeline(variant);
         }
     }
