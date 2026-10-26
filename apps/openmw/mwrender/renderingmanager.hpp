@@ -13,6 +13,7 @@
 #include <osgUtil/IncrementalCompileOperation>
 
 #include <deque>
+#include <future>
 #include <map>
 #include <memory>
 #include <span>
@@ -22,6 +23,7 @@
 namespace osg
 {
     class Group;
+    class Image;
     class PositionAttitudeTransform;
 }
 
@@ -180,6 +182,8 @@ namespace MWRender
 
         /// Take a screenshot of w*h, not including the GUI, encoded as JPEG. Empty on failure.
         std::vector<char> screenshot(int w, int h);
+        std::shared_future<osg::ref_ptr<osg::Image>> requestScreenshot(int w, int h);
+        void waitForScreenshot(const std::shared_future<osg::ref_ptr<osg::Image>>& screenshot);
 
         struct RayResult
         {

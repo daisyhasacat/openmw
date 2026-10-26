@@ -51,6 +51,14 @@ namespace MWState
         ///
         /// \attention The \a slot pointer will be invalidated by this call.
 
+        /// The slot saved to \a path, or null.
+        const Slot* findSlot(const std::filesystem::path& path) const;
+
+        /// Set the screenshot of a slot whose saved game was written after the slot was created.
+        ///
+        /// \note Slot must belong to this character.
+        void setScreenshot(const Slot* slot, std::vector<char> screenshot);
+
         SlotIterator begin() const;
         ///<  Any call to createSlot and updateSlot can invalidate the returned iterator.
 

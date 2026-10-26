@@ -925,25 +925,19 @@ namespace MWRender
     {
         osg::ref_ptr<osg::Image> image(new osg::Image);
         mScreenshotManager->screenshot(image.get(), w, h);
-
-        osgDB::ReaderWriter* readerwriter = osgDB::Registry::instance()->getReaderWriterForExtension("jpg");
-        if (!readerwriter)
-        {
-            Log(Debug::Error) << "Error: Unable to write screenshot, can't find a jpg ReaderWriter";
+        if (image->data() == nullptr)
             return {};
-        }
+        return encodeScreenshot(*image, w, h);
+    }
 
-        std::ostringstream ostream;
-        osgDB::ReaderWriter::WriteResult result = readerwriter->writeImage(*image, ostream);
-        if (!result.success())
-        {
-            Log(Debug::Error) << "Error: Unable to write screenshot: " << result.message() << " code "
-                              << result.status();
-            return {};
-        }
+    std::shared_future<osg::ref_ptr<osg::Image>> RenderingManager::requestScreenshot(int w, int h)
+    {
+        return mScreenshotManager->requestScreenshot(w, h);
+    }
 
-        const std::string data = ostream.str();
-        return std::vector<char>(data.begin(), data.end());
+    void RenderingManager::waitForScreenshot(const std::shared_future<osg::ref_ptr<osg::Image>>& screenshot)
+    {
+        mScreenshotManager->waitForScreenshot(screenshot);
     }
 
     osg::BoundingBox RenderingManager::getObjectBounds(const MWWorld::Ptr& ptr, unsigned int ignoreMask) const

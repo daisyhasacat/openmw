@@ -2605,6 +2605,16 @@ namespace MWWorld
         return mRendering->screenshot(w, h);
     }
 
+    std::shared_future<osg::ref_ptr<osg::Image>> World::requestScreenshot(int w, int h)
+    {
+        return mRendering->requestScreenshot(w, h);
+    }
+
+    void World::waitForScreenshot(const std::shared_future<osg::ref_ptr<osg::Image>>& screenshot)
+    {
+        mRendering->waitForScreenshot(screenshot);
+    }
+
     void World::activateDoor(const MWWorld::Ptr& door)
     {
         auto state = door.getClass().getDoorState(door);

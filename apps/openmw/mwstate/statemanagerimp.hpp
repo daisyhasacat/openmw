@@ -1,13 +1,24 @@
 #ifndef GAME_STATE_STATEMANAGER_H
 #define GAME_STATE_STATEMANAGER_H
 
+#include <chrono>
 #include <filesystem>
+#include <future>
 #include <map>
+#include <optional>
 #include <utility>
+#include <vector>
+
+#include <osg/ref_ptr>
 
 #include "../mwbase/statemanager.hpp"
 
 #include "charactermanager.hpp"
+
+namespace osg
+{
+    class Image;
+}
 
 namespace MWState
 {
@@ -28,18 +39,35 @@ namespace MWState
         double mTimePlayed;
         std::filesystem::path mLastSavegame;
 
+        /// A saved game whose state is serialized, waiting for its screenshot and being written in the background.
+        struct PendingSave
+        {
+            std::string mDescription;
+            Character* mCharacter;
+            std::filesystem::path mPath;
+            std::chrono::steady_clock::time_point mStart;
+            std::shared_future<osg::ref_ptr<osg::Image>> mScreenshot;
+            // The encoded screenshot, once the file is written
+            std::future<std::vector<char>> mResult;
+        };
+        std::optional<PendingSave> mPendingSave;
+
+        /// Wait for the pending save, if any, to be written. With renderFrames, frames are rendered meanwhile if its
+        /// screenshot has yet to arrive, and failures are reported to the player.
+        void finishPendingSave(bool renderFrames);
+
         void cleanup(bool force = false);
 
         void printSavegameFormatError(const std::string& exceptionText, const std::string& messageBoxText);
 
         bool confirmLoading(const std::vector<std::string_view>& missingFiles) const;
 
-        void writeScreenshot(std::vector<char>& imageData) const;
-
         std::map<int, int> buildContentFileIndexMap(const ESM::ESMReader& reader) const;
 
     public:
         StateManager(const std::filesystem::path& saves, const std::vector<std::string>& contentFiles);
+
+        ~StateManager() override;
 
         void requestQuit() override;
 

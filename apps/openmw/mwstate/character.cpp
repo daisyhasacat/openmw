@@ -179,6 +179,27 @@ const MWState::Slot* MWState::Character::updateSlot(const Slot* slot, const ESM:
     return &mSlots.back();
 }
 
+const MWState::Slot* MWState::Character::findSlot(const std::filesystem::path& path) const
+{
+    for (const Slot& slot : mSlots)
+        if (slot.mPath == path)
+            return &slot;
+    return nullptr;
+}
+
+void MWState::Character::setScreenshot(const Slot* slot, std::vector<char> screenshot)
+{
+    std::ptrdiff_t index = slot - mSlots.data();
+
+    if (index < 0 || static_cast<std::size_t>(index) >= mSlots.size())
+    {
+        // sanity check; not entirely reliable
+        throw std::logic_error("slot not found");
+    }
+
+    mSlots[index].mProfile.mScreenshot = std::move(screenshot);
+}
+
 MWState::Character::SlotIterator MWState::Character::begin() const
 {
     return mSlots.rbegin();

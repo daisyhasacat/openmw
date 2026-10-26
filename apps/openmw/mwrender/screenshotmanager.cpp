@@ -6,6 +6,9 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <sstream>
+
+#include <osgDB/Registry>
 
 #include <components/debug/debuglog.hpp>
 #include <components/stereo/multiview.hpp>
@@ -23,6 +26,33 @@
 
 namespace MWRender
 {
+    namespace
+    {
+        // Crops to the aspect ratio of w*h around the center, as ReadImageFromFramebufferCallback does, and scales to
+        // w*h. An image already of that size is returned as is.
+        osg::ref_ptr<osg::Image> cropAndScale(const osg::Image& frame, int w, int h)
+        {
+            const int screenW = frame.s();
+            const int screenH = frame.t();
+            if (screenW == w && screenH == h)
+                return const_cast<osg::Image*>(&frame);
+            const double imageAspect = double(w) / double(h);
+            const int leftPadding = std::max(0, static_cast<int>(screenW - screenH * imageAspect) / 2);
+            const int topPadding = std::max(0, static_cast<int>(screenH - screenW / imageAspect) / 2);
+            const int width = screenW - leftPadding * 2;
+            const int height = screenH - topPadding * 2;
+            if (width <= 0 || height <= 0 || frame.getPixelFormat() != GL_RGB)
+                return nullptr;
+
+            osg::ref_ptr<osg::Image> image = new osg::Image;
+            image->allocateImage(width, height, 1, GL_RGB, GL_UNSIGNED_BYTE);
+            for (int row = 0; row < height; ++row)
+                std::memcpy(image->data(0, row), frame.data(leftPadding, topPadding + row),
+                    static_cast<std::size_t>(width) * 3);
+            image->scaleImage(w, h, 1);
+            return image;
+        }
+    }
 
     class NotifyDrawCompletedCallback : public osg::Camera::DrawCallback
     {
@@ -109,66 +139,53 @@ namespace MWRender
 
 #ifdef OPENMW_RENDERER_METAL
     // Metal runs no OpenGL draw callbacks, so the OpenGL path below would wait forever. Ask the renderer for the
-    // scene without the GUI instead, and draw frames until it arrives.
-    void ScreenshotManager::screenshot(osg::Image* image, int w, int h)
+    // scene without the GUI instead.
+    ScreenshotManager::Screenshot ScreenshotManager::requestScreenshot(int /*w*/, int /*h*/)
     {
+        // Shared with the renderer, which fulfils it on a Metal completion thread once the frame is done.
+        auto promise = std::make_shared<std::promise<osg::ref_ptr<osg::Image>>>();
+        Screenshot screenshot = promise->get_future().share();
+
         auto* viewer = dynamic_cast<Metal::Viewer*>(mViewer.get());
         Metal::Renderer* renderer = viewer != nullptr ? viewer->getRenderer() : nullptr;
         if (renderer == nullptr)
-            return;
-
-        struct Capture
         {
-            std::mutex mMutex;
-            std::condition_variable mCondition;
-            osg::ref_ptr<osg::Image> mImage;
-        };
-        // Shared, since a capture that arrives after giving up still writes into it.
-        auto capture = std::make_shared<Capture>();
+            promise->set_value(nullptr);
+            return screenshot;
+        }
         renderer->requestCapture(
-            [capture](osg::ref_ptr<osg::Image> frame) {
-                std::lock_guard lock(capture->mMutex);
-                capture->mImage = std::move(frame);
-                capture->mCondition.notify_one();
-            },
-            false);
+            [promise](osg::ref_ptr<osg::Image> frame) { promise->set_value(std::move(frame)); }, false);
+        return screenshot;
+    }
 
+    void ScreenshotManager::waitForScreenshot(const Screenshot& screenshot)
+    {
         // The first capture can take a few frames, until the layer hands out a readable drawable.
-        osg::ref_ptr<osg::Image> frame;
-        for (int attempt = 0; attempt < 20 && frame == nullptr; ++attempt)
+        for (int attempt = 0; attempt < 20; ++attempt)
         {
+            if (screenshot.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+                return;
             mViewer->eventTraversal();
             mViewer->updateTraversal();
             mViewer->renderingTraversals();
             mViewer->advance(mViewer->getFrameStamp()->getSimulationTime());
-
-            std::unique_lock lock(capture->mMutex);
-            capture->mCondition.wait_for(
-                lock, std::chrono::milliseconds(100), [&] { return capture->mImage != nullptr; });
-            frame = capture->mImage;
+            if (screenshot.wait_for(std::chrono::milliseconds(100)) == std::future_status::ready)
+                return;
         }
-        if (frame == nullptr)
-        {
-            Log(Debug::Warning) << "Metal: timed out waiting for a screenshot";
-            return;
-        }
+        Log(Debug::Warning) << "Metal: timed out waiting for a screenshot";
+    }
 
-        // Crop to the requested aspect ratio around the center, as ReadImageFromFramebufferCallback does.
-        const int screenW = frame->s();
-        const int screenH = frame->t();
-        const double imageAspect = double(w) / double(h);
-        const int leftPadding = std::max(0, static_cast<int>(screenW - screenH * imageAspect) / 2);
-        const int topPadding = std::max(0, static_cast<int>(screenH - screenW / imageAspect) / 2);
-        const int width = screenW - leftPadding * 2;
-        const int height = screenH - topPadding * 2;
-        if (width <= 0 || height <= 0)
+    void ScreenshotManager::screenshot(osg::Image* image, int w, int h)
+    {
+        const Screenshot screenshot = requestScreenshot(w, h);
+        waitForScreenshot(screenshot);
+        if (screenshot.wait_for(std::chrono::seconds(0)) != std::future_status::ready || screenshot.get() == nullptr)
             return;
-
-        image->allocateImage(width, height, 1, GL_RGB, GL_UNSIGNED_BYTE);
-        for (int row = 0; row < height; ++row)
-            std::memcpy(image->data(0, row), frame->data(leftPadding, topPadding + row),
-                static_cast<std::size_t>(width) * 3);
-        image->scaleImage(w, h, 1);
+        const osg::ref_ptr<osg::Image> cropped = cropAndScale(*screenshot.get(), w, h);
+        if (cropped == nullptr)
+            return;
+        image->allocateImage(cropped->s(), cropped->t(), 1, GL_RGB, GL_UNSIGNED_BYTE);
+        std::memcpy(image->data(), cropped->data(), cropped->getTotalSizeInBytes());
     }
 #else
     void ScreenshotManager::screenshot(osg::Image* image, int w, int h)
@@ -194,5 +211,43 @@ namespace MWRender
         mViewer->advance(mViewer->getFrameStamp()->getSimulationTime());
         camera->removeChild(tempDrw);
     }
+
+    ScreenshotManager::Screenshot ScreenshotManager::requestScreenshot(int w, int h)
+    {
+        // OpenGL reads the screenshot back while rendering a frame here, so it is ready at once.
+        osg::ref_ptr<osg::Image> image = new osg::Image;
+        screenshot(image.get(), w, h);
+        std::promise<osg::ref_ptr<osg::Image>> promise;
+        promise.set_value(image->data() != nullptr ? image : nullptr);
+        return promise.get_future().share();
+    }
+
+    void ScreenshotManager::waitForScreenshot(const Screenshot& /*screenshot*/) {}
 #endif
+
+    std::vector<char> encodeScreenshot(const osg::Image& frame, int w, int h)
+    {
+        const osg::ref_ptr<osg::Image> image = cropAndScale(frame, w, h);
+        if (image == nullptr)
+            return {};
+
+        osgDB::ReaderWriter* readerwriter = osgDB::Registry::instance()->getReaderWriterForExtension("jpg");
+        if (!readerwriter)
+        {
+            Log(Debug::Error) << "Error: Unable to write screenshot, can't find a jpg ReaderWriter";
+            return {};
+        }
+
+        std::ostringstream ostream;
+        osgDB::ReaderWriter::WriteResult result = readerwriter->writeImage(*image, ostream);
+        if (!result.success())
+        {
+            Log(Debug::Error) << "Error: Unable to write screenshot: " << result.message() << " code "
+                              << result.status();
+            return {};
+        }
+
+        const std::string data = ostream.str();
+        return std::vector<char>(data.begin(), data.end());
+    }
 }

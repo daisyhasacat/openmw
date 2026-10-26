@@ -4,12 +4,15 @@
 #include "rotationflags.hpp"
 
 #include <deque>
+#include <future>
 #include <map>
 #include <optional>
 #include <set>
 #include <span>
 #include <string_view>
 #include <vector>
+
+#include <osg/ref_ptr>
 
 #include <components/misc/rng.hpp>
 #include <components/vfs/pathutil.hpp>
@@ -25,6 +28,7 @@
 
 namespace osg
 {
+    class Image;
     class Vec3f;
     class Vec4f;
     class Matrixf;
@@ -447,6 +451,13 @@ namespace MWBase
         /// \todo this does not belong here
         /// Take a screenshot of w*h, not including the GUI, encoded as JPEG. Empty on failure.
         virtual std::vector<char> screenshot(int w, int h) = 0;
+
+        /// Request a screenshot as for screenshot(), without waiting for it. Encode the result with
+        /// MWRender::encodeScreenshot; it is null on failure.
+        virtual std::shared_future<osg::ref_ptr<osg::Image>> requestScreenshot(int w, int h) = 0;
+
+        /// Render frames until a requested screenshot has arrived.
+        virtual void waitForScreenshot(const std::shared_future<osg::ref_ptr<osg::Image>>& screenshot) = 0;
 
         /// Find default position inside exterior cell specified by name
         /// \return empty RefId if exterior with given name not exists, the cell's RefId otherwise

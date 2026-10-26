@@ -46,10 +46,141 @@
 
 #include "../mwscript/globalscripts.hpp"
 
+#include "../mwrender/screenshotmanager.hpp"
+
 #include "quicksavemanager.hpp"
+
+namespace
+{
+    void setUpSaveWriter(ESM::ESMWriter& writer, const std::vector<std::string>& contentFiles, size_t recordCount)
+    {
+        for (const std::string& contentFile : contentFiles)
+            writer.addMaster(contentFile, 0); // not using the size information anyway -> use value of 0
+
+        writer.setFormatVersion(ESM::CurrentSaveGameFormatVersion);
+
+        // all unused
+        writer.setVersion(0);
+        writer.setType(0);
+        writer.setAuthor("");
+        writer.setDescription("");
+
+        writer.setRecordCount(static_cast<int>(recordCount));
+    }
+
+    // Waits for the screenshot, which the main thread delivers by rendering the next frame. A saved game is still
+    // written without one if it does not arrive, such as when the game exits first.
+    std::vector<char> encodeSavedScreenshot(
+        const std::shared_future<osg::ref_ptr<osg::Image>>& screenshot, int width, int height)
+    {
+        if (screenshot.wait_for(std::chrono::seconds(5)) != std::future_status::ready)
+        {
+            Log(Debug::Warning) << "Saving the game without a screenshot: it did not arrive in time";
+            return {};
+        }
+        osg::ref_ptr<osg::Image> frame;
+        try
+        {
+            frame = screenshot.get();
+        }
+        catch (const std::future_error&)
+        {
+            // The renderer went away before capturing a frame.
+        }
+        if (frame == nullptr)
+            return {};
+        return MWRender::encodeScreenshot(*frame, width, height);
+    }
+
+    // Writes the file header and the saved game record in front of the serialized game state. The file is written
+    // under a temporary name first, so that a failed write does not trash a saved game it replaces.
+    void writeSavedGame(const std::filesystem::path& path, const ESM::SavedGame& profile,
+        const std::vector<std::string>& contentFiles, size_t recordCount, std::string_view gameState)
+    {
+        std::stringstream stream;
+        ESM::ESMWriter writer;
+        setUpSaveWriter(writer, contentFiles, recordCount);
+        writer.save(stream);
+        writer.startRecord(ESM::REC_SAVE);
+        profile.save(writer);
+        writer.endRecord(ESM::REC_SAVE);
+        writer.close();
+
+        if (stream.fail())
+            throw std::runtime_error(
+                "Write operation failed (memory stream): " + std::generic_category().message(errno));
+
+        std::filesystem::path temporaryPath = path;
+        temporaryPath += ".tmp";
+        {
+            std::ofstream filestream(temporaryPath, std::ios::binary);
+            filestream << stream.rdbuf();
+            filestream.write(gameState.data(), static_cast<std::streamsize>(gameState.size()));
+            filestream.close();
+            if (filestream.fail())
+            {
+                const std::string message = std::generic_category().message(errno);
+                std::error_code ignored;
+                std::filesystem::remove(temporaryPath, ignored);
+                throw std::runtime_error("Write operation failed (file stream): " + message);
+            }
+        }
+        std::filesystem::rename(temporaryPath, path);
+    }
+}
+
+void MWState::StateManager::finishPendingSave(bool renderFrames)
+{
+    if (!mPendingSave)
+        return;
+    PendingSave pending = std::move(*mPendingSave);
+    mPendingSave.reset();
+
+    if (renderFrames && pending.mScreenshot.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        MWBase::Environment::get().getWorld()->waitForScreenshot(pending.mScreenshot);
+
+    try
+    {
+        std::vector<char> screenshot = pending.mResult.get();
+        if (const Slot* slot = pending.mCharacter->findSlot(pending.mPath))
+            pending.mCharacter->setScreenshot(slot, std::move(screenshot));
+
+        const auto finish = std::chrono::steady_clock::now();
+        Log(Debug::Info)
+            << '\'' << pending.mDescription << "' is saved in "
+            << std::chrono::duration_cast<std::chrono::duration<float, std::milli>>(finish - pending.mStart).count()
+            << "ms";
+    }
+    catch (const std::exception& e)
+    {
+        std::stringstream error;
+        error << "Failed to save game: " << e.what();
+
+        Log(Debug::Error) << error.str();
+
+        if (renderFrames)
+        {
+            std::vector<std::string> buttons;
+            buttons.emplace_back("#{Interface:OK}");
+            MWBase::Environment::get().getWindowManager()->interactiveMessageBox(error.str(), buttons);
+        }
+
+        // If no file was written, clean up the slot
+        const Slot* slot = pending.mCharacter->findSlot(pending.mPath);
+        if (slot != nullptr && !std::filesystem::exists(pending.mPath))
+        {
+            if (mLastSavegame == pending.mPath)
+                mLastSavegame.clear();
+            pending.mCharacter->deleteSlot(slot);
+            pending.mCharacter->cleanup();
+        }
+    }
+}
 
 void MWState::StateManager::cleanup(bool force)
 {
+    finishPendingSave(true);
+
     if (mState != State_NoGame || force)
     {
         MWBase::Environment::get().getSoundManager()->clear();
@@ -105,8 +236,14 @@ MWState::StateManager::StateManager(const std::filesystem::path& saves, const st
 {
 }
 
+MWState::StateManager::~StateManager()
+{
+    finishPendingSave(false);
+}
+
 void MWState::StateManager::requestQuit()
 {
+    finishPendingSave(true);
     mQuitRequest = true;
 }
 
@@ -208,6 +345,15 @@ void MWState::StateManager::resumeGame()
 
 void MWState::StateManager::saveGame(std::string_view description, const Slot* slot)
 {
+    // Slot pointers stay valid while no other save changes the slots.
+    const std::filesystem::path slotPath = slot != nullptr ? slot->mPath : std::filesystem::path();
+    finishPendingSave(true);
+    if (slot != nullptr)
+    {
+        const Character* current = getCurrentCharacter();
+        slot = current != nullptr ? current->findSlot(slotPath) : nullptr;
+    }
+
     MWBase::Environment::get().getLuaManager()->applyDelayedActions();
 
     MWState::Character* character = getCurrentCharacter();
@@ -254,9 +400,7 @@ void MWState::StateManager::saveGame(std::string_view description, const Slot* s
         profile.mCurrentHealth = stats.getHealth().getCurrent();
         profile.mMaximumHealth = stats.getHealth().getModified();
 
-        Log(Debug::Info) << "Making a screenshot for saved game '" << description << "'";
-        writeScreenshot(profile.mScreenshot);
-
+        // The screenshot is taken from the next frame and added when the file is written.
         if (!slot)
             slot = character->createSlot(profile);
         else
@@ -267,22 +411,12 @@ void MWState::StateManager::saveGame(std::string_view description, const Slot* s
 
         Log(Debug::Info) << "Writing saved game '" << description << "' for character '" << profile.mPlayerName << "'";
 
-        // Write to a memory stream first. If there is an exception during the save process, we don't want to trash the
-        // existing save file we are overwriting.
+        // Write the game state to a memory stream now, while it is consistent. The file header and the saved game
+        // record, which holds the screenshot, are written in front of it once the screenshot is ready.
         std::stringstream stream;
 
         ESM::ESMWriter writer;
-
-        for (const std::string& contentFile : MWBase::Environment::get().getWorld()->getContentFiles())
-            writer.addMaster(contentFile, 0); // not using the size information anyway -> use value of 0
-
-        writer.setFormatVersion(ESM::CurrentSaveGameFormatVersion);
-
-        // all unused
-        writer.setVersion(0);
-        writer.setType(0);
-        writer.setAuthor("");
-        writer.setDescription("");
+        const std::vector<std::string> contentFiles = MWBase::Environment::get().getWorld()->getContentFiles();
 
         size_t recordCount = 1 // saved game header
             + MWBase::Environment::get().getJournal()->countSavedGameRecords()
@@ -293,36 +427,37 @@ void MWState::StateManager::saveGame(std::string_view description, const Slot* s
             + MWBase::Environment::get().getMechanicsManager()->countSavedGameRecords()
             + MWBase::Environment::get().getInputManager()->countSavedGameRecords()
             + MWBase::Environment::get().getWindowManager()->countSavedGameRecords();
-        writer.setRecordCount(static_cast<int>(recordCount));
+        setUpSaveWriter(writer, contentFiles, recordCount);
 
+        // This header is replaced by the background writer's identical one.
         writer.save(stream);
+        const std::streamoff headerSize = stream.tellp();
 
-        Loading::Listener& listener = *MWBase::Environment::get().getWindowManager()->getLoadingScreen();
-        // Using only Cells for progress information, since they typically have the largest records by far
-        listener.setProgressRange(MWBase::Environment::get().getWorld()->countSavedGameCells());
-        listener.setLabel("#{OMWEngine:SavingInProgress}", true);
+        {
+            Loading::Listener& listener = *MWBase::Environment::get().getWindowManager()->getLoadingScreen();
+            // Using only Cells for progress information, since they typically have the largest records by far
+            listener.setProgressRange(MWBase::Environment::get().getWorld()->countSavedGameCells());
+            listener.setLabel("#{OMWEngine:SavingInProgress}", true);
 
-        Loading::ScopedLoad load(&listener);
+            Loading::ScopedLoad load(&listener);
 
-        writer.startRecord(ESM::REC_SAVE);
-        slot->mProfile.save(writer);
-        writer.endRecord(ESM::REC_SAVE);
+            MWBase::Environment::get().getJournal()->write(writer, listener);
+            MWBase::Environment::get().getDialogueManager()->write(writer, listener);
+            // LuaManager::write should be called before World::write because world also saves
+            // local scripts that depend on LuaManager.
+            MWBase::Environment::get().getLuaManager()->write(writer, listener);
+            MWBase::Environment::get().getWorld()->write(writer, listener);
+            MWBase::Environment::get().getScriptManager()->getGlobalScripts().write(writer, listener);
+            MWBase::Environment::get().getMechanicsManager()->write(writer, listener);
+            MWBase::Environment::get().getInputManager()->write(writer, listener);
+            MWBase::Environment::get().getWindowManager()->write(writer, listener);
+        }
 
-        MWBase::Environment::get().getJournal()->write(writer, listener);
-        MWBase::Environment::get().getDialogueManager()->write(writer, listener);
-        // LuaManager::write should be called before World::write because world also saves
-        // local scripts that depend on LuaManager.
-        MWBase::Environment::get().getLuaManager()->write(writer, listener);
-        MWBase::Environment::get().getWorld()->write(writer, listener);
-        MWBase::Environment::get().getScriptManager()->getGlobalScripts().write(writer, listener);
-        MWBase::Environment::get().getMechanicsManager()->write(writer, listener);
-        MWBase::Environment::get().getInputManager()->write(writer, listener);
-        MWBase::Environment::get().getWindowManager()->write(writer, listener);
-
-        // Ensure we have written the number of records that was estimated
-        if (static_cast<size_t>(writer.getRecordCount()) != recordCount + 1) // 1 extra for TES3 record
+        // Ensure we have written the number of records that was estimated: one extra for the TES3 record, and one
+        // fewer for the saved game record, which is written later.
+        if (static_cast<size_t>(writer.getRecordCount()) != recordCount)
             Log(Debug::Warning) << "Warning: number of written savegame records does not match. Estimated: "
-                                << recordCount + 1 << ", written: " << writer.getRecordCount();
+                                << recordCount + 1 << ", written: " << writer.getRecordCount() + 1;
 
         writer.close();
 
@@ -330,21 +465,34 @@ void MWState::StateManager::saveGame(std::string_view description, const Slot* s
             throw std::runtime_error(
                 "Write operation failed (memory stream): " + std::generic_category().message(errno));
 
-        // All good, write to file
-        std::ofstream filestream(slot->mPath, std::ios::binary);
-        filestream << stream.rdbuf();
-
-        if (filestream.fail())
-            throw std::runtime_error("Write operation failed (file stream): " + std::generic_category().message(errno));
-
         Settings::saves().mCharacter.set(Files::pathToUnicodeString(slot->mPath.parent_path().filename()));
         mLastSavegame = slot->mPath;
 
-        const auto finish = std::chrono::steady_clock::now();
+        // Requested once the saving screen is gone, so that the next frame shows the scene.
+        constexpr int screenshotW = 259 * 2, screenshotH = 133 * 2; // *2 to get some nice antialiasing
+        std::shared_future<osg::ref_ptr<osg::Image>> screenshot
+            = MWBase::Environment::get().getWorld()->requestScreenshot(screenshotW, screenshotH);
 
-        Log(Debug::Info) << '\'' << description << "' is saved in "
-                         << std::chrono::duration_cast<std::chrono::duration<float, std::milli>>(finish - start).count()
-                         << "ms";
+        mPendingSave = PendingSave{ .mDescription = std::string(description),
+            .mCharacter = character,
+            .mPath = slot->mPath,
+            .mStart = start,
+            .mScreenshot = screenshot,
+            .mResult = {} };
+        mPendingSave->mResult = std::async(std::launch::async,
+            [profile = slot->mProfile, contentFiles, recordCount, body = std::move(stream).str(), headerSize,
+                screenshot, path = slot->mPath]() mutable {
+                profile.mScreenshot = encodeSavedScreenshot(screenshot, screenshotW, screenshotH);
+                writeSavedGame(path, profile, contentFiles, recordCount,
+                    std::string_view(body).substr(static_cast<std::size_t>(headerSize)));
+                return std::move(profile.mScreenshot);
+            });
+
+        Log(Debug::Info) << "Game state for '" << description << "' serialized in "
+                         << std::chrono::duration_cast<std::chrono::duration<float, std::milli>>(
+                                std::chrono::steady_clock::now() - start)
+                                .count()
+                         << "ms; writing it in the background";
     }
     catch (const std::exception& e)
     {
@@ -716,6 +864,14 @@ void MWState::StateManager::quickLoad()
 void MWState::StateManager::deleteGame(const MWState::Character* character, const MWState::Slot* slot)
 {
     const std::filesystem::path savePath = slot->mPath;
+    if (mPendingSave)
+    {
+        // Finishing the pending save can change the slots.
+        finishPendingSave(true);
+        slot = character->findSlot(savePath);
+        if (slot == nullptr)
+            return;
+    }
     mCharacterManager.deleteSlot(slot, character);
     if (mLastSavegame == savePath)
     {
@@ -744,6 +900,9 @@ MWState::StateManager::CharacterIterator MWState::StateManager::characterEnd()
 void MWState::StateManager::update(float duration)
 {
     mTimePlayed += duration;
+
+    if (mPendingSave && mPendingSave->mResult.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+        finishPendingSave(true);
 
     // Note: It would be nicer to trigger this from InputManager, i.e. the very beginning of the frame update.
     if (mAskLoadRecent)
@@ -848,11 +1007,4 @@ bool MWState::StateManager::confirmLoading(const std::vector<std::string_view>& 
     }
 
     return true;
-}
-
-void MWState::StateManager::writeScreenshot(std::vector<char>& imageData) const
-{
-    int screenshotW = 259 * 2, screenshotH = 133 * 2; // *2 to get some nice antialiasing
-
-    imageData = MWBase::Environment::get().getWorld()->screenshot(screenshotW, screenshotH);
 }
