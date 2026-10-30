@@ -7,6 +7,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -50,10 +51,12 @@ namespace
             bool mNormalsOutput = false;
         };
 
-        void expectWorldPipeline(const WorldVariant& variant)
+        id<MTLRenderPipelineState> expectWorldPipeline(const WorldVariant& variant, bool legacyShadow = false)
         {
             MTLFunctionConstantValues* constants = [MTLFunctionConstantValues new];
-            [constants setConstantValue:&variant.mAlphaTest type:MTLDataTypeBool atIndex:MetalFunctionConstantAlphaTest];
+            [constants setConstantValue:&variant.mAlphaTest
+                                   type:MTLDataTypeBool
+                                atIndex:MetalFunctionConstantAlphaTest];
             [constants setConstantValue:&variant.mClipPlanes
                                    type:MTLDataTypeBool
                                 atIndex:MetalFunctionConstantClipPlanes];
@@ -77,12 +80,14 @@ namespace
 
             // As SceneRenderer: attribute i reads buffer 30 - i; channels 2 and 3 and the tangent only when used.
             MTLVertexDescriptor* vertexDescriptor = [MTLVertexDescriptor vertexDescriptor];
-            const MTLVertexFormat formats[] = { MTLVertexFormatFloat3, MTLVertexFormatFloat3, MTLVertexFormatFloat4,
-                MTLVertexFormatFloat2, MTLVertexFormatFloat2, MTLVertexFormatFloat2, MTLVertexFormatFloat2,
-                MTLVertexFormatFloat4 };
+            const MTLVertexFormat formats[]
+                = { MTLVertexFormatFloat3, MTLVertexFormatFloat3, MTLVertexFormatFloat4, MTLVertexFormatFloat2,
+                      MTLVertexFormatFloat2, MTLVertexFormatFloat2, MTLVertexFormatFloat2, MTLVertexFormatFloat4 };
             const unsigned strides[] = { 12, 12, 16, 8, 8, 8, 8, 16 };
-            const bool present[] = { true, true, true, true, true, variant.mUVChannels > 2, variant.mUVChannels > 3,
-                (variant.mMaps & MetalMapNormal) != 0 };
+            const bool shadow = variant.mShaderMode == MetalShaderModeShadowCast && !legacyShadow;
+            const bool present[] = { true, !shadow, !shadow || variant.mAlphaTest, !shadow || variant.mAlphaTest,
+                !shadow, !shadow && variant.mUVChannels > 2, !shadow && variant.mUVChannels > 3,
+                !shadow && (variant.mMaps & MetalMapNormal) != 0 };
             for (NSUInteger i = 0; i < 8; ++i)
             {
                 if (!present[i])
@@ -93,13 +98,14 @@ namespace
             }
 
             MTLRenderPipelineDescriptor* descriptor = [MTLRenderPipelineDescriptor new];
-            descriptor.vertexFunction = Metal::getShaderFunction(
-                mLibrary, variant.mPoints ? "worldPointVertex" : "worldVertex", constants);
+            descriptor.vertexFunction = Metal::getShaderFunction(mLibrary,
+                shadow ? (variant.mPoints ? "shadowPointVertex" : "shadowVertex")
+                       : (variant.mPoints ? "worldPointVertex" : "worldVertex"),
+                constants);
             // As SceneRenderer: shadow casters without an alpha test have no fragment function.
             if (variant.mShaderMode == MetalShaderModeShadowCast)
-                descriptor.fragmentFunction = variant.mAlphaTest
-                    ? Metal::getShaderFunction(mLibrary, "shadowCastFragment", constants)
-                    : nil;
+                descriptor.fragmentFunction
+                    = variant.mAlphaTest ? Metal::getShaderFunction(mLibrary, "shadowCastFragment", constants) : nil;
             else
                 descriptor.fragmentFunction = Metal::getShaderFunction(mLibrary, "worldFragment", constants);
             descriptor.vertexDescriptor = vertexDescriptor;
@@ -110,11 +116,12 @@ namespace
             descriptor.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
 
             NSError* error = nil;
-            id<MTLRenderPipelineState> pipeline = [mDevice newRenderPipelineStateWithDescriptor:descriptor
-                                                                                          error:&error];
+            id<MTLRenderPipelineState> pipeline =
+                [mDevice newRenderPipelineStateWithDescriptor:descriptor error:&error];
             EXPECT_NE(pipeline, nil) << "maps " << variant.mMaps << ", mode " << variant.mShaderMode << ", channels "
                                      << variant.mUVChannels << ": "
                                      << (error != nil ? error.localizedDescription.UTF8String : "");
+            return pipeline;
         }
 
         id<MTLDevice> mDevice = nil;
@@ -184,7 +191,129 @@ namespace
             variant.mAlphaTest = alphaTest;
             variant.mDepthOnly = true;
             expectWorldPipeline(variant);
+            variant.mPoints = true;
+            expectWorldPipeline(variant);
         }
+    }
+
+    TEST_F(MetalShaderLibraryTest, shadow_depth_and_alpha_coverage_match_world_vertex_path)
+    {
+        // Exercise actual depth output, including texture cutouts, vertex alpha, material alpha and actor fade.
+        // The reference uses the world vertex shader that shadow passes used before the optimization.
+        constexpr unsigned size = 64;
+        const float positions[] = { -1, -1, 0.5f, 1, -1, 0.5f, -1, 1, 0.5f, -1, 1, 0.5f, 1, -1, 0.5f, 1, 1, 0.5f };
+        const float normals[18] = {};
+        const float colors[] = { 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1 };
+        const float uv[] = { 0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 1 };
+        const void* data[] = { positions, normals, colors, uv, uv };
+        const NSUInteger lengths[] = { sizeof(positions), sizeof(normals), sizeof(colors), sizeof(uv), sizeof(uv) };
+        id<MTLBuffer> buffers[5];
+        for (unsigned i = 0; i < 5; ++i)
+            buffers[i] = [mDevice newBufferWithBytes:data[i] length:lengths[i] options:MTLResourceStorageModeShared];
+        MTLTextureDescriptor* textureDescriptor =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                               width:2
+                                                              height:2
+                                                           mipmapped:NO];
+        id<MTLTexture> texture = [mDevice newTextureWithDescriptor:textureDescriptor];
+        const std::uint32_t pixels[] = { 0x00ffffff, 0xffffffff, 0xffffffff, 0x00ffffff };
+        [texture replaceRegion:MTLRegionMake2D(0, 0, 2, 2) mipmapLevel:0 withBytes:pixels bytesPerRow:8];
+        id<MTLSamplerState> sampler = [mDevice newSamplerStateWithDescriptor:[MTLSamplerDescriptor new]];
+        MTLDepthStencilDescriptor* depthDescriptor = [MTLDepthStencilDescriptor new];
+        depthDescriptor.depthCompareFunction = MTLCompareFunctionGreater;
+        depthDescriptor.depthWriteEnabled = YES;
+        id<MTLDepthStencilState> depthState = [mDevice newDepthStencilStateWithDescriptor:depthDescriptor];
+        id<MTLCommandQueue> queue = [mDevice newCommandQueue];
+        const auto render = [&](id<MTLRenderPipelineState> pipeline, const DrawUniforms& uniforms, bool points) {
+            MTLTextureDescriptor* descriptor =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                                                                   width:size
+                                                                  height:size
+                                                               mipmapped:NO];
+            descriptor.storageMode = MTLStorageModePrivate;
+            descriptor.usage = MTLTextureUsageRenderTarget;
+            id<MTLTexture> depth = [mDevice newTextureWithDescriptor:descriptor];
+            MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+            pass.depthAttachment.texture = depth;
+            pass.depthAttachment.loadAction = MTLLoadActionClear;
+            pass.depthAttachment.storeAction = MTLStoreActionStore;
+            pass.depthAttachment.clearDepth = 0;
+            id<MTLCommandBuffer> command = [queue commandBuffer];
+            id<MTLRenderCommandEncoder> encoder = [command renderCommandEncoderWithDescriptor:pass];
+            [encoder setRenderPipelineState:pipeline];
+            [encoder setDepthStencilState:depthState];
+            [encoder setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:0];
+            [encoder setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
+            for (unsigned i = 0; i < 5; ++i)
+                [encoder setVertexBuffer:buffers[i] offset:0 atIndex:30 - i];
+            [encoder setFragmentTexture:texture atIndex:0];
+            [encoder setFragmentSamplerState:sampler atIndex:0];
+            [encoder drawPrimitives:points ? MTLPrimitiveTypePoint : MTLPrimitiveTypeTriangle
+                        vertexStart:0
+                        vertexCount:6];
+            [encoder endEncoding];
+            id<MTLBuffer> readback =
+                [mDevice newBufferWithLength:size * size * sizeof(float) options:MTLResourceStorageModeShared];
+            id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
+            [blit copyFromTexture:depth
+                             sourceSlice:0
+                             sourceLevel:0
+                            sourceOrigin:MTLOriginMake(0, 0, 0)
+                              sourceSize:MTLSizeMake(size, size, 1)
+                                toBuffer:readback
+                       destinationOffset:0
+                  destinationBytesPerRow:size * sizeof(float)
+                destinationBytesPerImage:size * size * sizeof(float)];
+            [blit endEncoding];
+            [command commit];
+            [command waitUntilCompleted];
+            EXPECT_EQ(command.status, MTLCommandBufferStatusCompleted);
+            const auto* values = static_cast<const float*>(readback.contents);
+            return std::vector<float>(values, values + size * size);
+        };
+        for (bool points : { false, true })
+            for (bool alphaTest : { false, true })
+            {
+                WorldVariant variant;
+                variant.mShaderMode = MetalShaderModeShadowCast;
+                variant.mLit = false;
+                variant.mAlphaTest = alphaTest;
+                variant.mDepthOnly = true;
+                variant.mPoints = points;
+                id<MTLRenderPipelineState> optimized = expectWorldPipeline(variant);
+                id<MTLRenderPipelineState> reference = expectWorldPipeline(variant, true);
+                ASSERT_NE(optimized, nil);
+                ASSERT_NE(reference, nil);
+                for (int mode = 0; mode < 4; ++mode)
+                {
+                    DrawUniforms uniforms{};
+                    uniforms.modelViewProjection = matrix_identity_float4x4;
+                    uniforms.modelView = matrix_identity_float4x4;
+                    uniforms.diffuseTexMatrix = matrix_identity_float4x4;
+                    uniforms.materialDiffuse = simd_make_float4(1, 1, 1, mode == 2 ? 0.25f : 1.f);
+                    uniforms.materialParams = simd_make_float4(0, 8, mode == 3 ? 0.25f : 1.f, 0);
+                    uniforms.alphaTest = simd_make_float4(0.5f, 4, 0, 0); // GL_GREATER
+                    uniforms.flags.x = mode == 1 ? 2 : 0; // vertex alpha or material alpha
+                    uniforms.flags2.y = mode == 0 ? 1 : 0; // diffuse texture alpha
+                    uniforms.flags2.w = 1; // reject translucent casters, including actor fade
+                    const std::vector<float> actual = render(optimized, uniforms, points);
+                    EXPECT_EQ(actual, render(reference, uniforms, points))
+                        << "points " << points << ", alpha test " << alphaTest << ", mode " << mode;
+                    if (!points)
+                    {
+                        const auto covered = std::count_if(actual.begin(), actual.end(), [](float depth) { return depth > 0; });
+                        if (!alphaTest)
+                            EXPECT_EQ(covered, size * size);
+                        else if (mode >= 2)
+                            EXPECT_EQ(covered, 0);
+                        else
+                        {
+                            EXPECT_GT(covered, 0);
+                            EXPECT_LT(covered, size * size);
+                        }
+                    }
+                }
+            }
     }
 
     TEST_F(MetalShaderLibraryTest, builds_normals_output_variants)
@@ -228,9 +357,8 @@ namespace
     {
         // As SceneRenderer: the water's vertex data has the world attributes; the water shader reads the position.
         MTLVertexDescriptor* vertexDescriptor = [MTLVertexDescriptor vertexDescriptor];
-        const MTLVertexFormat formats[]
-            = { MTLVertexFormatFloat3, MTLVertexFormatFloat3, MTLVertexFormatFloat4, MTLVertexFormatFloat2,
-                  MTLVertexFormatFloat2 };
+        const MTLVertexFormat formats[] = { MTLVertexFormatFloat3, MTLVertexFormatFloat3, MTLVertexFormatFloat4,
+            MTLVertexFormatFloat2, MTLVertexFormatFloat2 };
         const unsigned strides[] = { 12, 12, 16, 8, 8 };
         for (NSUInteger i = 0; i < 5; ++i)
         {

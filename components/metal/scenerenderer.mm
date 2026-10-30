@@ -767,7 +767,8 @@ namespace Metal
                                                                                              height:height
                                                                                           mipmapped:NO];
         descriptor.usage = MTLTextureUsageRenderTarget;
-        descriptor.storageMode = MTLStorageModePrivate;
+        // This scratch depth is cleared and discarded in each reflection/preview pass, never sampled.
+        descriptor.storageMode = MTLStorageModeMemoryless;
         mRenderTargetDepth = [mDevice newTextureWithDescriptor:descriptor];
         mRenderTargetDepth.label = @"Render target depth";
         return mRenderTargetDepth;
@@ -1319,7 +1320,9 @@ namespace Metal
 
     id<MTLFunction> SceneRenderer::getVertexFunction(const PipelineKey& key)
     {
-        const auto variant = std::make_tuple(key.mShaderMode, key.mPoints, key.mMaps, key.mUVChannels);
+        const bool shadow = key.mShaderMode == MetalShaderModeShadowCast;
+        const bool shadowAlpha = shadow && key.mAlphaTest;
+        const auto variant = std::make_tuple(key.mShaderMode, key.mPoints, key.mMaps, key.mUVChannels, shadowAlpha);
         const auto found = mVertexFunctions.find(variant);
         if (found != mVertexFunctions.end())
             return found->second;
@@ -1328,9 +1331,14 @@ namespace Metal
         [constants setConstantValue:&key.mShaderMode type:MTLDataTypeInt atIndex:MetalFunctionConstantShaderMode];
         [constants setConstantValue:&key.mMaps type:MTLDataTypeUInt atIndex:MetalFunctionConstantMaps];
         [constants setConstantValue:&key.mUVChannels type:MTLDataTypeInt atIndex:MetalFunctionConstantUVChannels];
-        id<MTLFunction> function = key.mShaderMode == MetalShaderModeWater
-            ? getShaderFunction(mLibrary, "waterVertex")
-            : getShaderFunction(mLibrary, key.mPoints ? "worldPointVertex" : "worldVertex", constants);
+        [constants setConstantValue:&shadowAlpha type:MTLDataTypeBool atIndex:MetalFunctionConstantAlphaTest];
+        id<MTLFunction> function;
+        if (shadow)
+            function = getShaderFunction(mLibrary, key.mPoints ? "shadowPointVertex" : "shadowVertex", constants);
+        else if (key.mShaderMode == MetalShaderModeWater)
+            function = getShaderFunction(mLibrary, "waterVertex");
+        else
+            function = getShaderFunction(mLibrary, key.mPoints ? "worldPointVertex" : "worldVertex", constants);
         mVertexFunctions.emplace(variant, function);
         return function;
     }
@@ -1641,6 +1649,17 @@ namespace Metal
             return true;
         }
 
+        // Opaque shadow casters need only the transform (and point size). In particular, do not upload or bind
+        // material textures or prepare the world lighting for every object in every cascade.
+        if (kind == ShaderKind::ShadowCast && !pipelineKey.mAlphaTest)
+        {
+            DrawUniforms uniforms{};
+            uniforms.mModelViewProjection = modelView * reverseDepthProjection(projection);
+            uniforms.mMaterialParams.y() = state.mPoint.mValue != nullptr ? state.mPoint.mValue->getSize() : 1.f;
+            context.setUniforms(&uniforms, sizeof(uniforms));
+            return true;
+        }
+
         DrawUniforms uniforms{};
         uniforms.mSunDirection = mFrame.mSunDirection;
         uniforms.mSunDiffuse = mFrame.mSunDiffuse;
@@ -1747,7 +1766,7 @@ namespace Metal
         osg::Texture* diffuseMap
             = binding.mDiffuseUnit >= 0 ? const_cast<osg::Texture*>(state.mTextures[diffuseUnit].mValue) : nullptr;
         id<MTLTexture> diffuseTexture = diffuseMap != nullptr ? context.mTextures.getTexture(*diffuseMap) : nil;
-        osg::Texture* blendMap = binding.mBlendMapUnit >= 0
+        osg::Texture* blendMap = usesBlendMap && binding.mBlendMapUnit >= 0
             ? const_cast<osg::Texture*>(state.mTextures[blendMapUnit].mValue)
             : nullptr;
         id<MTLTexture> blendTexture = blendMap != nullptr ? context.mTextures.getTexture(*blendMap) : nil;
@@ -2037,8 +2056,16 @@ namespace Metal
         const osg::Array* arrays[sNumAttributes] = { vertices, geometry.getNormalArray(), geometry.getColorArray(),
             channels[0], channels[1], channels[2], channels[3],
             tangents ? geometry.getTexCoordArray(sTangentTexCoordSet) : nullptr };
-        const bool present[sNumAttributes]
-            = { true, true, true, true, true, numChannels > 2, numChannels > 3, tangents };
+        const bool shadow = getShaderKind(state.mProgram.mValue) == ShaderKind::ShadowCast;
+        bool shadowAlpha = usesAlphaTest(state);
+        if (shadow && state.mAlphaTestShadows.mValue != nullptr)
+        {
+            bool alphaTestShadows = false;
+            state.mAlphaTestShadows.mValue->get(alphaTestShadows);
+            shadowAlpha = shadowAlpha || alphaTestShadows;
+        }
+        const bool present[sNumAttributes] = { true, !shadow, !shadow || shadowAlpha, !shadow || shadowAlpha,
+            !shadow, !shadow && numChannels > 2, !shadow && numChannels > 3, !shadow && tangents };
         const NSUInteger defaultOffsets[sNumAttributes] = { 0, sDefaultNormalOffset, sDefaultColorOffset,
             sDefaultTexCoordOffset, sDefaultTexCoordOffset, sDefaultTexCoordOffset, sDefaultTexCoordOffset,
             sDefaultTangentOffset };

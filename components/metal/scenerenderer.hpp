@@ -360,7 +360,7 @@ namespace Metal
         MTLPixelFormat mColorFormat;
         MTLPixelFormat mDepthFormat;
         id<MTLLibrary> mLibrary;
-        std::map<std::tuple<int, bool, std::uint32_t, int>, id<MTLFunction>> mVertexFunctions;
+        std::map<std::tuple<int, bool, std::uint32_t, int, bool>, id<MTLFunction>> mVertexFunctions;
         std::map<std::tuple<bool, bool, int, bool, bool, std::uint32_t, int, int, bool>, id<MTLFunction>>
             mFragmentFunctions;
         id<MTLBuffer> mDefaultAttributes;

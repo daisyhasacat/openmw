@@ -207,6 +207,56 @@ vertex WorldPointVertexOut worldPointVertex(WorldVertexIn in [[stage_in]], const
     return out;
 }
 
+// Shadow depth passes do not need normals, lighting positions, or material-map coordinates. Keep alpha coverage
+// inputs only for the variants which discard fragments; opaque casters fetch positions alone.
+struct ShadowVertexIn
+{
+    float3 position [[attribute(0)]];
+    float4 color [[attribute(2), function_constant(sAlphaTest)]];
+    float2 texCoord [[attribute(3), function_constant(sAlphaTest)]];
+};
+
+#define SHADOW_VERTEX_OUT_MEMBERS \
+    float4 position [[position]]; \
+    float2 texCoord [[function_constant(sAlphaTest)]]; \
+    float4 color [[function_constant(sAlphaTest)]];
+
+struct ShadowVertexOut
+{
+    SHADOW_VERTEX_OUT_MEMBERS
+};
+
+struct ShadowPointVertexOut
+{
+    SHADOW_VERTEX_OUT_MEMBERS
+    float pointSize [[point_size]];
+};
+
+vertex ShadowVertexOut shadowVertex(ShadowVertexIn in [[stage_in]], constant DrawUniforms& u [[buffer(0)]])
+{
+    ShadowVertexOut out;
+    out.position = u.modelViewProjection * float4(in.position, 1.0);
+    if (sAlphaTest)
+    {
+        out.texCoord = (u.diffuseTexMatrix * float4(in.texCoord, 0.0, 1.0)).xy;
+        out.color = in.color;
+    }
+    return out;
+}
+
+vertex ShadowPointVertexOut shadowPointVertex(ShadowVertexIn in [[stage_in]], constant DrawUniforms& u [[buffer(0)]])
+{
+    ShadowPointVertexOut out;
+    out.position = u.modelViewProjection * float4(in.position, 1.0);
+    if (sAlphaTest)
+    {
+        out.texCoord = (u.diffuseTexMatrix * float4(in.texCoord, 0.0, 1.0)).xy;
+        out.color = in.color;
+    }
+    out.pointSize = u.materialParams.y;
+    return out;
+}
+
 static bool passesAlphaTest(float alpha, float4 alphaTest)
 {
     const float reference = alphaTest.x;
@@ -574,7 +624,7 @@ fragment WorldFragmentOut worldFragment(WorldVertexOut in [[stage_in]], constant
 
 // Shadow map casting where alpha decides coverage, as compatibility/shadowcasting.frag. Opaque casters draw without a
 // fragment function.
-fragment void shadowCastFragment(WorldVertexOut in [[stage_in]], constant DrawUniforms& u [[buffer(0)]],
+fragment void shadowCastFragment(ShadowVertexOut in [[stage_in]], constant DrawUniforms& u [[buffer(0)]],
     texture2d<float> diffuseMap [[texture(MetalTextureDiffuse)]],
     sampler diffuseSampler [[sampler(MetalTextureDiffuse)]])
 {
