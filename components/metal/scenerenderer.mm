@@ -866,7 +866,16 @@ namespace Metal
             : textures.getRenderTarget(*image, width, height, false, &created);
 
         const GLbitfield clearMask = stage.getClearMask();
-        const osg::Vec4& clearColor = stage.getClearColor();
+        osg::Vec4 clearColor = stage.getClearColor();
+        // The atmosphere mesh fades out at the horizon. Reflections must show the scene's fog behind it,
+        // just like the main camera, rather than the RTT camera's default black clear color.
+        if (const osg::StateSet* stateSet = camera->getStateSet())
+        {
+            bool reflection = false;
+            if (const osg::Uniform* uniform = stateSet->getUniform("isReflection");
+                uniform != nullptr && uniform->get(reflection) && reflection)
+                clearColor = mFrame.mFogColor;
+        }
 
         MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
         pass.colorAttachments[0].texture = target;
