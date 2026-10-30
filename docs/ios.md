@@ -91,9 +91,30 @@ Mac Catalyst build. The Xcode target enables `SUPPORTS_MAC_DESIGNED_FOR_IPHONE_I
 CI/ios/build.sh /absolute/path/to/ios-deps/OS64 mac-designed-for-ipad
 ```
 
-The unsigned bundle is `build-mac-designed-for-ipad/bin/openmw.app`. In Xcode,
+The unsigned iOS bundle is `build-mac-designed-for-ipad/bin/openmw.app`; the Mac
+wrapper is `build-mac-designed-for-ipad/OpenMW.app`. Sign the inner iOS app and its
+frameworks before launching the wrapper. In Xcode,
 select the `openmw` scheme and **My Mac (Designed for iPad)**. Development execution
 requires a valid Apple Development signing identity and a provisioning profile
 that permits the destination Mac; the build script does not create credentials.
 All dependencies must also support the iOS runtime supplied by the destination
 macOS version. A successful build does not establish launch compatibility.
+
+For development signing, choose a bundle identifier owned by your team (the default
+`org.openmw.OpenMW` may already belong to another team):
+
+```sh
+cmake -S . -B build-ios-xcode -DOPENMW_IOS_BUNDLE_ID=com.example.openmw
+xcodebuild -project build-ios-xcode/OpenMW.xcodeproj -scheme openmw \
+    -destination 'platform=macOS,arch=arm64' -configuration RelWithDebInfo \
+    -allowProvisioningUpdates CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Automatic \
+    DEVELOPMENT_TEAM=YOUR_TEAM_ID build
+```
+
+Embed the matching dependency frameworks and sign them before signing the final app.
+
+Flat iOS bundles use `engine-resources` for engine assets. A directory named
+`resources` at the bundle root can make macOS codesign misidentify ordinary files
+as nested code on a case-insensitive filesystem. Launch the Mac wrapper, rather
+than opening the flat iOS bundle directly (which reports an incorrect executable
+format). A valid launch still requires game data and a sandbox configuration.

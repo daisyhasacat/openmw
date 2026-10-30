@@ -36,3 +36,11 @@ cmake -S "$source_dir" -B "$build_dir" -G Ninja \
 cmake --build "$build_dir" --target openmw --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-12}"
 
 python3 "$source_dir/scripts/ios-bundle-libraries.py" "$build_dir/bin/openmw.app" "$prefix"
+
+if [[ "$destination" == mac-designed-for-ipad ]]; then
+    wrapper="$build_dir/OpenMW.app"
+    mkdir -p "$wrapper/Wrapper"
+    ditto "$build_dir/bin/openmw.app" "$wrapper/Wrapper/openmw.app"
+    ln -sfn Wrapper/openmw.app "$wrapper/WrappedBundle"
+    echo "Mac wrapper: $wrapper (sign the inner iOS app before launch)"
+fi

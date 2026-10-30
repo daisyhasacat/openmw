@@ -292,7 +292,7 @@ foreach(dir BINDIR SYSCONFDIR LIBDIR DATADIR)
 endforeach()
 
 if (OPENMW_IOS)
-    set(OPENMW_RESOURCE_FILES "resources")
+    set(OPENMW_RESOURCE_FILES "engine-resources")
 elseif (APPLE)
     set(OPENMW_RESOURCE_FILES "../Resources/resources")
 elseif(UNIX)

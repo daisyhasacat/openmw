@@ -160,6 +160,7 @@ if(BUILD_OPENMW)
         set_target_properties(openmw PROPERTIES
             MACOSX_BUNDLE_INFO_PLIST "${OpenMW_SOURCE_DIR}/files/ios/Info.plist.in"
             MACOSX_BUNDLE_GUI_IDENTIFIER "${OPENMW_IOS_BUNDLE_ID}"
+            XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "${OPENMW_IOS_BUNDLE_ID}"
             XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
             XCODE_ATTRIBUTE_SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD "YES"
         )
@@ -290,7 +291,8 @@ if(APPLE AND BUILD_OPENMW)
         endif()
         add_custom_command(TARGET openmw POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy "${IOS_VERSION_SOURCE}" "${IOS_RESOURCE_SOURCE}/resources/version"
-            COMMAND ${CMAKE_COMMAND} -E copy_directory "${IOS_RESOURCE_SOURCE}" "$<TARGET_BUNDLE_DIR:openmw>")
+            COMMAND ${CMAKE_COMMAND} "-DSOURCE=${IOS_RESOURCE_SOURCE}" "-DDESTINATION=$<TARGET_BUNDLE_DIR:openmw>"
+                -P "${OpenMW_SOURCE_DIR}/cmake/ios/CopyResources.cmake")
     else()
         configure_file("${OpenMW_BINARY_DIR}/defaults.bin" ${BUNDLE_RESOURCES_DIR} COPYONLY)
         configure_file("${OpenMW_BINARY_DIR}/openmw.cfg" ${BUNDLE_RESOURCES_DIR} COPYONLY)
