@@ -80,3 +80,20 @@ the built-in engine resource directories. Saves, screenshots and local data are 
 This build path does not add a mobile launcher, touch-control overlay, or game-data
 import UI. Use a controller/keyboard where supported. Simulator compilation and
 runtime testing are separate from testing on an actual iPhone or iPad.
+
+## Mac (Designed for iPad)
+
+This destination runs the arm64 iOS app on an Apple Silicon Mac; it uses the
+`iphoneos` dependency prefix and Metal library, not the simulator libraries or a
+Mac Catalyst build. The Xcode target enables `SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD`.
+
+```sh
+CI/ios/build.sh /absolute/path/to/ios-deps/OS64 mac-designed-for-ipad
+```
+
+The unsigned bundle is `build-mac-designed-for-ipad/bin/openmw.app`. In Xcode,
+select the `openmw` scheme and **My Mac (Designed for iPad)**. Development execution
+requires a valid Apple Development signing identity and a provisioning profile
+that permits the destination Mac; the build script does not create credentials.
+All dependencies must also support the iOS runtime supplied by the destination
+macOS version. A successful build does not establish launch compatibility.

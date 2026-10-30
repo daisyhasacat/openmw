@@ -161,6 +161,7 @@ if(BUILD_OPENMW)
             MACOSX_BUNDLE_INFO_PLIST "${OpenMW_SOURCE_DIR}/files/ios/Info.plist.in"
             MACOSX_BUNDLE_GUI_IDENTIFIER "${OPENMW_IOS_BUNDLE_ID}"
             XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
+            XCODE_ATTRIBUTE_SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD "YES"
         )
         target_link_libraries(openmw SDL2::SDL2main "-framework UIKit")
         target_link_options(openmw PRIVATE "LINKER:-headerpad_max_install_names")

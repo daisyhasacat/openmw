@@ -2,11 +2,15 @@
 set -euo pipefail
 
 if [[ $# -lt 1 ]]; then
-    echo "Usage: $0 DEPENDENCY_PREFIX [iphoneos|iphonesimulator] [additional CMake arguments...]" >&2
+    echo "Usage: $0 DEPENDENCY_PREFIX [iphoneos|iphonesimulator|mac-designed-for-ipad] [additional CMake arguments...]" >&2
     exit 2
 fi
 prefix=$(cd "$1" && pwd)
-sdk=${2:-iphoneos}
+destination=${2:-iphoneos}
+sdk=$destination
+if [[ "$destination" == mac-designed-for-ipad ]]; then
+    sdk=iphoneos
+fi
 shift
 if [[ $# -gt 0 ]]; then shift; fi
 case "$sdk" in
@@ -14,7 +18,7 @@ case "$sdk" in
     *) echo "Unsupported SDK: $sdk" >&2; exit 2 ;;
 esac
 source_dir=$(cd "$(dirname "$0")/../.." && pwd)
-build_dir=${OPENMW_IOS_BUILD_DIR:-"$source_dir/build-$sdk"}
+build_dir=${OPENMW_IOS_BUILD_DIR:-"$source_dir/build-$destination"}
 export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig:$prefix/share/pkgconfig"
 export PKG_CONFIG_PATH=
 cmake -S "$source_dir" -B "$build_dir" -G Ninja \
