@@ -2,6 +2,8 @@
 
 #if defined(macintosh) || defined(Macintosh) || defined(__APPLE__) || defined(__MACH__)
 
+#include <TargetConditionals.h>
+
 #include <cstdlib>
 #include <filesystem>
 #include <mach-o/dyld.h>
@@ -69,7 +71,11 @@ namespace Files
     std::filesystem::path MacOsPath::getUserConfigPath() const
     {
         std::filesystem::path userPath(getUserHome());
+#if TARGET_OS_IPHONE
+        userPath /= "Documents/config";
+#else
         userPath /= "Library/Preferences/";
+#endif
 
         return userPath / mName;
     }
@@ -85,7 +91,11 @@ namespace Files
     std::filesystem::path MacOsPath::getGlobalConfigPath() const
     {
         std::filesystem::path globalPath("/Library/Preferences/");
+#if TARGET_OS_IPHONE
+        return getLocalPath();
+#else
         return globalPath / mName;
+#endif
     }
 
     std::filesystem::path MacOsPath::getCachePath() const
@@ -97,17 +107,29 @@ namespace Files
 
     std::filesystem::path MacOsPath::getLocalPath() const
     {
+#if TARGET_OS_IPHONE
+        return getBinaryPath().parent_path();
+#else
         return getBinaryPath().parent_path().parent_path() / "Resources";
+#endif
     }
 
     std::filesystem::path MacOsPath::getGlobalDataPath() const
     {
         std::filesystem::path globalDataPath("/Library/Application Support/");
+#if TARGET_OS_IPHONE
+        return getUserDataPath();
+#else
         return globalDataPath / mName;
+#endif
     }
 
     std::vector<std::filesystem::path> MacOsPath::getInstallPaths() const
     {
+#if TARGET_OS_IPHONE
+        // Expose game data through Files/Finder sharing without probing desktop Wine installations.
+        return { getUserHome() / "Documents" };
+#else
         std::filesystem::path homePath = getUserHome();
         if (homePath.empty())
             return {};
@@ -117,6 +139,7 @@ namespace Files
         const auto [first, last] = std::ranges::unique(paths);
         paths.erase(first, last);
         return paths;
+#endif
     }
 
 } /* namespace Files */

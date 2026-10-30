@@ -6,6 +6,7 @@
 
 #include <osg/Image>
 #include <osg/Texture>
+#include <osg/Texture1D>
 
 #include <components/debug/debuglog.hpp>
 

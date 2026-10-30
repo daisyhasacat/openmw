@@ -24,6 +24,13 @@ extern "C" __declspec(dllexport) DWORD AmdPowerXpressRequestHighPerformance = 0x
 
 #include <filesystem>
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#include <SDL_main.h>
+#endif
+#endif
+
 #if (defined(__APPLE__) || defined(__linux) || defined(__unix) || defined(__posix))
 #include <unistd.h>
 #endif
@@ -212,6 +219,10 @@ namespace
 int runApplication(int argc, char* argv[])
 {
     Platform::init();
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    // iOS launches with an unspecified working directory. Resolve bundled resources from the app root.
+    std::filesystem::current_path(Files::MacOsPath("openmw").getLocalPath());
+#endif
 
     osg::setNotifyHandler(new OSGLogHandler());
     Files::ConfigurationManager cfgMgr;

@@ -1,3 +1,11 @@
+if(OPENMW_IOS)
+    if(NOT LUA_HAS_CUSTOM_ALLOCATOR)
+        message(FATAL_ERROR "iOS builds require a Lua library with a custom allocator; confirm with -DLUA_HAS_CUSTOM_ALLOCATOR=ON")
+    endif()
+    # try_run cannot execute an iOS binary on the build host.
+    return()
+endif()
+
 set(TMP_ROOT ${CMAKE_BINARY_DIR}/try-compile)
 file(MAKE_DIRECTORY ${TMP_ROOT})
 

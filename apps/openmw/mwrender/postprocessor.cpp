@@ -1,6 +1,9 @@
 #include "postprocessor.hpp"
 
+#include <osg/GL>
+#if !defined(OSG_GLES2_AVAILABLE) && !defined(OSG_GLES3_AVAILABLE)
 #include <SDL_opengl_glext.h>
+#endif
 #include <algorithm>
 #include <chrono>
 #include <thread>

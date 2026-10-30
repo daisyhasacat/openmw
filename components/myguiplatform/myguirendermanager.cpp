@@ -86,6 +86,7 @@ namespace MyGUIPlatform
         // of the next frame.
         void drawImplementation(osg::RenderInfo& renderInfo) const override
         {
+#if !defined(OPENMW_RENDERER_METAL) || defined(OSG_GL_FIXED_FUNCTION_AVAILABLE)
             osg::State* state = renderInfo.getState();
 
             state->pushStateSet(mStateSet);
@@ -158,6 +159,11 @@ namespace MyGUIPlatform
             state->unbindVertexBufferObject();
             state->dirtyAllVertexArrays();
             state->disableAllVertexArrays();
+#else
+            // Metal::GuiRenderer consumes the collected batches directly, without an OpenGL draw traversal.
+            (void)renderInfo;
+            (void)mReadFrom;
+#endif
         }
 
     public:

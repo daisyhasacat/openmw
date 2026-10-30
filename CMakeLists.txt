@@ -8,6 +8,11 @@ endif()
 
 project(OpenMW)
 
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(OPENMW_IOS ON)
+    include(cmake/ios/Defaults.cmake)
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -39,7 +44,7 @@ else()
     message(FATAL_ERROR "Unknown OPENMW_RENDERER '${OPENMW_RENDERER}', expected OpenGL or Metal")
 endif()
 
-if (APPLE OR WIN32)
+if ((APPLE AND NOT OPENMW_IOS) OR WIN32)
     set(DEPLOY_QT_TRANSLATIONS_DEFAULT ON)
     set(deploy_runtime_dependencies_default ON)
 else ()
@@ -286,7 +291,9 @@ foreach(dir BINDIR SYSCONFDIR LIBDIR DATADIR)
     GNUInstallDirs_get_absolute_install_dir(CMAKE_INSTALL_FULL_${dir} CMAKE_INSTALL_${dir})
 endforeach()
 
-if (APPLE)
+if (OPENMW_IOS)
+    set(OPENMW_RESOURCE_FILES "resources")
+elseif (APPLE)
     set(OPENMW_RESOURCE_FILES "../Resources/resources")
 elseif(UNIX)
     # Paths
@@ -298,7 +305,7 @@ elseif(UNIX)
         set(GLOBAL_CONFIG_PATH "${CMAKE_INSTALL_FULL_SYSCONFDIR}" CACHE PATH "Set absolute config dir path for Global installs. This is baked into the binaries, so MUST be set to the final install path at build time.")
         set(OPENMW_RESOURCE_FILES "${CMAKE_INSTALL_FULL_DATADIR}/resources" CACHE PATH "Set absolute resources dir path for Global installs. This is baked into openmw.cfg, so MUST be set to the final install path at build time.")
     endif ()
-endif(APPLE)
+endif()
 
 if (WIN32)
     option(USE_DEBUG_CONSOLE "Whether a console should be displayed if OpenMW isn't launched from the command line. Does not affect the Release configuration." ON)
@@ -309,7 +316,10 @@ if(MSVC)
 endif()
 
 # Dependencies
-if (APPLE)
+if (OPENMW_IOS)
+    # OSG's scene graph still links its GLES implementation, even though the game renders with Metal.
+    find_library(OPENGL_gl_LIBRARY OpenGLES REQUIRED)
+elseif (APPLE)
     # Force CMake to use the installed version of OpenGL on macOS
     set(_SAVE_CMAKE_FIND_FRAMEWORK ${CMAKE_FIND_FRAMEWORK})
     set(CMAKE_FIND_FRAMEWORK ONLY)
@@ -611,13 +621,13 @@ if(MYGUI_STATIC)
     add_compile_definitions(MYGUI_STATIC)
 endif (MYGUI_STATIC)
 
-if (APPLE)
+if (APPLE AND NOT OPENMW_IOS)
     configure_file(${OpenMW_SOURCE_DIR}/files/mac/openmw-Info.plist.in
         "${APP_BUNDLE_DIR}/Contents/Info.plist")
 
     configure_file(${OpenMW_SOURCE_DIR}/files/mac/openmw.icns
         "${APP_BUNDLE_DIR}/Contents/Resources/OpenMW.icns" COPYONLY)
-endif (APPLE)
+endif ()
 
 if (NOT APPLE)  # this is modified for macOS use later in "apps/open[mw|cs]/CMakeLists.txt"
     set(OPENMW_RESOURCES_ROOT ${OpenMW_BINARY_DIR})
@@ -627,7 +637,9 @@ add_subdirectory(files/)
 
 # Specify build paths
 
-if (APPLE)
+if (OPENMW_IOS)
+    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${OpenMW_BINARY_DIR}/bin")
+elseif (APPLE)
     set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${APP_BUNDLE_DIR}/Contents/MacOS")
     set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${APP_BUNDLE_DIR}/Contents/MacOS")
 
@@ -644,7 +656,7 @@ else (APPLE)
 
     set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${RUNTIME_OUTPUT_DIRECTORY}")
     set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${RUNTIME_OUTPUT_DIRECTORY}")
-endif (APPLE)
+endif ()
 
 # Other files
 
@@ -930,7 +942,9 @@ if (NOT APPLE AND OPENMW_DEPLOY_RUNTIME_DEPENDENCIES)
 endif ()
 
 # Apple bundling
-if (APPLE)
+if (OPENMW_IOS)
+    install(TARGETS openmw BUNDLE DESTINATION . COMPONENT Runtime)
+elseif (APPLE)
     if(CMAKE_VERSION VERSION_LESS 3.19)
         message(FATAL_ERROR "macOS packaging requires CMake 3.19 or higher to sign macOS app bundles.")
     endif()
@@ -1161,7 +1175,7 @@ elseif(NOT APPLE)
     endif ()
 
     install(DIRECTORY "${RUNTIME_OUTPUT_DIRECTORY}/resources" TYPE DATA)
-endif(APPLE)
+endif()
 
 include(CPack)
 

@@ -9,7 +9,10 @@
 #include <osg/Texture2D>
 #include <osg/Texture3D>
 
+#include <osg/GL>
+#if !defined(OSG_GLES2_AVAILABLE) && !defined(OSG_GLES3_AVAILABLE)
 #include <SDL_opengl_glext.h>
+#endif
 
 #include <components/debug/debuglog.hpp>
 #include <components/files/conversion.hpp>

@@ -1,5 +1,7 @@
 #include "renderer.hpp"
 
+#include <TargetConditionals.h>
+
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 
@@ -143,7 +145,9 @@ namespace Metal
         impl.mLayer.pixelFormat = MTLPixelFormatBGRA8Unorm;
         impl.mLayer.framebufferOnly = YES;
         impl.mLayer.maximumDrawableCount = sMaxFramesInFlight;
+#if TARGET_OS_OSX
         impl.mLayer.displaySyncEnabled = vsync;
+#endif
 
         impl.mQueue = [impl.mDevice newCommandQueue];
         impl.mQueue.label = @"OpenMW";
@@ -174,7 +178,9 @@ namespace Metal
 
     void Renderer::setVSync(bool vsync)
     {
+#if TARGET_OS_OSX
         mImpl->mLayer.displaySyncEnabled = vsync;
+#endif
     }
 
     void Renderer::setSceneEnvironment(const SceneEnvironment& environment)

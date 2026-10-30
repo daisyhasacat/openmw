@@ -150,6 +150,22 @@ if(BUILD_OPENMW)
             main.cpp
             androidmain.cpp
         )
+    elseif(OPENMW_IOS)
+        if(CMAKE_OSX_SYSROOT MATCHES "iphonesimulator")
+            set(OPENMW_IOS_BUNDLE_PLATFORM "iPhoneSimulator")
+        else()
+            set(OPENMW_IOS_BUNDLE_PLATFORM "iPhoneOS")
+        endif()
+        add_executable(openmw MACOSX_BUNDLE main.cpp)
+        set_target_properties(openmw PROPERTIES
+            MACOSX_BUNDLE_INFO_PLIST "${OpenMW_SOURCE_DIR}/files/ios/Info.plist.in"
+            MACOSX_BUNDLE_GUI_IDENTIFIER "${OPENMW_IOS_BUNDLE_ID}"
+            XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
+        )
+        target_link_libraries(openmw SDL2::SDL2main "-framework UIKit")
+        target_link_options(openmw PRIVATE "LINKER:-headerpad_max_install_names")
+        set_target_properties(openmw PROPERTIES BUILD_WITH_INSTALL_RPATH ON
+            INSTALL_RPATH "@executable_path/Frameworks")
     else()
         openmw_add_executable(openmw
             ${APPLE_BUNDLE_RESOURCES}
@@ -240,7 +256,12 @@ if (UNIX AND NOT APPLE)
 endif()
 
 if(APPLE AND BUILD_OPENMW)
-    set(BUNDLE_RESOURCES_DIR "${APP_BUNDLE_DIR}/Contents/Resources")
+    if(OPENMW_IOS)
+        # CMake owns the flat iOS bundle. Stage resources independently, then copy them after linking.
+        set(BUNDLE_RESOURCES_DIR "${OpenMW_BINARY_DIR}/ios-resources")
+    else()
+        set(BUNDLE_RESOURCES_DIR "${APP_BUNDLE_DIR}/Contents/Resources")
+    endif()
 
     set(OPENMW_RESOURCES_ROOT ${BUNDLE_RESOURCES_DIR})
 
@@ -249,24 +270,45 @@ if(APPLE AND BUILD_OPENMW)
         add_dependencies(openmw metal-shaders)
     endif()
 
-    configure_file("${OpenMW_BINARY_DIR}/defaults.bin" ${BUNDLE_RESOURCES_DIR} COPYONLY)
-    configure_file("${OpenMW_BINARY_DIR}/openmw.cfg" ${BUNDLE_RESOURCES_DIR} COPYONLY)
-    configure_file("${OpenMW_BINARY_DIR}/gamecontrollerdb.txt" ${BUNDLE_RESOURCES_DIR} COPYONLY)
-
-    add_custom_command(TARGET openmw
-        POST_BUILD
-        COMMAND cp "${OpenMW_BINARY_DIR}/resources/version" "${BUNDLE_RESOURCES_DIR}/resources")
-
-    find_library(COCOA_FRAMEWORK Cocoa)
-    find_library(IOKIT_FRAMEWORK IOKit)
-    target_link_libraries(openmw ${COCOA_FRAMEWORK} ${IOKIT_FRAMEWORK})
+    if(OPENMW_IOS)
+        get_generator_is_multi_config(ios_multi_config)
+        if(ios_multi_config)
+            foreach(config ${CMAKE_CONFIGURATION_TYPES})
+                configure_file("${OpenMW_BINARY_DIR}/${config}/defaults.bin" "${BUNDLE_RESOURCES_DIR}/${config}/defaults.bin" COPYONLY)
+                configure_file("${OpenMW_BINARY_DIR}/openmw.cfg" "${BUNDLE_RESOURCES_DIR}/${config}/openmw.cfg" COPYONLY)
+                configure_file("${OpenMW_BINARY_DIR}/${config}/gamecontrollerdb.txt" "${BUNDLE_RESOURCES_DIR}/${config}/gamecontrollerdb.txt" COPYONLY)
+            endforeach()
+            set(IOS_RESOURCE_SOURCE "${BUNDLE_RESOURCES_DIR}/$<CONFIG>")
+            set(IOS_VERSION_SOURCE "${OpenMW_BINARY_DIR}/$<CONFIG>/resources/version")
+        else()
+            configure_file("${OpenMW_BINARY_DIR}/defaults.bin" ${BUNDLE_RESOURCES_DIR} COPYONLY)
+            configure_file("${OpenMW_BINARY_DIR}/openmw.cfg" ${BUNDLE_RESOURCES_DIR} COPYONLY)
+            configure_file("${OpenMW_BINARY_DIR}/gamecontrollerdb.txt" ${BUNDLE_RESOURCES_DIR} COPYONLY)
+            set(IOS_RESOURCE_SOURCE "${BUNDLE_RESOURCES_DIR}")
+            set(IOS_VERSION_SOURCE "${OpenMW_BINARY_DIR}/resources/version")
+        endif()
+        add_custom_command(TARGET openmw POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy "${IOS_VERSION_SOURCE}" "${IOS_RESOURCE_SOURCE}/resources/version"
+            COMMAND ${CMAKE_COMMAND} -E copy_directory "${IOS_RESOURCE_SOURCE}" "$<TARGET_BUNDLE_DIR:openmw>")
+    else()
+        configure_file("${OpenMW_BINARY_DIR}/defaults.bin" ${BUNDLE_RESOURCES_DIR} COPYONLY)
+        configure_file("${OpenMW_BINARY_DIR}/openmw.cfg" ${BUNDLE_RESOURCES_DIR} COPYONLY)
+        configure_file("${OpenMW_BINARY_DIR}/gamecontrollerdb.txt" ${BUNDLE_RESOURCES_DIR} COPYONLY)
+        add_custom_command(TARGET openmw POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy "${OpenMW_BINARY_DIR}/resources/version" "${BUNDLE_RESOURCES_DIR}/resources/version")
+        find_library(COCOA_FRAMEWORK Cocoa)
+        find_library(IOKIT_FRAMEWORK IOKit)
+        target_link_libraries(openmw ${COCOA_FRAMEWORK} ${IOKIT_FRAMEWORK})
+    endif()
 
     if (FFmpeg_FOUND)
         target_link_options(openmw PRIVATE "LINKER:SHELL:-framework CoreVideo"
                                            "LINKER:SHELL:-framework CoreMedia"
                                            "LINKER:SHELL:-framework VideoToolbox"
-                                           "LINKER:SHELL:-framework AudioToolbox"
-                                           "LINKER:SHELL:-framework VideoDecodeAcceleration")
+                                           "LINKER:SHELL:-framework AudioToolbox")
+        if(NOT OPENMW_IOS)
+            target_link_options(openmw PRIVATE "LINKER:SHELL:-framework VideoDecodeAcceleration")
+        endif()
     endif()
 endif()
 

@@ -92,7 +92,12 @@ copy_all_resource_files(${CMAKE_CURRENT_SOURCE_DIR} ${OPENMW_RESOURCES_ROOT} ${D
 
 if (OPENMW_RENDERER_METAL)
     # Precompile the Metal shaders into one library that the renderer loads at startup.
-    execute_process(COMMAND xcrun -sdk macosx metal --version
+    # These are host tools; select the shader target explicitly for cross-compilation.
+    execute_process(COMMAND xcrun -sdk macosx --find metal
+        OUTPUT_VARIABLE METAL_COMPILER OUTPUT_STRIP_TRAILING_WHITESPACE)
+    execute_process(COMMAND xcrun -sdk macosx --find metallib
+        OUTPUT_VARIABLE METAL_LINKER OUTPUT_STRIP_TRAILING_WHITESPACE)
+    execute_process(COMMAND "${METAL_COMPILER}" --version
         RESULT_VARIABLE METAL_COMPILER_RESULT OUTPUT_QUIET ERROR_QUIET)
     if (NOT METAL_COMPILER_RESULT EQUAL 0)
         message(FATAL_ERROR "The Metal shader compiler is missing. Install it with: xcodebuild -downloadComponent MetalToolchain")
@@ -102,8 +107,21 @@ if (OPENMW_RENDERER_METAL)
         metal/postprocess.metal)
     set(METAL_SHADER_HEADERS ${CMAKE_CURRENT_SOURCE_DIR}/metal/shaderinterface.h)
     set(METAL_COMPILE_FLAGS -std=metal3.0 -Wall -Werror)
+    if(NOT OPENMW_IOS)
+        execute_process(COMMAND xcrun -sdk macosx --show-sdk-path
+            OUTPUT_VARIABLE METAL_SYSROOT OUTPUT_STRIP_TRAILING_WHITESPACE)
+        list(APPEND METAL_COMPILE_FLAGS -isysroot ${METAL_SYSROOT})
+    endif()
     if (CMAKE_OSX_DEPLOYMENT_TARGET)
-        list(APPEND METAL_COMPILE_FLAGS -mmacos-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET})
+        if(OPENMW_IOS)
+            set(METAL_TARGET "air64-apple-ios${CMAKE_OSX_DEPLOYMENT_TARGET}")
+            if(CMAKE_OSX_SYSROOT MATCHES "iphonesimulator")
+                string(APPEND METAL_TARGET "-simulator")
+            endif()
+            list(APPEND METAL_COMPILE_FLAGS -target ${METAL_TARGET} -isysroot ${CMAKE_OSX_SYSROOT})
+        else()
+            list(APPEND METAL_COMPILE_FLAGS -mmacos-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET})
+        endif()
     endif()
     # Keep source and line information for Xcode's shader debugger outside release builds.
     set(METAL_DEBUG_FLAGS $<$<CONFIG:Debug,RelWithDebInfo>:-gline-tables-only$<SEMICOLON>-frecord-sources>)
@@ -114,7 +132,7 @@ if (OPENMW_RENDERER_METAL)
         set(air ${CMAKE_CURRENT_BINARY_DIR}/metal/${name}.air)
         add_custom_command(OUTPUT ${air}
             COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/metal
-            COMMAND xcrun -sdk macosx metal ${METAL_COMPILE_FLAGS} ${METAL_DEBUG_FLAGS}
+            COMMAND "${METAL_COMPILER}" ${METAL_COMPILE_FLAGS} ${METAL_DEBUG_FLAGS}
                 -c ${CMAKE_CURRENT_SOURCE_DIR}/${source} -o ${air}
             DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${source} ${METAL_SHADER_HEADERS}
             COMMENT "Compiling Metal shader ${source}"
@@ -137,7 +155,7 @@ if (OPENMW_RENDERER_METAL)
     foreach (dir ${METAL_LIBRARY_DIRS})
         add_custom_command(OUTPUT ${dir}/openmw.metallib
             COMMAND ${CMAKE_COMMAND} -E make_directory ${dir}
-            COMMAND xcrun -sdk macosx metallib ${METAL_AIR_FILES} -o ${dir}/openmw.metallib
+            COMMAND "${METAL_LINKER}" ${METAL_AIR_FILES} -o ${dir}/openmw.metallib
             DEPENDS ${METAL_AIR_FILES}
             COMMENT "Linking Metal shader library ${dir}/openmw.metallib"
             VERBATIM)

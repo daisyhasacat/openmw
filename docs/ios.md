@@ -1,0 +1,82 @@
+# Building for iOS and iPadOS
+
+The game has a native SDL/UIKit app target using the Metal renderer. iPhone and iPad
+share this target (`UIDeviceFamily` 1 and 2); the deployment target is iOS 17 or newer.
+The desktop launcher, editor, wizard and command-line tools must be built separately.
+
+## Dependencies
+
+Use CMake 3.21+, Ninja, Python 3.9+, and Xcode with the iOS SDK and the Metal Toolchain component:
+
+```sh
+xcodebuild -downloadComponent MetalToolchain
+```
+
+Build the normal OpenMW dependencies for **arm64 iOS**, or **arm64 iOS Simulator**,
+into a persistent prefix. A macOS arm64 library is not an iOS arm64 library. Keep a
+separate prefix for each platform. Every dependency must be built with a deployment
+target no newer than the app's intended minimum; a newer SDK alone does not set that
+minimum correctly for third-party build systems. OSG must be static, configured for iOS/GLES with
+the usual image/serialization plugins; MyGUI must be static. SDL 2.26 or newer must
+include UIKit, Metal and SDL2main. Use a Lua implementation that supports the custom
+allocator; device LuaJIT must be built with JIT disabled for ordinary signed apps.
+The engine still links OpenGLES for OSG, but draws the game with Metal.
+
+The existing `openmw_ios` dependency builder can supply these prefixes; it is not
+necessary to use its older OpenMW engine or its OpenGL translation renderer.
+Shader translation libraries (glslang and SPIRV-Cross), Recast and yaml-cpp can be
+built from the versions fetched by this repository. Dependency downloads require
+network access on the first configure.
+
+## Compile
+
+```sh
+CI/ios/build.sh /absolute/path/to/ios-deps/OS64 iphoneos
+CI/ios/build.sh /absolute/path/to/ios-deps/SIMULATORARM64 iphonesimulator
+```
+
+The unsigned app is `build-iphoneos/bin/openmw.app` (or the simulator equivalent).
+Set `OPENMW_IOS_BUILD_DIR` to choose another build directory. Additional arguments
+are passed to CMake, including `FETCHCONTENT_SOURCE_DIR_*` overrides for existing
+source checkouts. This does not modify the macOS `build-metal` directory.
+
+For Xcode signing/debugging, use the same CMake options with `-G Xcode` in a fresh
+build directory, set `CMAKE_XCODE_ATTRIBUTE_DEVELOPMENT_TEAM` to your team, and enable
+`CMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED`. The bundle identifier defaults to
+`org.openmw.OpenMW`. Do not redistribute copyrighted game data with the app.
+
+The script embeds non-system dynamic dependencies as unsigned frameworks. Sign those
+frameworks and the app with your development identity and provisioning profile before
+device installation. Prefer static dependencies where available. For a direct CMake
+or Xcode build, embed dependencies explicitly before the final signing step:
+
+```sh
+python3 scripts/ios-bundle-libraries.py /path/to/openmw.app /path/to/platform-prefix
+```
+
+An unsigned bundle is not installable on a device.
+
+## Game files and configuration
+
+The app exposes its Documents directory through Files/Finder sharing. Put your
+legally obtained `Data Files` folder there. User configuration is under
+`Documents/config/openmw`; bundled defaults and engine resources remain read-only.
+Create `openmw.cfg` in that configuration directory:
+
+```ini
+data="?userconfig?../../Data Files"
+content=Morrowind.esm
+content=Tribunal.esm
+content=Bloodmoon.esm
+fallback-archive=Morrowind.bsa
+fallback-archive=Tribunal.bsa
+fallback-archive=Bloodmoon.bsa
+```
+
+The path token avoids hard-coding the app's changing sandbox UUID. Do not replace
+the built-in engine resource directories. Saves, screenshots and local data are in
+`Library/Application Support/openmw`; caches are in `Library/Caches/openmw`.
+
+This build path does not add a mobile launcher, touch-control overlay, or game-data
+import UI. Use a controller/keyboard where supported. Simulator compilation and
+runtime testing are separate from testing on an actual iPhone or iPad.
