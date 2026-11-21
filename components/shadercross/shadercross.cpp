@@ -1,5 +1,6 @@
 #include "shadercross.hpp"
 
+#include <limits>
 #include <map>
 #include <mutex>
 
@@ -74,13 +75,19 @@ namespace ShaderCross
         void reflect(spirv_cross::CompilerMSL& compiler, MslResult& result)
         {
             const spirv_cross::ShaderResources resources = compiler.get_shader_resources();
+            // SPIRV-Cross leaves no MSL binding for declarations it did not emit.
+            constexpr auto unbound = std::numeric_limits<std::uint32_t>::max();
 
             for (const spirv_cross::Resource& resource : resources.uniform_buffers)
             {
+                const auto binding = compiler.get_automatic_msl_resource_binding(resource.id);
+                if (binding == unbound)
+                    continue;
+
                 const spirv_cross::SPIRType& type = compiler.get_type(resource.base_type_id);
                 UniformBlock block;
                 block.mName = compiler.get_name(resource.base_type_id);
-                block.mBuffer = compiler.get_automatic_msl_resource_binding(resource.id);
+                block.mBuffer = binding;
                 block.mSize = static_cast<std::uint32_t>(compiler.get_declared_struct_size(type));
                 for (std::uint32_t i = 0; i < type.member_types.size(); ++i)
                 {
@@ -105,11 +112,16 @@ namespace ShaderCross
 
             for (const spirv_cross::Resource& resource : resources.sampled_images)
             {
+                const auto binding = compiler.get_automatic_msl_resource_binding(resource.id);
+                const auto sampler = compiler.get_automatic_msl_resource_binding_secondary(resource.id);
+                if (binding == unbound || sampler == unbound)
+                    continue;
+
                 const spirv_cross::SPIRType& type = compiler.get_type(resource.type_id);
                 TextureBinding texture;
                 texture.mName = resource.name;
-                texture.mTexture = compiler.get_automatic_msl_resource_binding(resource.id);
-                texture.mSampler = compiler.get_automatic_msl_resource_binding_secondary(resource.id);
+                texture.mTexture = binding;
+                texture.mSampler = sampler;
                 texture.mDimension = toDimension(type.image.dim);
                 texture.mArrayed = type.image.arrayed;
                 result.mTextures.push_back(std::move(texture));

@@ -142,11 +142,13 @@ struct Data
     float time;
 };
 layout(std140) uniform _data { Data omw; };
+layout(std140) uniform UnusedData { vec4 unusedColor; };
 uniform float strength;
 uniform vec4 lights[3];
 uniform mat4 transform;
 uniform sampler2D lastShader;
 uniform sampler3D lut;
+uniform sampler2D unusedTexture;
 in vec2 uv;
 out vec4 color;
 void main()

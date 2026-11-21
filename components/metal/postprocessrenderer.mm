@@ -462,7 +462,11 @@ namespace Metal
         {
             for (const ShaderCross::UniformBlock& block : stage.mUniformBlocks)
             {
-                std::vector<char> data(std::max<std::size_t>(block.mSize, 16), 0);
+                // Reflection reports the last member's end. The GPU binding includes the std140 block's tail padding.
+                constexpr std::size_t alignment = 16;
+                const std::size_t size = std::max<std::size_t>(block.mSize, alignment);
+                const std::size_t paddedSize = (size + alignment - 1) / alignment * alignment;
+                std::vector<char> data(paddedSize, 0);
                 if (block.mName == "_data")
                     std::memcpy(data.data(), builtins.data(), std::min(data.size(), builtins.size()));
                 else
