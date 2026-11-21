@@ -479,7 +479,8 @@ fragment WorldFragmentOut worldFragment(WorldVertexOut in [[stage_in]], constant
     if (sClipPlanes)
     {
         const float4 position = float4(in.viewPosition, 1.0);
-        if (dot(position, u.portalExitPlane) < 0.0 || dot(position, u.portalBodyPlane) < 0.0)
+        if (dot(position, u.portalExitPlane) < 0.0 || dot(position, u.portalBodyPlane) < 0.0
+            || dot(position, u.waterClipPlane) < 0.0)
             discard_fragment();
     }
     if (sShaderMode == MetalShaderModePortal)

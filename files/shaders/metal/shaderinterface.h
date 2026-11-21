@@ -250,6 +250,7 @@ struct DrawUniforms
     // Eye-space clip planes; zero when unused
     METAL_FLOAT4 portalExitPlane;
     METAL_FLOAT4 portalBodyPlane;
+    METAL_FLOAT4 waterClipPlane;
     // x: SceneUtil::VertexColorModes, y: unused, z: diffuse texture, w: fog
     METAL_INT4 flags;
     // x: blend map, y: shadow casting with the diffuse map's alpha, z: terrain composite map pass, w: shadow casting

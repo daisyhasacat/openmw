@@ -108,6 +108,7 @@ namespace Metal
             osg::Vec4f mAtmosphereFade;
             osg::Vec4f mPortalExitPlane;
             osg::Vec4f mPortalBodyPlane;
+            osg::Vec4f mWaterClipPlane;
             std::int32_t mFlags[4];
             std::int32_t mFlags2[4];
         };
@@ -270,7 +271,8 @@ namespace Metal
         MTLDepthClipMode mBoundDepthClipMode = MTLDepthClipModeClip;
         // The stage's osg::ClipNode plane, in eye space
         std::optional<osg::Vec4f> mClipPlane = std::nullopt;
-        // Splits the pass to copy the scene before transparent geometry, once, for shader water.
+        osg::Vec4f mWaterClipPlane{};
+        // Splits the pass to copy the scene before the water surface, once.
         const OpaqueCapture* mCaptureOpaque = nullptr;
         bool mOpaqueCaptured = false;
         id<MTLTexture> mOpaqueColor = nil;
@@ -987,9 +989,9 @@ namespace Metal
 
         if (bin.getSortMode() == osgUtil::RenderBin::SORT_BACK_TO_FRONT || bin.getSortCallback() != nullptr)
         {
-            // Transparent bins depend on their order.
-            for (const osgUtil::RenderLeaf* leaf : leaves)
-                drawLeaf(*leaf, context);
+            if (bin.getStage() != mRenderStage.get() || !drawWaterSortedLeaves(leaves, context))
+                for (const osgUtil::RenderLeaf* leaf : leaves)
+                    drawLeaf(*leaf, context);
         }
         else
         {
@@ -1031,6 +1033,78 @@ namespace Metal
         for (const auto& [number, child] : bin.getRenderBinList())
             if (number >= 0)
                 drawBin(*child, context);
+    }
+
+    bool SceneRenderer::drawWaterSortedLeaves(
+        const std::vector<const osgUtil::RenderLeaf*>& leaves, DrawContext& context)
+    {
+        const auto water = std::find_if(leaves.begin(), leaves.end(), [&](const osgUtil::RenderLeaf* leaf) {
+            if (!leaf->_parent || !leaf->_modelview || !leaf->getDrawable())
+                return false;
+            const osg::Uniform* surface = resolve(*leaf->_parent).mWaterSurface.mValue;
+            bool enabled = false;
+            if (surface != nullptr)
+                surface->get(enabled);
+            return enabled;
+        });
+        if (water == leaves.end())
+            return false;
+
+        const osg::Matrixd& view = *mRenderStage->getInitialViewMatrix();
+        const osg::Matrixd inverseView = osg::Matrixd::inverse(view);
+        const osgUtil::RenderLeaf& waterLeaf = **water;
+        const double height = (waterLeaf._modelview->getTrans() * inverseView).z();
+        const bool underwater = inverseView.getTrans().z() < height;
+        const double direction = underwater ? -1.0 : 1.0;
+        // Match the offset used by the OpenGL water-aware bin to hide seams at the intersection.
+        constexpr double clipOffset = 4.0;
+        const double clipHeight = height - direction * clipOffset;
+        osg::Plane nearPlane(0.0, 0.0, direction, -direction * clipHeight);
+        nearPlane.transformProvidingInverse(inverseView);
+        const osg::Vec4f nearClip(nearPlane.asVec4());
+
+        struct TransparentLeaf
+        {
+            const osgUtil::RenderLeaf* mLeaf;
+            bool mFarSide;
+            bool mNearSide;
+        };
+        std::vector<TransparentLeaf> transparent;
+        transparent.reserve(leaves.size() - 1);
+        for (const osgUtil::RenderLeaf* leaf : leaves)
+        {
+            if (leaf == &waterLeaf || !leaf->_modelview || !leaf->getDrawable())
+                continue;
+
+            const osg::BoundingBox& bound = leaf->getDrawable()->getBoundingBox();
+            bool farSide = false;
+            bool nearSide = !bound.valid();
+            for (unsigned corner = 0; bound.valid() && corner < 8; ++corner)
+            {
+                const double distance = nearPlane.distance(osg::Vec3d(bound.corner(corner)) * *leaf->_modelview);
+                farSide |= distance < 0.0;
+                nearSide |= distance >= 0.0;
+            }
+            transparent.push_back({ leaf, farSide, nearSide });
+        }
+
+        // Keep the existing back-to-front order on each side. Clip intersecting geometry in both passes.
+        for (const TransparentLeaf& entry : transparent)
+            if (entry.mFarSide)
+            {
+                context.mWaterClipPlane = entry.mNearSide ? nearClip * -1.f : osg::Vec4f();
+                drawLeaf(*entry.mLeaf, context);
+            }
+        context.mWaterClipPlane = osg::Vec4f();
+        drawLeaf(waterLeaf, context);
+        for (const TransparentLeaf& entry : transparent)
+            if (entry.mNearSide)
+            {
+                context.mWaterClipPlane = entry.mFarSide ? nearClip : osg::Vec4f();
+                drawLeaf(*entry.mLeaf, context);
+            }
+        context.mWaterClipPlane = osg::Vec4f();
+        return true;
     }
 
     bool SceneRenderer::usesAlphaTest(const ResolvedState& state)
@@ -1176,6 +1250,8 @@ namespace Metal
                 applyAttribute<osg::Uniform>(state.mShadowFadeStart, value.first.get(), value.second);
             else if (name == "useDiffuseMapForShadowAlpha")
                 applyAttribute<osg::Uniform>(state.mUseDiffuseMapForShadowAlpha, value.first.get(), value.second);
+            else if (name == "waterSurface")
+                applyAttribute<osg::Uniform>(state.mWaterSurface, value.first.get(), value.second);
             else if (name == "alphaTestShadows")
                 applyAttribute<osg::Uniform>(state.mAlphaTestShadows, value.first.get(), value.second);
             else if (name == "sun.specular")
@@ -1570,7 +1646,8 @@ namespace Metal
                 state.mUseDiffuseMapForShadowAlpha.mValue->get(useDiffuseMapForShadowAlpha);
         }
         pipelineKey.mAlphaTest = usesAlphaTest(state) || alphaTestShadows;
-        pipelineKey.mClipPlanes = usesClipPlanes(state, kind) || stageClip;
+        pipelineKey.mClipPlanes
+            = usesClipPlanes(state, kind) || stageClip || context.mWaterClipPlane != osg::Vec4f();
 
         pipelineKey.mShaderMode = kind == ShaderKind::Sky ? MetalShaderModeSky
             : kind == ShaderKind::Portal                  ? MetalShaderModePortal
@@ -1793,6 +1870,7 @@ namespace Metal
             state.mPortalBodyPlane.mValue->get(uniforms.mPortalBodyPlane);
         if (stageClip)
             uniforms.mPortalExitPlane = *context.mClipPlane;
+        uniforms.mWaterClipPlane = context.mWaterClipPlane;
 
         context.setUniforms(&uniforms, sizeof(uniforms));
 

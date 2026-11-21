@@ -110,7 +110,7 @@ namespace Metal
             id<MTLCommandBuffer> commandBuffer, FrameAllocator& allocator, TextureCache& textures);
 
         /// Ends the scene's render pass, copies its color and depth into color and depth, and returns an encoder that
-        /// continues the pass. Shader water samples the copies as the scene before transparent geometry.
+        /// continues the pass. Shader water samples the copies before the surface and near-side transparency are drawn.
         using OpaqueCapture
             = std::function<id<MTLRenderCommandEncoder>(__strong id<MTLTexture>& color, __strong id<MTLTexture>& depth)>;
 
@@ -221,6 +221,7 @@ namespace Metal
             // Animation fading and transparency
             Slot<osg::Uniform> mAlpha;
             Slot<osg::Uniform> mActorFade;
+            Slot<osg::Uniform> mWaterSurface;
             // Shader water
             Slot<osg::Uniform> mNodePosition;
             Slot<osg::Uniform> mPlayerPosition;
@@ -331,6 +332,7 @@ namespace Metal
         id<MTLTexture> getRenderTargetDepth(unsigned width, unsigned height);
 
         void drawBin(const osgUtil::RenderBin& bin, DrawContext& context);
+        bool drawWaterSortedLeaves(const std::vector<const osgUtil::RenderLeaf*>& leaves, DrawContext& context);
         void drawLeaf(const osgUtil::RenderLeaf& leaf, DrawContext& context);
         void drawGeometry(const osg::Geometry& geometry, const ResolvedState& state, const osg::Matrixd& modelView,
             const osg::Matrixd& projection, DrawContext& context);
