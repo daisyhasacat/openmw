@@ -974,6 +974,11 @@ namespace Metal
 
     void SceneRenderer::drawBin(const osgUtil::RenderBin& bin, DrawContext& context)
     {
+        // The distortion bin writes a post-processing mask with depth testing bypassed.
+        // Until Metal has that pass, leave the effect's visible geometry to the regular bins.
+        if (const osg::StateSet* stateSet = bin.getStateSet(); stateSet && stateSet->getDefinePair("DISTORTION"))
+            return;
+
         // Same order as osgUtil::RenderBin::draw: negative bins, then this bin's leaves, then the rest.
         for (const auto& [number, child] : bin.getRenderBinList())
             if (number < 0)
