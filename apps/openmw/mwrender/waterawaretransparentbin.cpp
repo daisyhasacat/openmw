@@ -57,6 +57,11 @@ namespace MWRender
     {
         osgUtil::RenderBin::sortBackToFront();
 
+#ifdef OPENMW_RENDERER_METAL
+        // Metal classifies the sorted leaves against the water plane when it encodes the scene.
+        return;
+#endif
+
         if (!isSceneCamera())
             return;
 

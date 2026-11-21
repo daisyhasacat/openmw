@@ -1082,15 +1082,18 @@ namespace Metal
                 continue;
 
             const osg::BoundingBox& bound = leaf->getDrawable()->getBoundingBox();
-            bool farSide = false;
-            bool nearSide = !bound.valid();
-            for (unsigned corner = 0; bound.valid() && corner < 8; ++corner)
+            if (!bound.valid())
             {
-                const double distance = nearPlane.distance(osg::Vec3d(bound.corner(corner)) * *leaf->_modelview);
-                farSide |= distance < 0.0;
-                nearSide |= distance >= 0.0;
+                transparent.push_back({ leaf, false, true });
+                continue;
             }
-            transparent.push_back({ leaf, farSide, nearSide });
+
+            // Transform the plane into model space once. Its normal selects the two extrema of the box.
+            const osg::Vec4d plane = *leaf->_modelview * nearPlane.asVec4();
+            const unsigned high = (plane.x() >= 0.0 ? 1u : 0u) | (plane.y() >= 0.0 ? 2u : 0u)
+                | (plane.z() >= 0.0 ? 4u : 0u);
+            const auto distance = [&](unsigned corner) { return plane * osg::Vec4d(osg::Vec3d(bound.corner(corner)), 1); };
+            transparent.push_back({ leaf, distance(high ^ 7u) < 0.0, distance(high) >= 0.0 });
         }
 
         // Keep the existing back-to-front order on each side. Clip intersecting geometry in both passes.

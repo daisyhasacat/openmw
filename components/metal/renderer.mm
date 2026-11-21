@@ -277,6 +277,9 @@ namespace Metal
             const bool normals = postProcessing && canvas->getNormals();
             id<MTLTexture> sceneColor
                 = postProcessing ? impl.mPostProcessing->getSceneColor(width, height) : drawable.texture;
+            // Drawables vended before framebufferOnly was cleared cannot be read; those requests wait a frame.
+            const bool readable = !drawable.texture.framebufferOnly;
+            const bool captureWater = shaderWater && (readable || postProcessing);
 
             osg::Camera* camera = viewer.getCamera();
             const osg::Vec4 clearColor = camera->getClearColor();
@@ -295,19 +298,22 @@ namespace Metal
             }
             pass.depthAttachment.texture = impl.mDepthTexture;
             pass.depthAttachment.loadAction = MTLLoadActionClear;
-            pass.depthAttachment.storeAction = keepDepth ? MTLStoreActionStore : MTLStoreActionDontCare;
+            // Water only needs the depth stored across a pass split, which may not happen in this view.
+            pass.depthAttachment.storeAction = postProcessing ? MTLStoreActionStore
+                : captureWater                                ? MTLStoreActionUnknown
+                                                              : MTLStoreActionDontCare;
             pass.depthAttachment.clearDepth = 1.0 - camera->getClearDepth();
 
-            // Drawables vended before framebufferOnly was cleared cannot be read; those requests wait a frame.
-            const bool readable = !drawable.texture.framebufferOnly;
             const MTLViewport viewport{ 0, 0, static_cast<double>(size.x()), static_cast<double>(size.y()), 0, 1 };
 
             id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
             [encoder setViewport:viewport];
 
             SceneRenderer::OpaqueCapture captureOpaque;
-            if (shaderWater && (readable || postProcessing))
+            if (captureWater)
                 captureOpaque = [&](__strong id<MTLTexture>& color, __strong id<MTLTexture>& depth) {
+                    if (!postProcessing)
+                        [encoder setDepthStoreAction:MTLStoreActionStore];
                     [encoder endEncoding];
                     const auto makeCopyTarget = [&](__strong id<MTLTexture>& target, MTLPixelFormat format,
                                                     NSString* label) {
@@ -343,6 +349,8 @@ namespace Metal
                 };
             impl.mStatistics.mDrawCalls = impl.mScene->draw(encoder, *impl.mAllocator, *impl.mTextures, captureOpaque,
                 normals ? PostProcessRenderer::sNormalsFormat : MTLPixelFormatInvalid);
+            if (captureWater && !postProcessing)
+                [encoder setDepthStoreAction:MTLStoreActionDontCare];
 
             // The GUI goes onto the screen in its own pass after post-processing, and after a screenshot of the scene.
             MTLRenderPassDescriptor* guiPass = [MTLRenderPassDescriptor renderPassDescriptor];
