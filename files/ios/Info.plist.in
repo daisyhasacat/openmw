@@ -16,6 +16,15 @@
     <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
     <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
     <key>UILaunchScreen</key><dict/>
+    <key>UIApplicationSceneManifest</key><dict>
+        <key>UIApplicationSupportsMultipleScenes</key><false/>
+        <key>UISceneConfigurations</key><dict>
+            <key>UIWindowSceneSessionRoleApplication</key><array><dict>
+                <key>UISceneConfigurationName</key><string>Default</string>
+                <key>UISceneDelegateClassName</key><string>OMWSceneDelegate</string>
+            </dict></array>
+        </dict>
+    </dict>
     <key>NSLocalNetworkUsageDescription</key><string>Find your OpenMW content server and download game files on your local network.</string>
     <key>NSBonjourServices</key><array><string>_openmw-content._tcp</string></array>
     <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>

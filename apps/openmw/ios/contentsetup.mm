@@ -463,6 +463,15 @@ namespace
 
 @end
 
+// iOS 27 terminates apps that have not adopted the UIScene lifecycle. Windows (the setup
+// screen's and SDL's) attach themselves to the connected scene, so the delegate only holds it.
+@interface OMWSceneDelegate : UIResponder <UIWindowSceneDelegate>
+@property (nonatomic, strong) UIWindow* window;
+@end
+
+@implementation OMWSceneDelegate
+@end
+
 namespace Ios
 {
     void showContentSetup(std::function<void()> startGame)
@@ -474,7 +483,9 @@ namespace Ios
             for (UIScene* candidate in UIApplication.sharedApplication.connectedScenes)
                 if ([candidate isKindOfClass:UIWindowScene.class])
                 { scene = static_cast<UIWindowScene*>(candidate); break; }
-            UIWindow* window = scene ? [[UIWindow alloc] initWithWindowScene:scene] : [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+            // SDL_main runs from application:didFinishLaunching:, which under the scene lifecycle
+            // can precede the scene connection. A window without a scene is never displayed.
+            UIWindow* window = scene ? [[UIWindow alloc] initWithWindowScene:scene] : [UIWindow new];
             window.windowLevel = UIWindowLevelNormal;
             window.rootViewController = controller;
             __weak OMWContentSetup* weakController = controller;
@@ -491,7 +502,23 @@ namespace Ios
                         SDL_iPhoneSetEventPump(SDL_FALSE);
                     });
             };
-            [window makeKeyAndVisible];
+            if (scene)
+            {
+                [window makeKeyAndVisible];
+                return;
+            }
+            __block id observer = [NSNotificationCenter.defaultCenter
+                addObserverForName:UISceneWillConnectNotification
+                            object:nil
+                             queue:NSOperationQueue.mainQueue
+                        usingBlock:^(NSNotification* note) {
+                            if (![note.object isKindOfClass:UIWindowScene.class])
+                                return;
+                            [NSNotificationCenter.defaultCenter removeObserver:observer];
+                            observer = nil;
+                            window.windowScene = static_cast<UIWindowScene*>(note.object);
+                            [window makeKeyAndVisible];
+                        }];
         }
     }
 }
