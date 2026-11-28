@@ -224,19 +224,25 @@ namespace
     {
         _stream.dst_ptr = _buffer.data();
         _stream.dst_size = _buffer.size();
+        const size_t pending = _stream.src_size;
         const compression_status status = compression_stream_process(&_stream, flags);
         if (status == COMPRESSION_STATUS_ERROR)
             return [self failWith:@"A compressed file in the profile bundle is corrupt."];
-        if (![self write:_buffer.data() length:_buffer.size() - _stream.dst_size])
+        const size_t produced = _buffer.size() - _stream.dst_size;
+        if (![self write:_buffer.data() length:produced])
             return NO;
         if (status == COMPRESSION_STATUS_END)
         {
             _ended = YES;
             return _stream.src_size == 0 || [self failWith:@"A compressed file in the profile bundle is corrupt."];
         }
-        // Without FINALIZE, stop once the input is consumed and the output did not fill up.
-        if (_stream.dst_size != 0 && (_stream.src_size == 0 || flags))
-            return flags == 0 || [self failWith:@"A compressed file in the profile bundle is truncated."];
+        // Without FINALIZE, wait for more input once this chunk is consumed. With FINALIZE the
+        // decoder may return OK with spare output space while it still holds data, so continue
+        // until END and treat only a call that makes no progress as truncation.
+        if (!flags && _stream.src_size == 0 && _stream.dst_size != 0)
+            return YES;
+        if (produced == 0 && _stream.src_size == pending)
+            return [self failWith:@"A compressed file in the profile bundle is truncated."];
     }
 }
 
