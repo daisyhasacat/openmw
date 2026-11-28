@@ -78,7 +78,10 @@ the built-in engine resource directories. Saves, screenshots and local data are 
 `Library/Application Support/openmw`; caches are in `Library/Caches/openmw`.
 
 The app starts with a native LAN content setup screen; see [Content server](content-server.md)
-for Vanilla/Modded downloads and Bonjour discovery. A touch-control overlay is not
+for Vanilla/Modded downloads and Bonjour discovery. For development, launching with the environment variable
+`OPENMW_IOS_AUTOPLAY=1` (for example `xcrun devicectl device process launch
+--environment-variables '{"OPENMW_IOS_AUTOPLAY":"1"}' …`) skips the setup screen and
+starts the installed profile directly. A touch-control overlay is not
 included. Use a controller/keyboard where supported. Simulator compilation and
 runtime testing are separate from testing on an actual iPhone or iPad.
 

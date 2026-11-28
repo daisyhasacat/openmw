@@ -82,7 +82,9 @@ previous installed profile remains playable. The server also supports HTTP byte
 ranges for other clients.
 
 The app activates `Documents/config/openmw/openmw.cfg` atomically only after all
-files and the downloaded config have been verified. An interrupted download keeps
+files and the downloaded config have been verified. Its `data=` lines point to the download
+through `?userconfig?../../Content/<revision>`, so installed profiles keep working when
+iOS moves the app's data container after an app update or reinstall. An interrupted download keeps
 the previous profile usable. **Play installed profile** works offline. Old profile
 revisions remain on disk so switching is reversible. **Remove installed download**
 removes the active downloaded files and configuration after confirmation, while

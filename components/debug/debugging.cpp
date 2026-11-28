@@ -482,12 +482,14 @@ namespace Debug
         }
         catch (const std::exception& e)
         {
+            // Log first: the message box can block indefinitely (on iOS it has no scene to present in
+            // once the engine has shut SDL down), which would otherwise lose the error.
+            Log(Debug::Error) << "Fatal error: " << e.what();
+
 #if (defined(__APPLE__) || defined(__linux) || defined(__unix) || defined(__posix))
             if (!isatty(fileno(stdin)))
 #endif
                 SDL_ShowSimpleMessageBox(0, (std::string(appName) + ": Fatal error").c_str(), e.what(), nullptr);
-
-            Log(Debug::Error) << "Fatal error: " << e.what();
 
             ret = 1;
         }

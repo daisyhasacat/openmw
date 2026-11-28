@@ -1,9 +1,13 @@
 project (Components)
 
-if(APPLE)
+if(OPENMW_IOS)
+    # Must match apps/openmw/CMakeLists.txt, which copies this staging directory into the flat bundle.
+    set(BUNDLE_RESOURCES_DIR "${OpenMW_BINARY_DIR}/ios-resources")
+    set(OPENMW_RESOURCES_ROOT ${BUNDLE_RESOURCES_DIR})
+elseif(APPLE)
     set(BUNDLE_RESOURCES_DIR "${APP_BUNDLE_DIR}/Contents/Resources")
     set(OPENMW_RESOURCES_ROOT ${BUNDLE_RESOURCES_DIR})
-endif(APPLE)
+endif()
 
 # Version file
 set (VERSION_RESOURCE_FILE_IN "${OpenMW_SOURCE_DIR}/files/version.in")

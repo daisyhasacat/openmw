@@ -10,6 +10,7 @@ extern "C" void SDL_iPhoneSetEventPump(SDL_bool enabled);
 #include <compression.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <vector>
 
 namespace
@@ -53,6 +54,30 @@ namespace
     }
 
     NSString* const bundleFormat = @"deflate-members-v1";
+
+    // iOS moves the app's data container when the app is reinstalled or updated, so the installed
+    // config refers to downloads relative to the user config directory (Documents/config/openmw).
+    NSString* const contentToken = @"?userconfig?../../Content/";
+
+    NSURL* installedConfigURL()
+    {
+        NSURL* documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+        return [documents URLByAppendingPathComponent:@"config/openmw/openmw.cfg"];
+    }
+
+    // Earlier builds wrote absolute container paths; rewrite them to the relocatable form.
+    void repairInstalledConfig()
+    {
+        NSURL* url = installedConfigURL();
+        NSString* config = [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:nil];
+        if (!config) return;
+        NSRegularExpression* absolute = [NSRegularExpression
+            regularExpressionWithPattern:@"^data=\"/[^\"\\n]*/Documents/Content/" options:NSRegularExpressionAnchorsMatchLines error:nil];
+        NSString* repaired = [absolute stringByReplacingMatchesInString:config options:0 range:NSMakeRange(0, config.length)
+            withTemplate:[@"data=\"" stringByAppendingString:[NSRegularExpression escapedTemplateForString:contentToken]]];
+        if (![repaired isEqual:config])
+            [repaired writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
 }
 
 // Streams a profile bundle (files concatenated in manifest order, each a raw-deflate stream or
@@ -773,7 +798,8 @@ namespace
                 || ![sha isEqual:self.manifest[@"config"][@"sha256"]]
                 || data.length != [self.manifest[@"config"][@"size"] unsignedLongLongValue])
             { [self fail:@"Could not verify openmw.cfg. Your installed profile has not been changed."]; return; }
-            NSString* installedConfig = [config stringByReplacingOccurrencesOfString:@"{{CONTENT_ROOT}}" withString:self.releaseURL.path];
+            NSString* installedConfig = [config stringByReplacingOccurrencesOfString:@"{{CONTENT_ROOT}}"
+                withString:[contentToken stringByAppendingString:self.releaseURL.lastPathComponent]];
             NSError* saveError = nil;
             [NSFileManager.defaultManager createDirectoryAtURL:[self.configURL URLByDeletingLastPathComponent] withIntermediateDirectories:YES attributes:nil error:&saveError];
             if (saveError || ![installedConfig writeToURL:self.configURL atomically:YES encoding:NSUTF8StringEncoding error:&saveError])
@@ -789,7 +815,7 @@ namespace
     NSString* config = [NSString stringWithContentsOfURL:self.configURL encoding:NSUTF8StringEncoding error:nil];
     NSURL* documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
     NSURL* content = [documents URLByAppendingPathComponent:@"Content"];
-    NSString* prefix = [@"data=\"" stringByAppendingString:[content.path stringByAppendingString:@"/"]];
+    NSString* prefix = [@"data=\"" stringByAppendingString:contentToken];
     for (NSString* line in [config componentsSeparatedByString:@"\n"])
         if ([line hasPrefix:prefix])
         {
@@ -866,6 +892,7 @@ namespace Ios
     {
         @autoreleasepool
         {
+            repairInstalledConfig();
             OMWContentSetup* controller = [OMWContentSetup new];
             UIWindowScene* scene = nil;
             for (UIScene* candidate in UIApplication.sharedApplication.connectedScenes)
@@ -891,6 +918,14 @@ namespace Ios
                         SDL_iPhoneSetEventPump(SDL_FALSE);
                     });
             };
+            // Development aid: `devicectl device process launch --environment-variables
+            // '{"OPENMW_IOS_AUTOPLAY":"1"}'` starts the installed profile without the setup screen.
+            if (const char* autoplay = std::getenv("OPENMW_IOS_AUTOPLAY"); autoplay && *autoplay == '1'
+                && [NSFileManager.defaultManager fileExistsAtPath:installedConfigURL().path])
+            {
+                controller.completion(YES);
+                return;
+            }
             if (scene)
             {
                 [window makeKeyAndVisible];
