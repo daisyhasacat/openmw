@@ -1,4 +1,5 @@
 #if os(iOS)
+    import GameController
     import SwiftUI
     import UIKit
 
@@ -37,6 +38,12 @@
                                 .font(.footnote)
                             Spacer()
                             Button("Help") { launcher.help() }
+                            if GCController.controllers().contains(where: { $0.extendedGamepad != nil }) {
+                                Label("Start", systemImage: "line.3.horizontal.circle")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .help("Press the controller's Menu button to launch")
+                            }
                             Button("Launch OpenMW") { launcher.play() }
                                 .buttonStyle(.borderedProminent)
                                 .keyboardShortcut(.defaultAction)
@@ -76,6 +83,37 @@
         /// The launcher of the app's one scene, for the C callbacks, which have no context.
         static var current: Launcher?
         static var backgroundObserver: NSObjectProtocol?
+        static var controllerObserver: NSObjectProtocol?
+
+        /// The Menu (Start) button of a game controller launches the game, as Launch OpenMW does.
+        static func watchControllers() {
+            GCController.controllers().forEach(handleMenuButton)
+            controllerObserver = NotificationCenter.default.addObserver(
+                forName: .GCControllerDidConnect, object: nil, queue: .main
+            ) { notification in
+                if let controller = notification.object as? GCController {
+                    handleMenuButton(controller)
+                }
+            }
+        }
+
+        private static func handleMenuButton(_ controller: GCController) {
+            controller.extendedGamepad?.buttonMenu.pressedChangedHandler = { _, _, pressed in
+                guard pressed else { return }
+                DispatchQueue.main.async { current?.play() }
+            }
+        }
+
+        /// Hands the controllers to SDL, which sets up its own handlers once the game starts.
+        static func releaseControllers() {
+            if let observer = controllerObserver {
+                NotificationCenter.default.removeObserver(observer)
+                controllerObserver = nil
+            }
+            for controller in GCController.controllers() {
+                controller.extendedGamepad?.buttonMenu.pressedChangedHandler = nil
+            }
+        }
     }
 
     @_cdecl("omw_ios_launcher_create")
@@ -95,6 +133,7 @@
         launcher.startGame = {
             // The engine loads its own configuration and settings in this process.
             Core.release()
+            IOSLauncher.releaseControllers()
             IOSLauncher.current = nil
             if let observer = IOSLauncher.backgroundObserver {
                 NotificationCenter.default.removeObserver(observer)
@@ -102,6 +141,7 @@
             }
             play()
         }
+        IOSLauncher.watchControllers()
         let controller = UIHostingController(rootView: IOSMainView(launcher: launcher))
         // Read the configuration, and show any error, once the controller is on screen.
         DispatchQueue.main.async {

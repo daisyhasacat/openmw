@@ -243,12 +243,15 @@ namespace MWInput
 
     void ControllerManager::controllerAdded(int deviceID, const SDL_ControllerDeviceEvent& arg)
     {
+        if (const char* name = SDL_GameControllerNameForIndex(arg.which))
+            Log(Debug::Info) << "Game controller connected: " << name;
         mBindingsManager->controllerAdded(deviceID, arg);
         enableGyroSensor();
     }
 
     void ControllerManager::controllerRemoved(const SDL_ControllerDeviceEvent& arg)
     {
+        Log(Debug::Info) << "Game controller disconnected";
         mBindingsManager->controllerRemoved(arg);
     }
 
