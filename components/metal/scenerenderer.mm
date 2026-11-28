@@ -1792,9 +1792,10 @@ namespace Metal
         if (const osg::Uniform* matrix = state.mTexMatrices[blendMapUnit].mValue)
             matrix->get(uniforms.mBlendMapTexMatrix);
 
-        // Only these shaders read a second texture unit as a coverage mask; others use it for detail or glow maps.
+        // Only these shaders read a second texture unit as a coverage mask (the moon's circle mask on the sky); others use
+        // it for detail or glow maps. Without the mask, a moon samples the opaque fallback and draws its whole square.
         const bool usesBlendMap = kind == ShaderKind::Terrain || kind == ShaderKind::TerrainComposite
-            || kind == ShaderKind::GlobalMap;
+            || kind == ShaderKind::GlobalMap || kind == ShaderKind::Sky;
         // Vertex colors only take part through the material's color mode. Without a material, they are the color.
         SceneUtil::VertexColorModes colorMode
             = hasVertexColors ? SceneUtil::VertexColorModes::AmbientAndDiffuse : SceneUtil::VertexColorModes::None;
