@@ -121,6 +121,14 @@ xcodebuild -project build-ios-xcode/OpenMW.xcodeproj -scheme openmw \
 
 Embed the matching dependency frameworks and sign them before signing the final app.
 
+The app requests `com.apple.developer.kernel.increased-memory-limit`
+(`files/ios/openmw.entitlements`): exteriors with distant terrain and large mod setups
+exceed the default per-app limit (about 5 GB on an iPad Air M4) and are killed by
+iOS without a crash report. The App ID needs the **Increased Memory Limit**
+capability; Xcode's automatic signing adds it when the entitlements file is used. When
+signing a Ninja build by hand, use a provisioning profile that includes it and sign
+with the profile's entitlements.
+
 Flat iOS bundles use `engine-resources` for engine assets. A directory named
 `resources` at the bundle root can make macOS codesign misidentify ordinary files
 as nested code on a case-insensitive filesystem. Launch the Mac wrapper, rather

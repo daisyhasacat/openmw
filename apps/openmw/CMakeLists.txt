@@ -164,6 +164,7 @@ if(BUILD_OPENMW)
             XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "${OPENMW_IOS_BUNDLE_ID}"
             XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
             XCODE_ATTRIBUTE_SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD "YES"
+            XCODE_ATTRIBUTE_CODE_SIGN_ENTITLEMENTS "${OpenMW_SOURCE_DIR}/files/ios/openmw.entitlements"
         )
         target_link_libraries(openmw SDL2::SDL2main "-framework UIKit" compression)
 
