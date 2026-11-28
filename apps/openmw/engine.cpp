@@ -1,5 +1,14 @@
 #include "engine.hpp"
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+#define OPENMW_IOS_WINDOW 1
+#else
+#define OPENMW_IOS_WINDOW 0
+#endif
+
 #include <cerrno>
 #include <chrono>
 #include <future>
@@ -769,8 +778,15 @@ void OMW::Engine::createMetalWindow(int posX, int posY, int width, int height, U
     int w, h;
     SDL_GetWindowSize(mWindow, &w, &h);
     const osg::Vec2i drawableSize = renderer->getDrawableSize();
+#if OPENMW_IOS_WINDOW
+    // iOS windows always fill the screen, whatever size was requested. Resizing would only change SDL's
+    // recorded window size, making every points-to-pixels ratio (GUI scale, input coordinates) wrong.
+    Log(Debug::Info) << "Window " << w << "x" << h << " points, drawable " << drawableSize.x() << "x"
+                     << drawableSize.y() << " pixels";
+#else
     if (drawableSize.x() != w || drawableSize.y() != h)
         SDL_SetWindowSize(mWindow, width / (drawableSize.x() / w), height / (drawableSize.y() / h));
+#endif
 
     setWindowIcon();
 

@@ -1,5 +1,14 @@
 #include "sdlvideowrapper.hpp"
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+#define OPENMW_IOS_WINDOW 1
+#else
+#define OPENMW_IOS_WINDOW 0
+#endif
+
 #include <components/debug/debuglog.hpp>
 #include <components/sdlutil/drawablesize.hpp>
 #include <components/sdlutil/sdlgraphicswindow.hpp>
@@ -82,6 +91,14 @@ namespace SDLUtil
 
     void VideoWrapper::setVideoMode(int width, int height, Settings::WindowMode windowMode, bool windowBorder)
     {
+#if OPENMW_IOS_WINDOW
+        // iOS windows always fill the screen; resizing would only corrupt SDL's recorded window size.
+        (void)width;
+        (void)height;
+        (void)windowMode;
+        (void)windowBorder;
+        return;
+#endif
         SDL_SetWindowFullscreen(mWindow, 0);
 
         if (SDL_GetWindowFlags(mWindow) & SDL_WINDOW_MAXIMIZED)
