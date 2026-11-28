@@ -22,7 +22,6 @@
                             case .downloads: DownloadsView()
                             case .dataFiles:
                                 DataFilesView(model: launcher.dataFiles, content: launcher.dataFiles.content)
-                                    .padding()
                             case .settings:
                                 SettingsView(model: launcher.settings, dataFiles: launcher.dataFiles)
                                     .padding()
@@ -76,18 +75,31 @@
     enum IOSLauncher {
         /// The launcher of the app's one scene, for the C callbacks, which have no context.
         static var current: Launcher?
+        static var backgroundObserver: NSObjectProtocol?
     }
 
     @_cdecl("omw_ios_launcher_create")
     public func omwIosLauncherCreate(_ play: @escaping @convention(c) () -> Void) -> UnsafeMutableRawPointer {
         let launcher = Launcher()
         IOSLauncher.current = launcher
+        // launcher.cfg and the configuration are written when the macOS launcher's window closes; an iOS app is not
+        // closed, so write them whenever it leaves the foreground.
+        IOSLauncher.backgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { _ in
+            guard let launcher = IOSLauncher.current, launcher.isReady else { return }
+            _ = launcher.writeSettings()
+        }
         // Without game data, start where it can be downloaded.
         launcher.page = .downloads
         launcher.startGame = {
             // The engine loads its own configuration and settings in this process.
             Core.release()
             IOSLauncher.current = nil
+            if let observer = IOSLauncher.backgroundObserver {
+                NotificationCenter.default.removeObserver(observer)
+                IOSLauncher.backgroundObserver = nil
+            }
             play()
         }
         let controller = UIHostingController(rootView: IOSMainView(launcher: launcher))

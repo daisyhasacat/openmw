@@ -6,6 +6,17 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+extension View {
+    /// The space around a Data Files tab: the macOS tab view's inset, nearly none on iOS, where the lists fill the page.
+    func tabPadding() -> some View {
+        #if os(macOS)
+            padding(8)
+        #else
+            padding(.top, 4)
+        #endif
+    }
+}
+
 /// Puts text on the clipboard.
 func copyToClipboard(_ text: String) {
     #if os(macOS)
@@ -104,7 +115,8 @@ struct DataFilesView: View {
     @State private var nameRequest: NameRequest?
     @State private var tab = 0
 
-    var body: some View {
+    #if os(macOS)
+    private var layout: some View {
         VStack(spacing: 12) {
             GroupBox("Content List") {
                 HStack {
@@ -158,6 +170,61 @@ struct DataFilesView: View {
                 #endif
             }
         }
+    }
+    #else
+    private var layout: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                profileMenu
+                Spacer(minLength: 8)
+                Picker("Page", selection: $tab) {
+                    Text("Content Files").tag(0)
+                    Text("Directories").tag(1)
+                    Text("Archives").tag(2)
+                }
+                .pickerStyle(.segmented)
+                .fixedSize()
+                EditButton()
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+            Divider()
+            Group {
+                switch tab {
+                case 1: DirectoriesTab(model: model)
+                case 2: ArchivesTab(model: model)
+                default: ContentFilesTab(model: model, content: content)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .listStyle(.plain)
+        }
+    }
+
+    /// The content list, and what can be done with it, in one compact menu.
+    private var profileMenu: some View {
+        Menu {
+            Picker("Content List", selection: Binding(get: { model.currentProfile }, set: model.selectProfile)) {
+                ForEach(model.profiles, id: \.self) { Text($0).tag($0) }
+            }
+            Divider()
+            Button("New Content List…", systemImage: "plus") { nameRequest = .new }
+            Button("Clone Content List…", systemImage: "plus.square.on.square") { nameRequest = .clone }
+            Button("Rename Content List…", systemImage: "pencil") { nameRequest = .rename }
+                .disabled(!model.canDeleteProfile)
+            Button("Delete Content List", systemImage: "trash", role: .destructive) { model.deleteProfile() }
+                .disabled(!model.canDeleteProfile)
+        } label: {
+            Label(model.currentProfile, systemImage: "list.bullet.rectangle")
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .frame(maxWidth: 320, alignment: .leading)
+    }
+    #endif
+
+    var body: some View {
+        layout
         .sheet(item: $nameRequest) { request in
             switch request {
             case .new:
@@ -258,7 +325,7 @@ private struct ContentFilesTab: View {
 
             HighlightNote(subject: "content files")
         }
-        .padding(8)
+        .tabPadding()
     }
 
     private var gameFile: Binding<String?> {
@@ -400,7 +467,7 @@ private struct DirectoriesTab: View {
             }
             HighlightNote(subject: "directories")
         }
-        .padding(8)
+        .tabPadding()
     }
 
     private func copyPaths(_ ids: Set<UUID>) {
@@ -478,7 +545,7 @@ private struct ArchivesTab: View {
             }
             HighlightNote(subject: "archives")
         }
-        .padding(8)
+        .tabPadding()
     }
 
     private func setChecked(_ ids: Set<UUID>, _ isChecked: Bool) {
