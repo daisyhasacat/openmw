@@ -165,7 +165,7 @@ if(BUILD_OPENMW)
             XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
             XCODE_ATTRIBUTE_SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD "YES"
         )
-        target_link_libraries(openmw SDL2::SDL2main "-framework UIKit")
+        target_link_libraries(openmw SDL2::SDL2main "-framework UIKit" compression)
         target_link_options(openmw PRIVATE "LINKER:-headerpad_max_install_names")
         set_target_properties(openmw PROPERTIES BUILD_WITH_INSTALL_RPATH ON
             INSTALL_RPATH "@executable_path/Frameworks")

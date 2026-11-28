@@ -7,11 +7,14 @@ import os
 import signal
 from pathlib import Path
 import subprocess
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlsplit
 
 VANILLA = ('Morrowind.esm', 'Tribunal.esm', 'Bloodmoon.esm',
            'Morrowind.bsa', 'Tribunal.bsa', 'Bloodmoon.bsa')
+# Files are concatenated in manifest order; each is one raw-deflate stream or stored as-is.
+BUNDLE_FORMAT = 'deflate-members-v1'
 
 def digest(path):
     sha = hashlib.sha256()
@@ -45,7 +48,7 @@ def profile_catalog(roots, lines, cache):
                     continue
                 relative = f'Data/{index:03}/' + path.relative_to(root).as_posix()
                 stat = path.stat()
-                signature = [str(path), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+                signature = file_signature(path, stat)
                 previous = cache.get(str(path), {})
                 sha = previous.get('sha256') if previous.get('signature') == signature else digest(path)
                 cache[str(path)] = dict(signature=signature, sha256=sha)
@@ -62,13 +65,86 @@ def profile_catalog(roots, lines, cache):
     return manifest, config, sources
 
 
-def catalogs(data, config_path, local_data, cache_path):
+def file_signature(path, stat):
+    return [str(path), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+
+
+def build_bundle(name, manifest, sources, directory):
+    """Packs a profile into one file so clients need a single (resumable) request.
+
+    The bundle is cached by revision. Its members are recorded in the manifest
+    entries (offset, stored size, encoding) so a client can resume at any file."""
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f'{name}-{manifest["revision"]}.bundle'
+    index_path = path.with_suffix('.json')
+    try:
+        index = json.loads(index_path.read_text())
+        if (index.get('format') == BUNDLE_FORMAT and len(index.get('members', ())) == len(manifest['files'])
+                and path.stat().st_size == index.get('size')):
+            return path, index
+    except (OSError, ValueError):
+        pass
+    for stale in directory.glob(f'{name}-*'):
+        stale.unlink()
+    print(f'Packaging the {name.title()} bundle...', flush=True)
+    temporary = path.with_suffix('.tmp')
+    members = []
+    with temporary.open('wb') as output:
+        for entry in manifest['files']:
+            source, signature = sources[entry['path']]
+            offset = output.tell()
+            with source.open('rb') as data:
+                if file_signature(source, os.fstat(data.fileno())) != signature:
+                    raise ValueError(f'Content changed while packaging: {entry["path"]}')
+                sha = hashlib.sha256()
+                compressor = zlib.compressobj(6, zlib.DEFLATED, -15)
+                for block in iter(lambda: data.read(1024 * 1024), b''):
+                    sha.update(block)
+                    output.write(compressor.compress(block))
+                output.write(compressor.flush())
+                if sha.hexdigest() != entry['sha256']:
+                    raise ValueError(f'Content changed while packaging: {entry["path"]}')
+                encoding, stored = 'deflate', output.tell() - offset
+                if stored >= entry['size']:
+                    # Already-compressed data: store it unchanged.
+                    output.seek(offset)
+                    output.truncate()
+                    data.seek(0)
+                    for block in iter(lambda: data.read(1024 * 1024), b''):
+                        output.write(block)
+                    encoding, stored = 'store', entry['size']
+            members.append(dict(offset=offset, stored=stored, encoding=encoding))
+        output.flush()
+        os.fsync(output.fileno())
+    index = dict(format=BUNDLE_FORMAT, size=temporary.stat().st_size, members=members)
+    temporary.replace(path)
+    temporary = index_path.with_suffix('.tmp')
+    temporary.write_text(json.dumps(index))
+    temporary.replace(index_path)
+    return path, index
+
+
+def with_bundle(name, catalog, directory):
+    manifest, config, sources = catalog
+    path, index = build_bundle(name, manifest, sources, directory)
+    manifest = dict(manifest, files=[dict(entry, **member) for entry, member in zip(manifest['files'], index['members'])],
+                    bundle=dict(format=BUNDLE_FORMAT, size=index['size']))
+    return manifest, config, sources, (path, file_signature(path, path.stat()))
+
+
+def catalogs(data, config_path, local_data, cache_path, bundle_directory=None):
     cache = json.loads(cache_path.read_text()) if cache_path.exists() else {}
     vanilla_lines = [('content', name) for name in VANILLA[:3]] + [('fallback-archive', name) for name in VANILLA[3:]]
     for name in VANILLA:
         if not (data / name).is_file():
             raise ValueError(f'Missing vanilla file: {name}')
     vanilla = profile_catalog([data], vanilla_lines, cache)
+    # Persist hashes before the (slow, first-run) packaging step.
+    save_cache(cache, cache_path)
+    if bundle_directory:
+        vanilla = with_bundle('vanilla', vanilla, bundle_directory)
+    else:
+        vanilla = (*vanilla, None)
     values = read_config(config_path)
     roots = []
     for key, value in values:
@@ -82,18 +158,23 @@ def catalogs(data, config_path, local_data, cache_path):
         roots.append(local_data)
     lines = [(key, value) for key, value in values
              if key in ('content', 'groundcover', 'fallback-archive', 'fallback', 'encoding')]
-    modded = profile_catalog(roots, lines, cache)
+    modded = (*profile_catalog(roots, lines, cache), None)
+    save_cache(cache, cache_path)
+    return {'vanilla': vanilla, 'modded': modded}
+
+
+def save_cache(cache, cache_path):
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     temporary = cache_path.with_suffix('.tmp')
     temporary.write_text(json.dumps(cache))
     temporary.replace(cache_path)
-    return {'vanilla': vanilla, 'modded': modded}
 
 
 def handler(profiles):
     profile_list = json.dumps(dict(version=1, profiles=[
         dict(id=key, name=key.title(), files=len(value[0]['files']),
-             size=sum(entry['size'] for entry in value[0]['files']))
+             size=sum(entry['size'] for entry in value[0]['files']),
+             **(dict(download=value[0]['bundle']['size']) if value[3] else {}))
         for key, value in profiles.items()])).encode()
 
     class Handler(BaseHTTPRequestHandler):
@@ -126,7 +207,7 @@ def handler(profiles):
             if len(parts) != 4 or parts[1] != 'profiles' or parts[2] not in profiles:
                 self.send_error(404)
                 return
-            manifest, config, sources = profiles[parts[2]]
+            manifest, config, sources, bundle = profiles[parts[2]]
             route = '/' + parts[3]
             if route in ('/manifest.json', '/openmw.cfg'):
                 data = json.dumps(manifest).encode() if route == '/manifest.json' else config
@@ -138,11 +219,16 @@ def handler(profiles):
                 if not head:
                     self.wfile.write(data)
                 return
+            if route == '/bundle' and bundle:
+                self.send_file(*bundle, head)
+                return
             relative = route.removeprefix('/files/') if route.startswith('/files/') else ''
             if relative not in sources:
                 self.send_error(404)
                 return
-            path, signature = sources[relative]
+            self.send_file(*sources[relative], head)
+
+        def send_file(self, path, signature, head):
             try:
                 source = path.open('rb')
             except OSError:
@@ -150,7 +236,7 @@ def handler(profiles):
                 return
             with source:
                 stat = os.fstat(source.fileno())
-                if [str(path), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns] != signature:
+                if file_signature(path, stat) != signature:
                     self.send_error(409, 'Content changed; restart server')
                     return
                 start, end = 0, stat.st_size - 1
@@ -201,7 +287,7 @@ def main():
     args = parser.parse_args()
     args.state.mkdir(parents=True, exist_ok=True, mode=0o700)
     print('Indexing Vanilla and Modded profiles...', flush=True)
-    profiles = catalogs(args.data, args.config, args.local_data, args.state / 'hashes.json')
+    profiles = catalogs(args.data, args.config, args.local_data, args.state / 'hashes.json', args.state / 'bundles')
     server = ThreadingHTTPServer((args.bind, args.port), handler(profiles))
     server.daemon_threads = True
     advertisement = None

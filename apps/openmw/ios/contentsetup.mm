@@ -7,6 +7,10 @@ extern "C" void SDL_iPhoneSetEventPump(SDL_bool enabled);
 
 #import <UIKit/UIKit.h>
 #import <CommonCrypto/CommonDigest.h>
+#include <compression.h>
+
+#include <algorithm>
+#include <vector>
 
 namespace
 {
@@ -47,7 +51,291 @@ namespace
                 return false;
         return true;
     }
+
+    NSString* const bundleFormat = @"deflate-members-v1";
 }
+
+// Streams a profile bundle (files concatenated in manifest order, each a raw-deflate stream or
+// stored as-is) and writes every file as it arrives, verifying size and SHA-256 per file.
+// All extraction runs on the session's serial delegate queue; callbacks arrive on the main queue.
+@interface OMWBundleReader : NSObject <NSURLSessionDataDelegate>
+@property(nonatomic, copy) void (^progress)(int64_t received, NSUInteger index);
+@property(nonatomic, copy) void (^finished)(NSString* error);
+- (instancetype)initWithURL:(NSURL*)url entries:(NSArray*)entries start:(NSUInteger)start root:(NSURL*)root;
+- (void)start;
+- (void)cancel;
+@end
+
+@implementation OMWBundleReader
+{
+    NSURL* _url;
+    NSArray* _entries;
+    NSURL* _root;
+    NSUInteger _start;
+    NSURLSession* _session;
+    NSURLSessionDataTask* _task;
+    NSMutableSet<NSString*>* _directories;
+    std::vector<uint8_t> _buffer;
+    NSUInteger _index;
+    BOOL _open;
+    BOOL _deflate;
+    BOOL _ended;
+    BOOL _reported;
+    int64_t _remaining;
+    int64_t _written;
+    int64_t _received;
+    CFAbsoluteTime _lastProgress;
+    FILE* _file;
+    NSURL* _staging;
+    NSURL* _destination;
+    CC_SHA256_CTX _sha;
+    compression_stream _stream;
+    NSString* _error;
+}
+
+- (instancetype)initWithURL:(NSURL*)url entries:(NSArray*)entries start:(NSUInteger)start root:(NSURL*)root
+{
+    if ((self = [super init]))
+    {
+        _url = url;
+        _entries = entries;
+        _start = start;
+        _index = start;
+        _root = root;
+        _directories = [NSMutableSet set];
+        _buffer.resize(1 << 20);
+    }
+    return self;
+}
+
+- (void)start
+{
+    NSURLSessionConfiguration* configuration = NSURLSessionConfiguration.defaultSessionConfiguration;
+    configuration.timeoutIntervalForRequest = 60;
+    configuration.timeoutIntervalForResource = 7 * 24 * 3600;
+    NSOperationQueue* queue = [NSOperationQueue new];
+    queue.maxConcurrentOperationCount = 1;
+    queue.qualityOfService = NSQualityOfServiceUserInitiated;
+    _session = [NSURLSession sessionWithConfiguration:configuration delegate:self delegateQueue:queue];
+    NSMutableURLRequest* request = [NSMutableURLRequest requestWithURL:_url];
+    const long long offset = [_entries[_start][@"offset"] longLongValue];
+    if (offset > 0)
+        [request setValue:[NSString stringWithFormat:@"bytes=%lld-", offset] forHTTPHeaderField:@"Range"];
+    _task = [_session dataTaskWithRequest:request];
+    [_task resume];
+}
+
+- (void)cancel
+{
+    [_task cancel];
+}
+
+- (void)URLSession:(NSURLSession*)session dataTask:(NSURLSessionDataTask*)task didReceiveResponse:(NSURLResponse*)response
+    completionHandler:(void (^)(NSURLSessionResponseDisposition))completionHandler
+{
+    (void)session; (void)task;
+    const long long offset = [_entries[_start][@"offset"] longLongValue];
+    NSHTTPURLResponse* http = (NSHTTPURLResponse*)response;
+    BOOL valid = http.statusCode == (offset > 0 ? 206 : 200);
+    if (valid && offset > 0)
+        valid = [[http valueForHTTPHeaderField:@"Content-Range"] hasPrefix:[NSString stringWithFormat:@"bytes %lld-", offset]];
+    if (!valid)
+        _error = @"The server could not send the profile bundle. Retry after checking the server.";
+    completionHandler(valid ? NSURLSessionResponseAllow : NSURLSessionResponseCancel);
+}
+
+- (void)URLSession:(NSURLSession*)session dataTask:(NSURLSessionDataTask*)task didReceiveData:(NSData*)data
+{
+    (void)session;
+    if (_error) return;
+    [data enumerateByteRangesUsingBlock:^(const void* bytes, NSRange range, BOOL* stop) {
+        if (![self consume:static_cast<const uint8_t*>(bytes) length:range.length])
+            *stop = YES;
+    }];
+    if (_error) { [task cancel]; return; }
+    _received += data.length;
+    const CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (now - _lastProgress > 0.1)
+    {
+        _lastProgress = now;
+        const int64_t received = _received;
+        const NSUInteger index = _index;
+        void (^progress)(int64_t, NSUInteger) = self.progress;
+        dispatch_async(dispatch_get_main_queue(), ^{ if (progress) progress(received, index); });
+    }
+}
+
+- (BOOL)failWith:(NSString*)message
+{
+    if (!_error) _error = message;
+    return NO;
+}
+
+- (BOOL)consume:(const uint8_t*)bytes length:(size_t)length
+{
+    while (true)
+    {
+        if (!_open)
+        {
+            if (_index == _entries.count)
+                return length == 0 || [self failWith:@"The profile bundle contains unexpected data."];
+            if (![self openEntry]) return NO;
+        }
+        if (_remaining == 0)
+        {
+            if (![self closeEntry]) return NO;
+            continue;
+        }
+        if (length == 0) return YES;
+        const size_t take = static_cast<size_t>(std::min<int64_t>(_remaining, static_cast<int64_t>(length)));
+        if (![self process:bytes length:take]) return NO;
+        bytes += take;
+        length -= take;
+        _remaining -= take;
+    }
+}
+
+- (BOOL)write:(const uint8_t*)bytes length:(size_t)length
+{
+    if (length == 0) return YES;
+    if (_written + static_cast<int64_t>(length) > [_entries[_index][@"size"] longLongValue])
+        return [self failWith:@"A file in the profile bundle is larger than its manifest entry."];
+    if (fwrite(bytes, 1, length, _file) != length)
+        return [self failWith:@"Cannot save the download. Check available storage."];
+    CC_SHA256_Update(&_sha, bytes, static_cast<CC_LONG>(length));
+    _written += length;
+    return YES;
+}
+
+- (BOOL)process:(const uint8_t*)bytes length:(size_t)length
+{
+    if (!_deflate)
+        return [self write:bytes length:length];
+    if (_ended)
+        return [self failWith:@"A compressed file in the profile bundle is corrupt."];
+    _stream.src_ptr = bytes;
+    _stream.src_size = length;
+    return [self inflate:0];
+}
+
+- (BOOL)inflate:(int)flags
+{
+    while (true)
+    {
+        _stream.dst_ptr = _buffer.data();
+        _stream.dst_size = _buffer.size();
+        const compression_status status = compression_stream_process(&_stream, flags);
+        if (status == COMPRESSION_STATUS_ERROR)
+            return [self failWith:@"A compressed file in the profile bundle is corrupt."];
+        if (![self write:_buffer.data() length:_buffer.size() - _stream.dst_size])
+            return NO;
+        if (status == COMPRESSION_STATUS_END)
+        {
+            _ended = YES;
+            return _stream.src_size == 0 || [self failWith:@"A compressed file in the profile bundle is corrupt."];
+        }
+        // Without FINALIZE, stop once the input is consumed and the output did not fill up.
+        if (_stream.dst_size != 0 && (_stream.src_size == 0 || flags))
+            return flags == 0 || [self failWith:@"A compressed file in the profile bundle is truncated."];
+    }
+}
+
+- (BOOL)openEntry
+{
+    NSDictionary* entry = _entries[_index];
+    _destination = [_root URLByAppendingPathComponent:entry[@"path"]];
+    NSURL* directory = [_destination URLByDeletingLastPathComponent];
+    if (![_directories containsObject:directory.path])
+    {
+        NSError* error = nil;
+        if (![NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:&error])
+            return [self failWith:error.localizedDescription];
+        [_directories addObject:directory.path];
+    }
+    _staging = [_destination URLByAppendingPathExtension:@"download-bundle"];
+    _file = fopen(_staging.fileSystemRepresentation, "wb");
+    if (!_file)
+        return [self failWith:@"Cannot save the download. Check available storage."];
+    CC_SHA256_Init(&_sha);
+    _written = 0;
+    _remaining = [entry[@"stored"] longLongValue];
+    _deflate = [entry[@"encoding"] isEqual:@"deflate"];
+    _ended = NO;
+    if (_deflate && compression_stream_init(&_stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) != COMPRESSION_STATUS_OK)
+    {
+        fclose(_file);
+        _file = nullptr;
+        return [self failWith:@"Cannot start decompression."];
+    }
+    _open = YES;
+    return YES;
+}
+
+- (void)discardEntry
+{
+    if (!_open) return;
+    if (_deflate) compression_stream_destroy(&_stream);
+    if (_file) fclose(_file);
+    _file = nullptr;
+    _open = NO;
+    [NSFileManager.defaultManager removeItemAtURL:_staging error:nil];
+}
+
+- (BOOL)closeEntry
+{
+    if (_deflate && !_ended)
+    {
+        _stream.src_ptr = nullptr;
+        _stream.src_size = 0;
+        if (![self inflate:COMPRESSION_STREAM_FINALIZE]) return NO;
+    }
+    NSDictionary* entry = _entries[_index];
+    const BOOL closed = fclose(_file) == 0;
+    _file = nullptr;
+    uint8_t digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(digest, &_sha);
+    NSMutableString* hex = [NSMutableString stringWithCapacity:64];
+    for (uint8_t value : digest)
+        [hex appendFormat:@"%02x", value];
+    if (!closed)
+        return [self failWith:@"Cannot save the download. Check available storage."];
+    if (_written != [entry[@"size"] longLongValue] || ![hex isEqual:entry[@"sha256"]])
+        return [self failWith:@"File verification failed. The server content may have changed; restart the server and retry."];
+    if (_deflate) compression_stream_destroy(&_stream);
+    _open = NO;
+    [NSFileManager.defaultManager removeItemAtURL:_destination error:nil];
+    NSError* error = nil;
+    if (![NSFileManager.defaultManager moveItemAtURL:_staging toURL:_destination error:&error])
+        return [self failWith:error.localizedDescription];
+    ++_index;
+    return YES;
+}
+
+- (void)URLSession:(NSURLSession*)session task:(NSURLSessionTask*)task didCompleteWithError:(NSError*)error
+{
+    (void)task;
+    if (!_error && !error)
+        [self consume:nullptr length:0];
+    NSString* message = _error;
+    if (!message && error)
+        message = error.localizedDescription;
+    if (!message && (_open || _index != _entries.count))
+        message = @"The download ended early. Retry to continue from the last verified file.";
+    [self discardEntry];
+    [session finishTasksAndInvalidate];
+    if (_reported) return;
+    _reported = YES;
+    void (^finished)(NSString*) = self.finished;
+    const int64_t received = _received;
+    const NSUInteger index = _index;
+    void (^progress)(int64_t, NSUInteger) = self.progress;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (progress) progress(received, index);
+        if (finished) finished(message);
+    });
+}
+
+@end
 
 @interface OMWContentSetup : UIViewController <NSNetServiceBrowserDelegate, NSNetServiceDelegate, NSURLSessionDownloadDelegate>
 @property(nonatomic, strong) NSNetServiceBrowser* browser;
@@ -73,6 +361,7 @@ namespace
 @property(nonatomic) int64_t completedBytes;
 @property(nonatomic) int64_t totalBytes;
 @property(nonatomic) BOOL busy;
+@property(nonatomic, strong) OMWBundleReader* reader;
 @property(nonatomic, copy) void (^completion)(BOOL);
 @end
 
@@ -236,8 +525,13 @@ namespace
     NSDictionary* selected = [self selectedProfile];
     self.downloadButton.enabled = selected != nil && !self.busy;
     if (selected && !self.busy)
-        self.status.text = [NSString stringWithFormat:@"%@ — %@ files, %@. Existing downloads are verified and reused.", selected[@"name"], selected[@"files"],
-            [NSByteCountFormatter stringFromByteCount:[selected[@"size"] longLongValue] countStyle:NSByteCountFormatterCountStyleFile]];
+    {
+        NSString* size = [NSByteCountFormatter stringFromByteCount:[selected[@"size"] longLongValue] countStyle:NSByteCountFormatterCountStyleFile];
+        if ([selected[@"download"] isKindOfClass:NSNumber.class])
+            size = [NSString stringWithFormat:@"%@ (%@ compressed download)", size,
+                [NSByteCountFormatter stringFromByteCount:[selected[@"download"] longLongValue] countStyle:NSByteCountFormatterCountStyleFile]];
+        self.status.text = [NSString stringWithFormat:@"%@ — %@ files, %@. Existing downloads are verified and reused.", selected[@"name"], selected[@"files"], size];
+    }
 }
 - (void)setWorking:(BOOL)working
 {
@@ -289,9 +583,95 @@ namespace
             self.index = 0;
             NSURL* documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
             self.releaseURL = [documents URLByAppendingPathComponent:[@"Content/" stringByAppendingString:result[@"revision"]]];
-            [self nextFile];
+            if (self.entries.count && [self validBundle:result])
+                [self scanBundle];
+            else
+                [self nextFile];
         });
     }] resume];
+}
+- (BOOL)validBundle:(NSDictionary*)manifest
+{
+    NSDictionary* bundle = manifest[@"bundle"];
+    if (![bundle isKindOfClass:NSDictionary.class] || ![bundle[@"format"] isEqual:bundleFormat]
+        || ![bundle[@"size"] isKindOfClass:NSNumber.class])
+        return NO;
+    int64_t end = 0;
+    for (NSDictionary* entry in manifest[@"files"])
+    {
+        id offset = entry[@"offset"], stored = entry[@"stored"], encoding = entry[@"encoding"];
+        if (![offset isKindOfClass:NSNumber.class] || ![stored isKindOfClass:NSNumber.class]
+            || [offset longLongValue] != end || [stored longLongValue] < 0 || [stored longLongValue] > INT64_MAX - end)
+            return NO;
+        if ([encoding isEqual:@"store"] ? [stored longLongValue] != [entry[@"size"] longLongValue] : ![encoding isEqual:@"deflate"])
+            return NO;
+        end += [stored longLongValue];
+    }
+    return end == [bundle[@"size"] longLongValue];
+}
+- (void)scanBundle
+{
+    // Resume after the longest prefix of files already present and verified in this revision.
+    const NSUInteger generation = self.generation;
+    self.status.text = @"Checking previously downloaded files…";
+    NSArray* entries = self.entries;
+    NSURL* release = self.releaseURL;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSUInteger start = 0;
+        int64_t verified = 0;
+        for (; start < entries.count; ++start)
+        {
+            NSDictionary* entry = entries[start];
+            NSURL* file = [release URLByAppendingPathComponent:entry[@"path"]];
+            NSDictionary* attributes = [NSFileManager.defaultManager attributesOfItemAtPath:file.path error:nil];
+            if (![attributes[NSFileSize] isEqual:entry[@"size"]] || ![hashFile(file) isEqual:entry[@"sha256"]])
+                break;
+            verified += [entry[@"size"] longLongValue];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (generation != self.generation || !self.busy) return;
+            self.index = start;
+            self.completedBytes = verified;
+            [self downloadBundleFrom:start];
+        });
+    });
+}
+- (void)downloadBundleFrom:(NSUInteger)start
+{
+    if (start == self.entries.count)
+    { [self installConfig]; return; }
+    const NSUInteger generation = self.generation;
+    [NSFileManager.defaultManager createDirectoryAtURL:self.releaseURL withIntermediateDirectories:YES attributes:nil error:nil];
+    NSNumber* available = nil;
+    [self.releaseURL getResourceValue:&available forKey:NSURLVolumeAvailableCapacityForImportantUsageKey error:nil];
+    if (available && available.longLongValue < self.totalBytes - self.completedBytes)
+    { [self fail:@"There is not enough free storage for this profile. Free some space and retry."]; return; }
+    const int64_t size = [self.manifest[@"bundle"][@"size"] longLongValue];
+    const int64_t offset = [self.entries[start][@"offset"] longLongValue];
+    const NSUInteger count = self.entries.count;
+    OMWBundleReader* reader = [[OMWBundleReader alloc] initWithURL:[self.profileURL URLByAppendingPathComponent:@"bundle"]
+        entries:self.entries start:start root:self.releaseURL];
+    __weak OMWContentSetup* weakSelf = self;
+    reader.progress = ^(int64_t received, NSUInteger index) {
+        OMWContentSetup* setup = weakSelf;
+        if (!setup || generation != setup.generation || !setup.busy) return;
+        setup.progress.progress = size ? static_cast<float>(offset + received) / size : 1;
+        setup.status.text = [NSString stringWithFormat:@"Downloading %@ of %@ — file %lu / %lu",
+            [NSByteCountFormatter stringFromByteCount:offset + received countStyle:NSByteCountFormatterCountStyleFile],
+            [NSByteCountFormatter stringFromByteCount:size countStyle:NSByteCountFormatterCountStyleFile],
+            static_cast<unsigned long>(std::min(index + 1, count)), static_cast<unsigned long>(count)];
+    };
+    reader.finished = ^(NSString* error) {
+        OMWContentSetup* setup = weakSelf;
+        if (!setup || generation != setup.generation || !setup.busy) return;
+        setup.reader = nil;
+        if (error)
+            [setup fail:error];
+        else
+            [setup installConfig];
+    };
+    self.reader = reader;
+    [reader start];
 }
 - (void)nextFile
 {
@@ -451,6 +831,8 @@ namespace
 {
     if (!self.busy) return;
     const NSUInteger cancelled = self.generation++;
+    [self.reader cancel];
+    self.reader = nil;
     [self.session getAllTasksWithCompletionHandler:^(NSArray<NSURLSessionTask*>* tasks) {
         for (NSURLSessionTask* task in tasks)
             if ([task isKindOfClass:NSURLSessionDownloadTask.class]
@@ -492,6 +874,7 @@ namespace Ios
             controller.completion = ^(BOOL play) {
                 OMWContentSetup* setup = weakController;
                 [setup.browser stop];
+                [setup.reader cancel];
                 [setup.session invalidateAndCancel];
                 window.hidden = YES;
                 window.rootViewController = nil;

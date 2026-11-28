@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+import zlib
 from http.server import ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -22,13 +23,17 @@ class ContentServerTest(unittest.TestCase):
         for name in server.VANILLA:
             (self.data / name).write_bytes(b'0123456789')
         (self.data / 'Loose mod.esp').write_bytes(b'loose')
+        (self.data / 'Textures').mkdir()
+        (self.data / 'Textures' / 'large.dds').write_bytes(b'texture data ' * 4096)
+        (self.data / 'empty.txt').write_bytes(b'')
         (self.data / '.secret').write_text('private')
         self.mod = self.root / 'Mod'
         self.mod.mkdir()
         (self.mod / 'test.omwaddon').write_bytes(b'mod')
         self.cfg = self.root / 'openmw.cfg'
         self.cfg.write_text(f'data="{self.data}"\ndata="{self.mod}"\ncontent=Morrowind.esm\ncontent=test.omwaddon\nstart=Somewhere\n')
-        self.profiles = server.catalogs(self.data, self.cfg, None, self.root / 'cache.json')
+        self.bundles = self.root / 'bundles'
+        self.profiles = server.catalogs(self.data, self.cfg, None, self.root / 'cache.json', self.bundles)
         self.http = ThreadingHTTPServer(('127.0.0.1', 0), server.handler(self.profiles))
         self.thread = threading.Thread(target=self.http.serve_forever, daemon=True)
         self.thread.start()
@@ -83,6 +88,71 @@ class ContentServerTest(unittest.TestCase):
         (self.data / 'link').symlink_to(self.cfg)
         profiles = server.catalogs(self.data, self.cfg, None, self.root / 'cache.json')
         self.assertFalse(any(e['path'].endswith('/link') for e in profiles['vanilla'][0]['files']))
+
+    def fetch(self, path, **headers):
+        with urlopen(Request(self.url + path, headers=headers)) as result:
+            return result.status, result.read()
+
+    def extract(self, manifest, bundle, start=0):
+        files = {}
+        for entry in manifest['files'][start:]:
+            offset = entry['offset'] - manifest['files'][start]['offset']
+            member = bundle[offset:offset + entry['stored']]
+            if entry['encoding'] == 'deflate':
+                decoder = zlib.decompressobj(-15)
+                content = decoder.decompress(member) + decoder.flush()
+                self.assertTrue(decoder.eof)
+                self.assertEqual(decoder.unused_data, b'')
+            else:
+                self.assertEqual(entry['encoding'], 'store')
+                content = member
+            self.assertEqual(len(content), entry['size'])
+            self.assertEqual(server.hashlib.sha256(content).hexdigest(), entry['sha256'])
+            files[entry['path']] = content
+        return files
+
+    def test_vanilla_bundle_contains_every_file(self):
+        manifest = json.loads(self.fetch('/profiles/vanilla/manifest.json')[1])
+        status, bundle = self.fetch('/profiles/vanilla/bundle')
+        self.assertEqual(status, 200)
+        self.assertEqual(manifest['bundle'], dict(format=server.BUNDLE_FORMAT, size=len(bundle)))
+        end = 0
+        for entry in manifest['files']:
+            self.assertEqual(entry['offset'], end)
+            end += entry['stored']
+        self.assertEqual(end, len(bundle))
+        files = self.extract(manifest, bundle)
+        self.assertEqual(len(files), len(manifest['files']))
+        self.assertEqual(files['Data/000/Textures/large.dds'], b'texture data ' * 4096)
+        encodings = {e['path']: e['encoding'] for e in manifest['files']}
+        self.assertEqual(encodings['Data/000/Textures/large.dds'], 'deflate')
+        self.assertEqual(encodings['Data/000/Morrowind.esm'], 'store')
+        with urlopen(self.url + '/profiles.json') as result:
+            listed = {p['id']: p for p in json.load(result)['profiles']}
+        self.assertEqual(listed['vanilla']['download'], len(bundle))
+        self.assertNotIn('download', listed['modded'])
+        with self.assertRaises(HTTPError) as result:
+            urlopen(self.url + '/profiles/modded/bundle')
+        self.assertEqual(result.exception.code, 404)
+        result.exception.close()
+
+    def test_bundle_resumes_from_any_member(self):
+        manifest = json.loads(self.fetch('/profiles/vanilla/manifest.json')[1])
+        start = len(manifest['files']) // 2
+        status, rest = self.fetch('/profiles/vanilla/bundle', Range=f'bytes={manifest["files"][start]["offset"]}-')
+        self.assertEqual(status, 206)
+        self.assertEqual(len(self.extract(manifest, rest, start)), len(manifest['files']) - start)
+
+    def test_bundle_is_reused_until_content_changes(self):
+        bundle = next(self.bundles.glob('vanilla-*.bundle'))
+        built = bundle.stat().st_mtime_ns
+        again = server.catalogs(self.data, self.cfg, None, self.root / 'cache.json', self.bundles)
+        self.assertEqual(again['vanilla'][3][0], bundle)
+        self.assertEqual(bundle.stat().st_mtime_ns, built)
+        (self.data / 'Tribunal.esm').write_bytes(b'patched')
+        changed = server.catalogs(self.data, self.cfg, None, self.root / 'cache.json', self.bundles)
+        self.assertNotEqual(changed['vanilla'][3][0], bundle)
+        self.assertEqual(list(self.bundles.glob('vanilla-*.bundle')), [changed['vanilla'][3][0]])
 
     def test_revision_changes_with_configuration(self):
         revision = self.profiles['modded'][0]['revision']
