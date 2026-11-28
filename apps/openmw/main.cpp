@@ -28,6 +28,7 @@ extern "C" __declspec(dllexport) DWORD AmdPowerXpressRequestHighPerformance = 0x
 #include <TargetConditionals.h>
 #if TARGET_OS_IPHONE
 #include <SDL_main.h>
+#include "ios/contentsetup.hpp"
 #endif
 #endif
 
@@ -247,7 +248,12 @@ extern "C" int SDL_main(int argc, char** argv)
 int main(int argc, char** argv)
 #endif
 {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    Ios::showContentSetup([argc, argv] { Debug::wrapApplication(&runApplication, argc, argv, "OpenMW"); });
+    return 0;
+#else
     return Debug::wrapApplication(&runApplication, argc, argv, "OpenMW");
+#endif
 }
 
 // Platform specific for Windows when there is no console built into the executable.
