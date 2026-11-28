@@ -28,6 +28,13 @@ extern "C"
     /// on failure.
     bool lc_init(char** error);
 
+    /// As lc_init, for a launcher embedded in the game's process (iOS): logging is left to the engine, whose
+    /// application wrapper is not running yet.
+    bool lc_init_embedded(char** error);
+
+    /// Releases the configuration and settings state, so that the engine can load its own in the same process.
+    void lc_release(void);
+
     // Version information
     char* lc_version(void);
     char* lc_commit_hash(void);

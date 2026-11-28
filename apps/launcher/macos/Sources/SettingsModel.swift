@@ -1,4 +1,6 @@
-import AppKit
+#if os(macOS)
+    import AppKit
+#endif
 import Foundation
 
 /// A settings.cfg setting shown as a checkbox.
@@ -486,6 +488,7 @@ final class SettingsModel: ObservableObject {
         }
     }
 
+    #if os(macOS)
     func chooseScript() {
         let panel = NSOpenPanel()
         panel.title = "Select script file"
@@ -496,4 +499,5 @@ final class SettingsModel: ObservableObject {
         else { return }
         scriptRun = url.path
     }
+    #endif
 }

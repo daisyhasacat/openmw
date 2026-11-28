@@ -1,4 +1,6 @@
-import AppKit
+#if os(macOS)
+    import AppKit
+#endif
 import SwiftUI
 
 /// A numeric setting with a field and a stepper, as a spin box.
@@ -252,11 +254,11 @@ struct SettingsView: View {
                     DisclosureGroup(isExpanded: .constant(true)) {
                         ForEach(directory.files, id: \.self) { file in
                             Button(file) { open((directory.path as NSString).appendingPathComponent(file)) }
-                                .buttonStyle(.link)
+                                .buttonStyle(.linkStyle)
                         }
                     } label: {
                         Button(directory.path) { open(directory.path) }
-                            .buttonStyle(.link)
+                            .buttonStyle(.linkStyle)
                             .help(directory.toolTip)
                             .contextMenu {
                                 Button("Open Directory") { open(directory.path) }
@@ -289,7 +291,9 @@ struct SettingsView: View {
             LabeledContent("Run Script After Startup:") {
                 HStack {
                     TextField("", text: $model.scriptRun)
-                    Button("Browse…") { model.chooseScript() }
+                    #if os(macOS)
+                        Button("Browse…") { model.chooseScript() }
+                    #endif
                 }
             }
         }
@@ -297,7 +301,9 @@ struct SettingsView: View {
     }
 
     private func open(_ path: String) {
-        NSWorkspace.shared.open(URL(fileURLWithPath: path))
+        #if os(macOS)
+            NSWorkspace.shared.open(URL(fileURLWithPath: path))
+        #endif
     }
 }
 
@@ -327,5 +333,53 @@ private struct CellField: View {
                 }
                 .frame(width: 320, height: 220)
             }
+    }
+}
+
+extension PrimitiveButtonStyle where Self == LinkLikeButtonStyle {
+    /// A link on macOS; a borderless button elsewhere, which has no link style.
+    static var linkStyle: LinkLikeButtonStyle { LinkLikeButtonStyle() }
+}
+
+struct LinkLikeButtonStyle: PrimitiveButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        #if os(macOS)
+            Button(configuration).buttonStyle(.link)
+        #else
+            Button(configuration).buttonStyle(.borderless)
+        #endif
+    }
+}
+
+func clamped(_ binding: Binding<Int>, _ range: ClosedRange<Int>) -> Binding<Int> {
+    Binding(
+        get: { binding.wrappedValue }, set: { binding.wrappedValue = min(max($0, range.lowerBound), range.upperBound) })
+}
+
+func clampedDouble(_ binding: Binding<Double>, _ range: ClosedRange<Double>) -> Binding<Double> {
+    Binding(
+        get: { binding.wrappedValue }, set: { binding.wrappedValue = min(max($0, range.lowerBound), range.upperBound) })
+}
+
+extension ToggleStyle where Self == ListCheckboxToggleStyle {
+    /// A checkbox on macOS; iOS has none, so a check square that toggles when tapped.
+    static var listCheckbox: ListCheckboxToggleStyle { ListCheckboxToggleStyle() }
+}
+
+struct ListCheckboxToggleStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        #if os(macOS)
+            Toggle(configuration).toggleStyle(.checkbox)
+        #else
+            Button {
+                configuration.isOn.toggle()
+            } label: {
+                HStack {
+                    Image(systemName: configuration.isOn ? "checkmark.square.fill" : "square")
+                    configuration.label
+                }
+            }
+            .buttonStyle(.plain)
+        #endif
     }
 }

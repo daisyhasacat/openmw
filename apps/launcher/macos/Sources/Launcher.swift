@@ -1,28 +1,69 @@
-import AppKit
+#if os(macOS)
+    import AppKit
+#else
+    import UIKit
+#endif
 import Foundation
 
 /// Modal message boxes, as the Qt launcher shows them.
 enum Dialog {
-    static func show(_ title: String, _ message: String, style: NSAlert.Style = .critical) {
-        let alert = NSAlert()
-        alert.alertStyle = style
-        alert.messageText = title
-        alert.informativeText = message
-        alert.addButton(withTitle: "OK")
-        alert.runModal()
+    #if os(macOS)
+        typealias Style = NSAlert.Style
+    #else
+        enum Style { case critical, warning, informational }
+    #endif
+
+    static func show(_ title: String, _ message: String, style: Style = .critical) {
+        _ = ask(title, message, buttons: ["OK"], style: style)
     }
 
     /// Shows the buttons, the first one being the default, and returns the index of the one chosen.
-    static func ask(_ title: String, _ message: String, buttons: [String], style: NSAlert.Style = .warning) -> Int {
-        let alert = NSAlert()
-        alert.alertStyle = style
-        alert.messageText = title
-        alert.informativeText = message
-        buttons.forEach { alert.addButton(withTitle: $0) }
-        return alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+    static func ask(_ title: String, _ message: String, buttons: [String], style: Style = .warning) -> Int {
+        #if os(macOS)
+            let alert = NSAlert()
+            alert.alertStyle = style
+            alert.messageText = title
+            alert.informativeText = message
+            buttons.forEach { alert.addButton(withTitle: $0) }
+            return alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        #else
+            // UIKit has no modal run, so present the alert and run the main loop until it is answered, which keeps
+            // the shared launcher code's synchronous questions.
+            guard let presenter = topViewController() else { return 0 }
+            var choice: Int?
+            let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+            for (index, button) in buttons.enumerated() {
+                alert.addAction(
+                    UIAlertAction(title: button, style: index == 0 ? .default : .cancel) { _ in choice = index })
+            }
+            presenter.present(alert, animated: true)
+            while choice == nil {
+                RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05))
+            }
+            return choice!
+        #endif
     }
+
+    #if os(iOS)
+        static func topViewController() -> UIViewController? {
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            var controller = scenes.flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController
+            while let presented = controller?.presentedViewController {
+                controller = presented
+            }
+            return controller
+        }
+    #endif
 }
 
+/// Leaves the launcher where it can: on iOS the app stays open, with the error shown.
+func quitLauncher() {
+    #if os(macOS)
+        NSApp.terminate(nil)
+    #endif
+}
+
+#if os(macOS)
 /// Starts the other OpenMW executables, which sit next to the launcher's.
 enum Executables {
     static func url(_ name: String) -> URL {
@@ -68,32 +109,54 @@ enum Executables {
         return process
     }
 }
+#endif
 
 /// The launcher's state and the actions of its main window, as Launcher::MainDialog has them.
 final class Launcher: ObservableObject {
     enum Page: String, CaseIterable, Identifiable {
+        #if os(iOS)
+            case downloads = "Downloads"
+        #endif
         case dataFiles = "Data Files"
-        case display = "Display"
+        #if os(macOS)
+            case display = "Display"
+        #endif
         case settings = "Settings"
-        case importer = "Import"
+        #if os(macOS)
+            case importer = "Import"
+        #endif
 
         var id: String { rawValue }
 
         var symbol: String {
             switch self {
+            #if os(iOS)
+                case .downloads: return "arrow.down.circle"
+            #endif
             case .dataFiles: return "doc.on.doc"
-            case .display: return "display"
+            #if os(macOS)
+                case .display: return "display"
+            #endif
             case .settings: return "gearshape"
-            case .importer: return "square.and.arrow.down"
+            #if os(macOS)
+                case .importer: return "square.and.arrow.down"
+            #endif
             }
         }
 
         var help: String {
             switch self {
+            #if os(iOS)
+                case .downloads: return "Download game data from an OpenMW content server on your network"
+            #endif
             case .dataFiles: return "Allows to setup data files and directories"
-            case .display: return "Allows to change display settings"
+            #if os(macOS)
+                case .display: return "Allows to change display settings"
+            #endif
             case .settings: return "Allows to tweak engine settings"
-            case .importer: return "Allows to import data from original engine"
+            #if os(macOS)
+                case .importer: return "Allows to import data from original engine"
+            #endif
             }
         }
     }
@@ -106,14 +169,18 @@ final class Launcher: ObservableObject {
     @Published private(set) var isReady = false
 
     private(set) lazy var dataFiles = DataFilesModel(launcher: self)
-    private(set) lazy var display = DisplayModel()
+    #if os(macOS)
+        private(set) lazy var display = DisplayModel()
+        private(set) lazy var importer = ImportModel(launcher: self)
+        private var wizard: Process?
+    #endif
     private(set) lazy var settings = SettingsModel(launcher: self)
-    private(set) lazy var importer = ImportModel(launcher: self)
     private var pagesCreated = false
 
-    private var wizard: Process?
     /// The main window's frame, kept for launcher.cfg.
-    var windowFrame: NSRect?
+    var windowFrame: CGRect?
+    /// Starts the engine in this process, for the launcher embedded in the iOS app.
+    var startGame: (() -> Void)?
 
     var userConfigPath: String { Core.userConfigPath }
 
@@ -126,14 +193,19 @@ final class Launcher: ObservableObject {
             try Core.initialize()
         } catch {
             Dialog.show("Error reading OpenMW configuration files", String(describing: error))
-            return NSApp.terminate(nil)
+            return quitLauncher()
         }
 
-        guard setupLauncherSettings() else { return NSApp.terminate(nil) }
+        guard setupLauncherSettings() else { return quitLauncher() }
 
         // Dialog wizard and setup will fail if the config directory does not already exist
-        guard createUserConfigDirectory() else { return NSApp.terminate(nil) }
+        guard createUserConfigDirectory() else { return quitLauncher() }
 
+        #if os(iOS)
+            // There is no installation wizard on iOS; game data comes from the Downloads page.
+            guard setup() else { return quitLauncher() }
+            isReady = true
+        #else
         if launcherSettings.isFirstRun {
             let choice = Dialog.ask(
                 "Welcome to OpenMW!",
@@ -147,11 +219,12 @@ final class Launcher: ObservableObject {
                 // Don't bother setting up absent game data.
                 return isReady = true
             }
-            return NSApp.terminate(nil)
+            return quitLauncher()
         }
 
-        guard setup(), setupGameData() else { return NSApp.terminate(nil) }
+        guard setup(), setupGameData() else { return quitLauncher() }
         isReady = true
+        #endif
     }
 
     private func createUserConfigDirectory() -> Bool {
@@ -191,15 +264,19 @@ final class Launcher: ObservableObject {
             pagesCreated = true
             dataFiles.loadSettings()
             settings.loadSettings()
-            importer.loadSettings()
+            #if os(macOS)
+                importer.loadSettings()
+            #endif
         }
 
-        // Exit on display errors before the main window is shown
-        guard display.loadSettings() else { return false }
+        #if os(macOS)
+            // Exit on display errors before the main window is shown
+            guard display.loadSettings() else { return false }
+        #endif
 
         let window = launcherSettings.mainWindow
         if window.width > 0 && window.height > 0 {
-            windowFrame = NSRect(
+            windowFrame = CGRect(
                 x: window.posX, y: window.posY, width: window.width, height: window.height)
         }
         return true
@@ -209,9 +286,13 @@ final class Launcher: ObservableObject {
         guard setupLauncherSettings(), setupGameSettings() else { return false }
         launcherSettings.setContentList(from: gameSettings)
         guard setupGraphicsSettings() else { return false }
-        importer.loadSettings()
+        #if os(macOS)
+            importer.loadSettings()
+        #endif
         dataFiles.loadSettings()
-        guard display.loadSettings() else { return false }
+        #if os(macOS)
+            guard display.loadSettings() else { return false }
+        #endif
         settings.loadSettings()
         return true
     }
@@ -255,6 +336,7 @@ final class Launcher: ObservableObject {
         return true
     }
 
+    #if os(macOS)
     /// Offers the installation wizard if no data directory holds content files.
     private func setupGameData() -> Bool {
         let foundData = gameSettings.dataDirectories.contains { ContentModel.containsDataFiles($0.value) }
@@ -269,6 +351,7 @@ final class Launcher: ObservableObject {
         }
         return true
     }
+    #endif
 
     private func setupGraphicsSettings() -> Bool {
         do {
@@ -294,8 +377,10 @@ final class Launcher: ObservableObject {
         launcherSettings.resetFirstRun()
         if pagesCreated {
             dataFiles.saveSettings()
-            display.saveSettings()
-            importer.saveSettings()
+            #if os(macOS)
+                display.saveSettings()
+                importer.saveSettings()
+            #endif
             settings.saveSettings()
         }
 
@@ -359,7 +444,7 @@ final class Launcher: ObservableObject {
     func play() {
         guard writeSettings() else {
             savedOnExit = true
-            return NSApp.terminate(nil)
+            return quitLauncher()
         }
 
         guard gameSettings.hasMaster else {
@@ -369,19 +454,28 @@ final class Launcher: ObservableObject {
                 style: .warning)
         }
 
-        // The game keeps running after the launcher quits.
-        if Executables.start("openmw") != nil {
+        #if os(macOS)
+            // The game keeps running after the launcher quits.
+            if Executables.start("openmw") != nil {
+                savedOnExit = true
+                NSApp.terminate(nil)
+            }
+        #else
             savedOnExit = true
-            NSApp.terminate(nil)
-        }
+            startGame?()
+        #endif
     }
 
     func help() {
-        if let url = URL(string: Core.documentationURL) {
+        guard let url = URL(string: Core.documentationURL) else { return }
+        #if os(macOS)
             NSWorkspace.shared.open(url)
-        }
+        #else
+            UIApplication.shared.open(url)
+        #endif
     }
 
+    #if os(macOS)
     /// Runs the installation wizard with the launcher hidden, and reloads the configuration it writes. Returns false
     /// if it could not start.
     @discardableResult
@@ -402,13 +496,14 @@ final class Launcher: ObservableObject {
     private func wizardFinished(_ process: Process) {
         wizard = nil
         if process.terminationStatus != 0 || process.terminationReason == .uncaughtSignal {
-            return NSApp.terminate(nil)
+            return quitLauncher()
         }
         if !pagesCreated {
-            guard setup() else { return NSApp.terminate(nil) }
+            guard setup() else { return quitLauncher() }
         }
         if setupGameData() && reloadSettings() {
             isReady = true
         }
     }
+#endif
 }

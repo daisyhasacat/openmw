@@ -1,4 +1,5 @@
 #include "contentsetup.hpp"
+#include "launcherbridge.h"
 
 #include <SDL_stdinc.h>
 
@@ -376,7 +377,6 @@ namespace
 @property(nonatomic, strong) UILabel* status;
 @property(nonatomic, strong) UIProgressView* progress;
 @property(nonatomic, strong) UIButton* downloadButton;
-@property(nonatomic, strong) UIButton* playButton;
 @property(nonatomic, strong) UIButton* removeButton;
 @property(nonatomic, strong) UIButton* cancelButton;
 @property(nonatomic) NSUInteger generation;
@@ -393,7 +393,8 @@ namespace
 @property(nonatomic) int64_t totalBytes;
 @property(nonatomic) BOOL busy;
 @property(nonatomic, strong) OMWBundleReader* reader;
-@property(nonatomic, copy) void (^completion)(BOOL);
+/// Called after a download installs or removes the active profile's openmw.cfg.
+@property(nonatomic) void (*changed)(void);
 @end
 
 @implementation OMWContentSetup
@@ -421,12 +422,8 @@ namespace
     [self.downloadButton setTitle:@"Download profile" forState:UIControlStateNormal];
     self.downloadButton.enabled = NO;
     [self.downloadButton addTarget:self action:@selector(download) forControlEvents:UIControlEventTouchUpInside];
-    self.playButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.playButton setTitle:@"Play installed profile" forState:UIControlStateNormal];
-    [self.playButton addTarget:self action:@selector(startGame) forControlEvents:UIControlEventTouchUpInside];
     NSURL* documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
     self.configURL = [documents URLByAppendingPathComponent:@"config/openmw/openmw.cfg"];
-    self.playButton.enabled = [NSFileManager.defaultManager fileExistsAtPath:self.configURL.path];
     self.removeButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.removeButton setTitle:@"Remove installed download" forState:UIControlStateNormal];
     [self.removeButton addTarget:self action:@selector(removeInstalled) forControlEvents:UIControlEventTouchUpInside];
@@ -436,7 +433,7 @@ namespace
     self.cancelButton.enabled = NO;
     [self.cancelButton addTarget:self action:@selector(cancelDownload) forControlEvents:UIControlEventTouchUpInside];
     UIStackView* stack = [[UIStackView alloc] initWithArrangedSubviews:@[title, description, self.serverButton,
-        self.profile, self.status, self.progress, self.downloadButton, self.playButton, self.removeButton, self.cancelButton]];
+        self.profile, self.status, self.progress, self.downloadButton, self.removeButton, self.cancelButton]];
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 20;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -571,7 +568,6 @@ namespace
     self.profile.enabled = !working;
     self.serverButton.enabled = !working;
     self.downloadButton.enabled = !working && [self selectedProfile] != nil;
-    self.playButton.enabled = !working && [NSFileManager.defaultManager fileExistsAtPath:self.configURL.path];
     self.removeButton.enabled = !working && [self installedRelease] != nil;
 }
 - (void)fail:(NSString*)message
@@ -806,7 +802,8 @@ namespace
             { [self fail:saveError.localizedDescription]; return; }
             [self setWorking:NO];
             self.progress.progress = 1;
-            self.status.text = @"Profile installed. Ready to play.";
+            self.status.text = @"Profile installed. Use Launch OpenMW to play.";
+            if (self.changed) self.changed();
         });
     }] resume];
 }
@@ -847,17 +844,19 @@ namespace
                 [self setWorking:NO];
                 self.progress.progress = 0;
                 self.status.text = error ? error.localizedDescription : @"Downloaded profile removed. Saves and other downloads are unchanged.";
+                if (removed && self.changed) self.changed();
             });
         });
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
-- (void)startGame
+/// Stops discovery and transfers before the game starts; the session would otherwise keep this controller alive.
+- (void)shutDown
 {
-    if (self.busy) return;
-    void (^completion)(BOOL) = self.completion;
-    self.completion = nil;
-    if (completion) completion(YES);
+    [self.browser stop];
+    [self.reader cancel];
+    self.reader = nil;
+    [self.session invalidateAndCancel];
 }
 - (void)cancelDownload
 {
@@ -884,7 +883,52 @@ namespace
 @end
 
 @implementation OMWSceneDelegate
+// Keep the iPadOS window controls out of the game's way (the game runs full screen).
+- (UISceneWindowingControlStyle*)preferredWindowingControlStyleForScene:(UIWindowScene*)scene API_AVAILABLE(ios(26.0))
+{
+    (void)scene;
+    return UISceneWindowingControlStyle.minimalStyle;
+}
+
 @end
+
+namespace
+{
+    // The content setup screens the launcher shows; stopped before the game starts.
+    NSHashTable<OMWContentSetup*>* contentSetups()
+    {
+        static NSHashTable<OMWContentSetup*>* setups = [NSHashTable weakObjectsHashTable];
+        return setups;
+    }
+
+    // Set by showContentSetup; the launcher's play callback is a plain C function.
+    std::function<void()> sStartGame;
+    UIWindow* sLauncherWindow = nil;
+
+    void playGame()
+    {
+        for (OMWContentSetup* setup in contentSetups())
+            [setup shutDown];
+        [contentSetups() removeAllObjects];
+        sLauncherWindow.hidden = YES;
+        sLauncherWindow.rootViewController = nil;
+        sLauncherWindow = nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            SDL_iPhoneSetEventPump(SDL_TRUE);
+            if (sStartGame)
+                sStartGame();
+            SDL_iPhoneSetEventPump(SDL_FALSE);
+        });
+    }
+}
+
+extern "C" void* omw_ios_content_setup_create(void (*changed)(void))
+{
+    OMWContentSetup* controller = [OMWContentSetup new];
+    controller.changed = changed;
+    [contentSetups() addObject:controller];
+    return (__bridge_retained void*)controller;
+}
 
 namespace Ios
 {
@@ -893,7 +937,18 @@ namespace Ios
         @autoreleasepool
         {
             repairInstalledConfig();
-            OMWContentSetup* controller = [OMWContentSetup new];
+            sStartGame = std::move(startGame);
+
+            // Development aid: `devicectl device process launch --environment-variables
+            // '{"OPENMW_IOS_AUTOPLAY":"1"}'` starts the installed profile without the launcher.
+            if (const char* autoplay = std::getenv("OPENMW_IOS_AUTOPLAY"); autoplay && *autoplay == '1'
+                && [NSFileManager.defaultManager fileExistsAtPath:installedConfigURL().path])
+            {
+                playGame();
+                return;
+            }
+
+            UIViewController* launcher = (__bridge_transfer UIViewController*)omw_ios_launcher_create(&playGame);
             UIWindowScene* scene = nil;
             for (UIScene* candidate in UIApplication.sharedApplication.connectedScenes)
                 if ([candidate isKindOfClass:UIWindowScene.class])
@@ -902,30 +957,8 @@ namespace Ios
             // can precede the scene connection. A window without a scene is never displayed.
             UIWindow* window = scene ? [[UIWindow alloc] initWithWindowScene:scene] : [UIWindow new];
             window.windowLevel = UIWindowLevelNormal;
-            window.rootViewController = controller;
-            __weak OMWContentSetup* weakController = controller;
-            controller.completion = ^(BOOL play) {
-                OMWContentSetup* setup = weakController;
-                [setup.browser stop];
-                [setup.reader cancel];
-                [setup.session invalidateAndCancel];
-                window.hidden = YES;
-                window.rootViewController = nil;
-                if (play)
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        SDL_iPhoneSetEventPump(SDL_TRUE);
-                        startGame();
-                        SDL_iPhoneSetEventPump(SDL_FALSE);
-                    });
-            };
-            // Development aid: `devicectl device process launch --environment-variables
-            // '{"OPENMW_IOS_AUTOPLAY":"1"}'` starts the installed profile without the setup screen.
-            if (const char* autoplay = std::getenv("OPENMW_IOS_AUTOPLAY"); autoplay && *autoplay == '1'
-                && [NSFileManager.defaultManager fileExistsAtPath:installedConfigURL().path])
-            {
-                controller.completion(YES);
-                return;
-            }
+            window.rootViewController = launcher;
+            sLauncherWindow = window;
             if (scene)
             {
                 [window makeKeyAndVisible];
@@ -940,8 +973,10 @@ namespace Ios
                                 return;
                             [NSNotificationCenter.defaultCenter removeObserver:observer];
                             observer = nil;
-                            window.windowScene = static_cast<UIWindowScene*>(note.object);
-                            [window makeKeyAndVisible];
+                            if (!sLauncherWindow)
+                                return;
+                            sLauncherWindow.windowScene = static_cast<UIWindowScene*>(note.object);
+                            [sLauncherWindow makeKeyAndVisible];
                         }];
         }
     }

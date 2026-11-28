@@ -37,7 +37,17 @@ enum Core {
 
     static func initialize() throws {
         var error: UnsafeMutablePointer<CChar>?
-        try check(lc_init(&error), error)
+        #if os(iOS)
+            // Embedded in the game's process, which sets up logging when the engine starts.
+            try check(lc_init_embedded(&error), error)
+        #else
+            try check(lc_init(&error), error)
+        #endif
+    }
+
+    /// Releases the configuration and settings, before the engine loads its own in the same process.
+    static func release() {
+        lc_release()
     }
 
     static var version: String { take(lc_version()) ?? "" }

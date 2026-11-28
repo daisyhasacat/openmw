@@ -1,4 +1,6 @@
-import AppKit
+#if os(macOS)
+    import AppKit
+#endif
 import Foundation
 
 /// The data files page: content lists, data directories, archives and the navigation mesh cache, as
@@ -61,7 +63,9 @@ final class DataFilesModel: ObservableObject {
     @Published private(set) var navMeshMaxProgress = 1
     @Published private(set) var navMeshStatus: String?
     @Published private(set) var isNavMeshRunning = false
-    private var navMeshTool: Process?
+    #if os(macOS)
+        private var navMeshTool: Process?
+    #endif
     private var navMeshLogData = Data()
     private var navMeshMessageData = Data()
     private var navMeshProgressEnabled = true
@@ -346,6 +350,7 @@ final class DataFilesModel: ObservableObject {
 
     // Data directories
 
+    #if os(macOS)
     /// Asks for a directory, finds the data directories in it and adds the ones chosen at row.
     func chooseDirectories(at row: Int, choose: ([String]) -> [String]?) {
         let panel = NSOpenPanel()
@@ -373,6 +378,7 @@ final class DataFilesModel: ObservableObject {
         guard let chosen = choose(candidates), !chosen.isEmpty else { return }
         insertDirectories(chosen, at: row)
     }
+    #endif
 
     private func insertDirectories(_ paths: [String], at row: Int) {
         let items = paths.map { Directory(value: SettingValue($0), isNew: true) }
@@ -480,6 +486,7 @@ final class DataFilesModel: ObservableObject {
 
     // Navigation mesh cache
 
+    #if os(macOS)
     func startNavMeshTool() {
         _ = launcher.writeSettings()
 
@@ -603,4 +610,5 @@ final class DataFilesModel: ObservableObject {
         navMeshTool = nil
         isNavMeshRunning = false
     }
+#endif
 }

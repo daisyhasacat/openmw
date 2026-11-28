@@ -1,5 +1,16 @@
 #include "sdlinputwrapper.hpp"
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+// The window always covers the whole screen, and iOS reports no mouse focus until a pointer event
+// arrives, so treat the pointer as always inside the window.
+#define OPENMW_IOS_POINTER_ALWAYS_IN_WINDOW 1
+#else
+#define OPENMW_IOS_POINTER_ALWAYS_IN_WINDOW 0
+#endif
+
 #include "mousecontrol.hpp"
 
 #include <components/debug/debuglog.hpp>
@@ -37,7 +48,7 @@ namespace SDLUtil
     {
         Uint32 flags = SDL_GetWindowFlags(mSDLWindow);
         mWindowHasFocus = (flags & SDL_WINDOW_INPUT_FOCUS);
-        mMouseInWindow = (flags & SDL_WINDOW_MOUSE_FOCUS);
+        mMouseInWindow = OPENMW_IOS_POINTER_ALWAYS_IN_WINDOW || (flags & SDL_WINDOW_MOUSE_FOCUS);
         _setWindowScale();
     }
 
@@ -252,7 +263,7 @@ namespace SDLUtil
                 updateMouseSettings();
                 break;
             case SDL_WINDOWEVENT_LEAVE:
-                mMouseInWindow = false;
+                mMouseInWindow = OPENMW_IOS_POINTER_ALWAYS_IN_WINDOW;
                 updateMouseSettings();
                 break;
             case SDL_WINDOWEVENT_MOVED:

@@ -73,12 +73,3 @@ struct DisplayView: View {
 }
 
 /// Keeps a numeric field's value in a range, as a spin box does.
-func clamped(_ binding: Binding<Int>, _ range: ClosedRange<Int>) -> Binding<Int> {
-    Binding(
-        get: { binding.wrappedValue }, set: { binding.wrappedValue = min(max($0, range.lowerBound), range.upperBound) })
-}
-
-func clampedDouble(_ binding: Binding<Double>, _ range: ClosedRange<Double>) -> Binding<Double> {
-    Binding(
-        get: { binding.wrappedValue }, set: { binding.wrappedValue = min(max($0, range.lowerBound), range.upperBound) })
-}

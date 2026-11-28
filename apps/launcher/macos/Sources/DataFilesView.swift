@@ -1,7 +1,22 @@
-import AppKit
+#if os(macOS)
+    import AppKit
+#else
+    import UIKit
+#endif
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Puts text on the clipboard.
+func copyToClipboard(_ text: String) {
+    #if os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    #else
+        UIPasteboard.general.string = text
+    #endif
+}
+
+#if os(macOS)
 extension Dialog {
     /// Asks which of the directories to add, all unchecked to begin with. Returns nil if cancelled.
     static func chooseDirectories(_ candidates: [String]) -> [String]? {
@@ -31,6 +46,7 @@ extension Dialog {
         return zip(candidates, checkboxes).filter { $0.1.state == .on }.map(\.0)
     }
 }
+#endif
 
 /// Asks for a content list name.
 private struct NameSheet: View {
@@ -136,8 +152,10 @@ struct DataFilesView: View {
                     .tabItem { Text("Data Directories") }.tag(1)
                 ArchivesTab(model: model)
                     .tabItem { Text("Archive Files") }.tag(2)
-                NavMeshTab(model: model)
-                    .tabItem { Text("Navigation Mesh Cache") }.tag(3)
+                #if os(macOS)
+                    NavMeshTab(model: model)
+                        .tabItem { Text("Navigation Mesh Cache") }.tag(3)
+                #endif
             }
         }
         .sheet(item: $nameRequest) { request in
@@ -266,8 +284,7 @@ private struct ContentFilesTab: View {
     private func copyPaths(_ ids: Set<ObjectIdentifier>) {
         let paths = files(ids).map(\.path)
         guard !paths.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(paths.joined(separator: "\n"), forType: .string)
+        copyToClipboard(paths.joined(separator: "\n"))
     }
 }
 
@@ -288,7 +305,7 @@ private struct ContentFileRow: View {
                         changed()
                     })
             ) { EmptyView() }
-            .toggleStyle(.checkbox)
+            .toggleStyle(.listCheckbox)
             .disabled(access == .fixed)
 
             Group {
@@ -343,10 +360,13 @@ private struct DirectoriesTab: View {
                 }
                 .contextMenu(forSelectionType: UUID.self) { ids in
                     Button("Copy Path(s) to Clipboard") { copyPaths(ids) }
-                    Button("Open Path in Finder") { openPath(ids) }
+                    #if os(macOS)
+                        Button("Open Path in Finder") { openPath(ids) }
+                    #endif
                 }
 
                 VStack(spacing: 8) {
+                    #if os(macOS)
                     Button("Append") {
                         model.chooseDirectories(at: model.directories.count, choose: Dialog.chooseDirectories)
                     }
@@ -359,6 +379,7 @@ private struct DirectoriesTab: View {
                     }
                     .help("Scan directories for likely data directories and insert them above the selected position")
                     .disabled(selection.isEmpty)
+                    #endif
                     Button("Move Up") {
                         DataFilesModel.move(&model.directories, selected: selection, step: -1) { $0.isEnabled }
                     }
@@ -385,14 +406,15 @@ private struct DirectoriesTab: View {
     private func copyPaths(_ ids: Set<UUID>) {
         let paths = model.directories.filter { ids.contains($0.id) }.map(\.value.originalRepresentation)
         guard !paths.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(paths.joined(separator: "\n"), forType: .string)
+        copyToClipboard(paths.joined(separator: "\n"))
     }
 
+    #if os(macOS)
     private func openPath(_ ids: Set<UUID>) {
         guard let directory = model.directories.first(where: { ids.contains($0.id) }) else { return }
         NSWorkspace.shared.open(URL(fileURLWithPath: directory.value.value, isDirectory: true))
     }
+    #endif
 
     private func loadURLs(_ providers: [NSItemProvider], _ completion: @escaping ([URL]) -> Void) {
         let group = DispatchGroup()
@@ -421,7 +443,7 @@ private struct ArchivesTab: View {
                     ForEach($model.archives) { $archive in
                         HStack(spacing: 6) {
                             Toggle(isOn: $archive.isChecked) { EmptyView() }
-                                .toggleStyle(.checkbox)
+                                .toggleStyle(.listCheckbox)
                                 .disabled(!archive.isEnabled)
                             Text(archive.name)
                                 .bold(archive.isNew)
@@ -467,6 +489,7 @@ private struct ArchivesTab: View {
     }
 }
 
+#if os(macOS)
 /// A read-only text view following the end of a log, which may be long, unless scrolled back to read.
 private struct LogView: NSViewRepresentable {
     let text: String
@@ -550,3 +573,4 @@ private struct NavMeshTab: View {
         .padding(8)
     }
 }
+#endif

@@ -77,10 +77,14 @@ The path token avoids hard-coding the app's changing sandbox UUID. Do not replac
 the built-in engine resource directories. Saves, screenshots and local data are in
 `Library/Application Support/openmw`; caches are in `Library/Caches/openmw`.
 
-The app starts with a native LAN content setup screen; see [Content server](content-server.md)
-for Vanilla/Modded downloads and Bonjour discovery. For development, launching with the environment variable
+The app starts with the SwiftUI launcher from `apps/launcher/macos`, built into the
+app: **Downloads** (LAN Vanilla/Modded downloads with Bonjour discovery; see
+[Content server](content-server.md)), **Data Files** and **Settings**. **Launch OpenMW**
+writes the configuration as on macOS and starts the engine in the same process. The
+installation wizard, Display, Import and navigation mesh pages need separate executables
+or desktop windows and stay macOS-only. For development, launching with the environment variable
 `OPENMW_IOS_AUTOPLAY=1` (for example `xcrun devicectl device process launch
---environment-variables '{"OPENMW_IOS_AUTOPLAY":"1"}' …`) skips the setup screen and
+--environment-variables '{"OPENMW_IOS_AUTOPLAY":"1"}' …`) skips the launcher and
 starts the installed profile directly. A touch-control overlay is not
 included. Use a controller/keyboard where supported. Simulator compilation and
 runtime testing are separate from testing on an actual iPhone or iPad.

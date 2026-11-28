@@ -166,6 +166,57 @@ if(BUILD_OPENMW)
             XCODE_ATTRIBUTE_SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD "YES"
         )
         target_link_libraries(openmw SDL2::SDL2main "-framework UIKit" compression)
+
+        # The SwiftUI launcher (apps/launcher/macos) runs inside the app and starts the engine in-process; the pages
+        # that need other executables or desktop windows stay macOS-only.
+        if(CMAKE_OSX_SYSROOT MATCHES "iphonesimulator")
+            set(CMAKE_Swift_COMPILER_TARGET "arm64-apple-ios${CMAKE_OSX_DEPLOYMENT_TARGET}-simulator")
+        else()
+            set(CMAKE_Swift_COMPILER_TARGET "arm64-apple-ios${CMAKE_OSX_DEPLOYMENT_TARGET}")
+        endif()
+        enable_language(Swift)
+        set(OPENMW_LAUNCHER_DIR "${OpenMW_SOURCE_DIR}/apps/launcher/macos")
+        add_library(openmw-launcher-core STATIC "${OPENMW_LAUNCHER_DIR}/core/launchercore.cpp")
+        target_link_libraries(openmw-launcher-core PRIVATE components SDL2::SDL2 ${OPENAL_LIBRARY})
+        add_library(openmw-ios-launcher STATIC
+            "${OPENMW_LAUNCHER_DIR}/Sources/Core.swift"
+            "${OPENMW_LAUNCHER_DIR}/Sources/GameSettings.swift"
+            "${OPENMW_LAUNCHER_DIR}/Sources/LauncherSettings.swift"
+            "${OPENMW_LAUNCHER_DIR}/Sources/ContentModel.swift"
+            "${OPENMW_LAUNCHER_DIR}/Sources/Launcher.swift"
+            "${OPENMW_LAUNCHER_DIR}/Sources/DataFilesModel.swift"
+            "${OPENMW_LAUNCHER_DIR}/Sources/SettingsModel.swift"
+            "${OPENMW_LAUNCHER_DIR}/Sources/DataFilesView.swift"
+            "${OPENMW_LAUNCHER_DIR}/Sources/SettingsView.swift"
+            "${OPENMW_LAUNCHER_DIR}/Sources/IOSLauncher.swift"
+        )
+        # The project's compiler warnings and definitions are for C and C++, which swiftc does not accept.
+        set_target_properties(openmw-ios-launcher PROPERTIES
+            COMPILE_OPTIONS ""
+            COMPILE_DEFINITIONS ""
+            INCLUDE_DIRECTORIES ""
+            Swift_LANGUAGE_VERSION 5
+        )
+        target_compile_options(openmw-ios-launcher PRIVATE
+            -import-objc-header "${CMAKE_CURRENT_SOURCE_DIR}/ios/launcherbridge.h")
+        target_link_libraries(openmw openmw-ios-launcher openmw-launcher-core)
+        # Link with the C++ toolchain, which accepts the project's flags; the Swift objects then need the Swift runtime's
+        # libraries (in the OS) and the toolchain's compatibility libraries found explicitly.
+        set_target_properties(openmw PROPERTIES LINKER_LANGUAGE CXX)
+        if(CMAKE_OSX_SYSROOT MATCHES "iphonesimulator")
+            set(OPENMW_IOS_SWIFT_PLATFORM "iphonesimulator")
+        else()
+            set(OPENMW_IOS_SWIFT_PLATFORM "iphoneos")
+        endif()
+        execute_process(COMMAND xcrun --sdk ${OPENMW_IOS_SWIFT_PLATFORM} --show-sdk-path
+            OUTPUT_VARIABLE OPENMW_IOS_SDK_PATH OUTPUT_STRIP_TRAILING_WHITESPACE)
+        execute_process(COMMAND xcrun --sdk ${OPENMW_IOS_SWIFT_PLATFORM} --find swiftc
+            OUTPUT_VARIABLE OPENMW_IOS_SWIFTC OUTPUT_STRIP_TRAILING_WHITESPACE)
+        get_filename_component(OPENMW_IOS_SWIFT_TOOLCHAIN "${OPENMW_IOS_SWIFTC}" DIRECTORY)
+        target_link_options(openmw PRIVATE
+            "-L${OPENMW_IOS_SDK_PATH}/usr/lib/swift"
+            "-L${OPENMW_IOS_SWIFT_TOOLCHAIN}/../lib/swift/${OPENMW_IOS_SWIFT_PLATFORM}"
+            "LINKER:-rpath,/usr/lib/swift")
         target_link_options(openmw PRIVATE "LINKER:-headerpad_max_install_names")
         # Compile the app icon into Assets.car; Info.plist.in declares the matching CFBundleIcons.
         if(CMAKE_OSX_SYSROOT MATCHES "iphonesimulator")

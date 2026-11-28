@@ -65,7 +65,7 @@ launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/org.openmw.content-server.
 
 ## In the iOS app
 
-Allow Local Network access, choose a discovered server and choose Vanilla or Modded.
+Open the launcher's **Downloads** page, allow Local Network access, choose a discovered server and choose Vanilla or Modded.
 The screen displays the advertised total size, and the compressed download size for
 bundled profiles, before download. Files are written to
 `Documents/Content/<revision>/Data/<directory-index>/…`; each is checked against
@@ -85,12 +85,13 @@ The app activates `Documents/config/openmw/openmw.cfg` atomically only after all
 files and the downloaded config have been verified. Its `data=` lines point to the download
 through `?userconfig?../../Content/<revision>`, so installed profiles keep working when
 iOS moves the app's data container after an app update or reinstall. An interrupted download keeps
-the previous profile usable. **Play installed profile** works offline. Old profile
+the previous profile usable. The installed profile plays offline. Old profile
 revisions remain on disk so switching is reversible. **Remove installed download**
 removes the active downloaded files and configuration after confirmation, while
 keeping saves and other revisions. You can also remove unused revisions in Files
-when you need their storage back. The downloader runs before the engine and
-always appears on app launch so you can switch profiles without changing saves.
+when you need their storage back. The downloader is the launcher's **Downloads**
+page, so you can switch profiles before every game without changing saves; the
+launcher reloads the configuration after each install or removal.
 Downloading a modded profile also downloads its scripts; desktop-specific mods may
 need adaptation for iOS.
 

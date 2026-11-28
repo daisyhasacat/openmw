@@ -161,27 +161,47 @@ extern "C"
         return Debug::wrapApplication(application, argc, argv, "Launcher");
     }
 
+    namespace
+    {
+        bool initialize(bool setupLogging, char** error)
+        {
+            try
+            {
+                Platform::init();
+
+                boost::program_options::variables_map variables;
+                boost::program_options::options_description description;
+                auto configurationManager = std::make_unique<Files::ConfigurationManager>();
+                configurationManager->addCommonOptions(description);
+                configurationManager->readConfiguration(variables, description, true);
+
+                if (setupLogging)
+                    Debug::setupLogging(configurationManager->getLogPath(), "Launcher");
+                sConfigurationManager = std::move(configurationManager);
+                return true;
+            }
+            catch (const std::exception& e)
+            {
+                setError(error, e.what());
+                return false;
+            }
+        }
+    }
+
     bool lc_init(char** error)
     {
-        try
-        {
-            Platform::init();
+        return initialize(true, error);
+    }
 
-            boost::program_options::variables_map variables;
-            boost::program_options::options_description description;
-            auto configurationManager = std::make_unique<Files::ConfigurationManager>();
-            configurationManager->addCommonOptions(description);
-            configurationManager->readConfiguration(variables, description, true);
+    bool lc_init_embedded(char** error)
+    {
+        return initialize(false, error);
+    }
 
-            Debug::setupLogging(configurationManager->getLogPath(), "Launcher");
-            sConfigurationManager = std::move(configurationManager);
-            return true;
-        }
-        catch (const std::exception& e)
-        {
-            setError(error, e.what());
-            return false;
-        }
+    void lc_release(void)
+    {
+        Settings::Manager::clear();
+        sConfigurationManager.reset();
     }
 
     char* lc_version(void)
