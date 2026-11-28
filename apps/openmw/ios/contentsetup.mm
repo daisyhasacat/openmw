@@ -87,7 +87,8 @@ namespace
 @interface OMWBundleReader : NSObject <NSURLSessionDataDelegate>
 @property(nonatomic, copy) void (^progress)(int64_t received, NSUInteger index);
 @property(nonatomic, copy) void (^finished)(NSString* error);
-- (instancetype)initWithURL:(NSURL*)url entries:(NSArray*)entries start:(NSUInteger)start root:(NSURL*)root;
+/// Reads the members start..<end; a range request unless that is the whole bundle.
+- (instancetype)initWithURL:(NSURL*)url entries:(NSArray*)entries start:(NSUInteger)start end:(NSUInteger)end root:(NSURL*)root;
 - (void)start;
 - (void)cancel;
 @end
@@ -98,6 +99,7 @@ namespace
     NSArray* _entries;
     NSURL* _root;
     NSUInteger _start;
+    NSUInteger _end;
     NSURLSession* _session;
     NSURLSessionDataTask* _task;
     NSMutableSet<NSString*>* _directories;
@@ -119,13 +121,14 @@ namespace
     NSString* _error;
 }
 
-- (instancetype)initWithURL:(NSURL*)url entries:(NSArray*)entries start:(NSUInteger)start root:(NSURL*)root
+- (instancetype)initWithURL:(NSURL*)url entries:(NSArray*)entries start:(NSUInteger)start end:(NSUInteger)end root:(NSURL*)root
 {
     if ((self = [super init]))
     {
         _url = url;
         _entries = entries;
         _start = start;
+        _end = end;
         _index = start;
         _root = root;
         _directories = [NSMutableSet set];
@@ -144,9 +147,13 @@ namespace
     queue.qualityOfService = NSQualityOfServiceUserInitiated;
     _session = [NSURLSession sessionWithConfiguration:configuration delegate:self delegateQueue:queue];
     NSMutableURLRequest* request = [NSMutableURLRequest requestWithURL:_url];
-    const long long offset = [_entries[_start][@"offset"] longLongValue];
-    if (offset > 0)
-        [request setValue:[NSString stringWithFormat:@"bytes=%lld-", offset] forHTTPHeaderField:@"Range"];
+    if ([self isPartial])
+    {
+        NSDictionary* last = _entries[_end - 1];
+        const long long end = [last[@"offset"] longLongValue] + [last[@"stored"] longLongValue] - 1;
+        [request setValue:[NSString stringWithFormat:@"bytes=%lld-%lld", [_entries[_start][@"offset"] longLongValue], end]
+            forHTTPHeaderField:@"Range"];
+    }
     _task = [_session dataTaskWithRequest:request];
     [_task resume];
 }
@@ -156,14 +163,19 @@ namespace
     [_task cancel];
 }
 
+- (BOOL)isPartial
+{
+    return _start > 0 || _end < _entries.count;
+}
+
 - (void)URLSession:(NSURLSession*)session dataTask:(NSURLSessionDataTask*)task didReceiveResponse:(NSURLResponse*)response
     completionHandler:(void (^)(NSURLSessionResponseDisposition))completionHandler
 {
     (void)session; (void)task;
     const long long offset = [_entries[_start][@"offset"] longLongValue];
     NSHTTPURLResponse* http = (NSHTTPURLResponse*)response;
-    BOOL valid = http.statusCode == (offset > 0 ? 206 : 200);
-    if (valid && offset > 0)
+    BOOL valid = http.statusCode == ([self isPartial] ? 206 : 200);
+    if (valid && [self isPartial])
         valid = [[http valueForHTTPHeaderField:@"Content-Range"] hasPrefix:[NSString stringWithFormat:@"bytes %lld-", offset]];
     if (!valid)
         _error = @"The server could not send the profile bundle. Retry after checking the server.";
@@ -203,7 +215,7 @@ namespace
     {
         if (!_open)
         {
-            if (_index == _entries.count)
+            if (_index == _end)
                 return length == 0 || [self failWith:@"The profile bundle contains unexpected data."];
             if (![self openEntry]) return NO;
         }
@@ -351,7 +363,7 @@ namespace
     NSString* message = _error;
     if (!message && error)
         message = error.localizedDescription;
-    if (!message && (_open || _index != _entries.count))
+    if (!message && (_open || _index != _end))
         message = @"The download ended early. Retry to continue from the last verified file.";
     [self discardEntry];
     [session finishTasksAndInvalidate];
@@ -393,6 +405,14 @@ namespace
 @property(nonatomic) int64_t totalBytes;
 @property(nonatomic) BOOL busy;
 @property(nonatomic, strong) OMWBundleReader* reader;
+/// The manifest as downloaded, kept with the installed revision so a later sync knows its files without hashing.
+@property(nonatomic, strong) NSData* manifestData;
+@property(nonatomic, copy) NSString* profileID;
+/// Runs of manifest entries still to download, as NSRange values, and the bundle bytes they and the finished ones take.
+@property(nonatomic, strong) NSArray<NSValue*>* runs;
+@property(nonatomic) NSUInteger runIndex;
+@property(nonatomic) int64_t downloadTotal;
+@property(nonatomic) int64_t downloadDone;
 /// Called after a download installs or removes the active profile's openmw.cfg.
 @property(nonatomic) void (*changed)(void);
 @end
@@ -558,7 +578,23 @@ namespace
         if ([selected[@"download"] isKindOfClass:NSNumber.class])
             size = [NSString stringWithFormat:@"%@ (%@ compressed download)", size,
                 [NSByteCountFormatter stringFromByteCount:[selected[@"download"] longLongValue] countStyle:NSByteCountFormatterCountStyleFile]];
-        self.status.text = [NSString stringWithFormat:@"%@ — %@ files, %@. Existing downloads are verified and reused.", selected[@"name"], selected[@"files"], size];
+        NSURL* installed = [self installedRelease];
+        NSString* installedProfile = installed ? [NSString stringWithContentsOfURL:[installed URLByAppendingPathComponent:@".omw-profile"]
+            encoding:NSUTF8StringEncoding error:nil] : nil;
+        NSString* state = @"Files already on this device are reused.";
+        NSString* action = @"Download profile";
+        if (isDigest(selected[@"revision"]) && [installed.lastPathComponent isEqual:selected[@"revision"]])
+        {
+            state = @"Installed and up to date.";
+            action = @"Verify profile";
+        }
+        else if ([installedProfile isEqual:selected[@"id"]])
+        {
+            state = @"An update is available; only changed files are downloaded.";
+            action = @"Update profile";
+        }
+        [self.downloadButton setTitle:action forState:UIControlStateNormal];
+        self.status.text = [NSString stringWithFormat:@"%@ — %@ files, %@. %@", selected[@"name"], selected[@"files"], size, state];
     }
 }
 - (void)setWorking:(BOOL)working
@@ -582,7 +618,8 @@ namespace
     const NSUInteger generation = ++self.generation;
     self.progress.progress = 0;
     self.status.text = @"Reading download manifest…";
-    self.profileURL = [self.baseURL URLByAppendingPathComponent:[@"profiles/" stringByAppendingString:[self selectedProfile][@"id"]]];
+    self.profileID = [self selectedProfile][@"id"];
+    self.profileURL = [self.baseURL URLByAppendingPathComponent:[@"profiles/" stringByAppendingString:self.profileID]];
     [[self.session dataTaskWithURL:[self.profileURL URLByAppendingPathComponent:@"manifest.json"] completionHandler:^(NSData* data, NSURLResponse* response, NSError* error) {
         id result = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -604,6 +641,7 @@ namespace
                 total += [entry[@"size"] longLongValue];
             }
             self.manifest = result;
+            self.manifestData = data;
             self.entries = result[@"files"];
             self.totalBytes = total;
             self.completedBytes = 0;
@@ -611,7 +649,7 @@ namespace
             NSURL* documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
             self.releaseURL = [documents URLByAppendingPathComponent:[@"Content/" stringByAppendingString:result[@"revision"]]];
             if (self.entries.count && [self validBundle:result])
-                [self scanBundle];
+                [self planBundle];
             else
                 [self nextFile];
         });
@@ -636,56 +674,117 @@ namespace
     }
     return end == [bundle[@"size"] longLongValue];
 }
-- (void)scanBundle
+- (void)planBundle
 {
-    // Resume after the longest prefix of files already present and verified in this revision.
+    // Sync: keep what this revision already has, clone unchanged files from the installed revision, and download the
+    // rest as runs of the bundle. Files reach their final paths only after verification, so a file of the right size
+    // there is complete; the installed revision's saved manifest says what its files are without hashing them.
     const NSUInteger generation = self.generation;
-    self.status.text = @"Checking previously downloaded files…";
+    self.status.text = @"Checking the files already on this device…";
     NSArray* entries = self.entries;
     NSURL* release = self.releaseURL;
+    NSURL* previous = [self installedRelease];
+    if ([previous.lastPathComponent isEqual:release.lastPathComponent])
+        previous = nil;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSUInteger start = 0;
-        int64_t verified = 0;
-        for (; start < entries.count; ++start)
+        NSFileManager* files = NSFileManager.defaultManager;
+        NSMutableDictionary<NSString*, NSString*>* previousHashes = nil;
+        NSMutableDictionary<NSString*, NSString*>* previousPaths = nil;
+        NSData* saved = previous ? [NSData dataWithContentsOfURL:[previous URLByAppendingPathComponent:@".omw-manifest.json"]] : nil;
+        NSDictionary* savedManifest = saved ? [NSJSONSerialization JSONObjectWithData:saved options:0 error:nil] : nil;
+        if ([savedManifest isKindOfClass:NSDictionary.class] && [savedManifest[@"files"] isKindOfClass:NSArray.class])
         {
-            NSDictionary* entry = entries[start];
-            NSURL* file = [release URLByAppendingPathComponent:entry[@"path"]];
-            NSDictionary* attributes = [NSFileManager.defaultManager attributesOfItemAtPath:file.path error:nil];
-            if (![attributes[NSFileSize] isEqual:entry[@"size"]] || ![hashFile(file) isEqual:entry[@"sha256"]])
-                break;
-            verified += [entry[@"size"] longLongValue];
+            previousHashes = [NSMutableDictionary dictionary];
+            previousPaths = [NSMutableDictionary dictionary];
+            for (NSDictionary* entry in savedManifest[@"files"])
+                if ([entry isKindOfClass:NSDictionary.class] && safePath(entry[@"path"]) && isDigest(entry[@"sha256"]))
+                {
+                    previousHashes[entry[@"path"]] = entry[@"sha256"];
+                    previousPaths[entry[@"sha256"]] = entry[@"path"];
+                }
+        }
+        NSMutableSet<NSString*>* directories = [NSMutableSet set];
+        NSMutableArray<NSValue*>* runs = [NSMutableArray array];
+        NSUInteger present = 0, reused = 0;
+        int64_t missingBytes = 0, downloadBytes = 0;
+        for (NSUInteger i = 0; i < entries.count; ++i)
+        {
+            NSDictionary* entry = entries[i];
+            NSString* path = entry[@"path"];
+            NSURL* destination = [release URLByAppendingPathComponent:path];
+            NSNumber* size = entry[@"size"];
+            if ([[files attributesOfItemAtPath:destination.path error:nil][NSFileSize] isEqual:size])
+            { ++present; continue; }
+            NSString* candidate = nil;
+            if (previous && previousHashes)
+                candidate = [previousHashes[path] isEqual:entry[@"sha256"]] ? path : previousPaths[entry[@"sha256"]];
+            else if (previous)
+                candidate = path;
+            NSURL* source = candidate ? [previous URLByAppendingPathComponent:candidate] : nil;
+            if (source && [[files attributesOfItemAtPath:source.path error:nil][NSFileSize] isEqual:size]
+                && (previousHashes || [hashFile(source) isEqual:entry[@"sha256"]]))
+            {
+                NSURL* directory = [destination URLByDeletingLastPathComponent];
+                if (![directories containsObject:directory.path])
+                {
+                    [files createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nil];
+                    [directories addObject:directory.path];
+                }
+                [files removeItemAtURL:destination error:nil];
+                // An APFS clone: instant, and it shares storage with the installed revision.
+                if ([files copyItemAtURL:source toURL:destination error:nil])
+                { ++reused; continue; }
+            }
+            missingBytes += size.longLongValue;
+            downloadBytes += [entry[@"stored"] longLongValue];
+            NSRange last = runs.lastObject.rangeValue;
+            if (runs.count && NSMaxRange(last) == i)
+                runs[runs.count - 1] = [NSValue valueWithRange:NSMakeRange(last.location, last.length + 1)];
+            else
+                [runs addObject:[NSValue valueWithRange:NSMakeRange(i, 1)]];
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             if (generation != self.generation || !self.busy) return;
-            self.index = start;
-            self.completedBytes = verified;
-            [self downloadBundleFrom:start];
+            [files createDirectoryAtURL:release withIntermediateDirectories:YES attributes:nil error:nil];
+            NSNumber* available = nil;
+            [release getResourceValue:&available forKey:NSURLVolumeAvailableCapacityForImportantUsageKey error:nil];
+            if (available && available.longLongValue < missingBytes)
+            { [self fail:@"There is not enough free storage for this profile. Free some space and retry."]; return; }
+            self.runs = runs;
+            self.runIndex = 0;
+            self.downloadTotal = downloadBytes;
+            self.downloadDone = 0;
+            self.completedBytes = 0;
+            const NSUInteger missing = static_cast<NSUInteger>(entries.count) - present - reused;
+            self.status.text = [NSString stringWithFormat:@"%lu files reused, %lu to download (%@).",
+                static_cast<unsigned long>(present + reused), static_cast<unsigned long>(missing),
+                [NSByteCountFormatter stringFromByteCount:downloadBytes countStyle:NSByteCountFormatterCountStyleFile]];
+            [self downloadNextRun];
         });
     });
 }
-- (void)downloadBundleFrom:(NSUInteger)start
+- (void)downloadNextRun
 {
-    if (start == self.entries.count)
+    if (self.runIndex == self.runs.count)
     { [self installConfig]; return; }
     const NSUInteger generation = self.generation;
-    [NSFileManager.defaultManager createDirectoryAtURL:self.releaseURL withIntermediateDirectories:YES attributes:nil error:nil];
-    NSNumber* available = nil;
-    [self.releaseURL getResourceValue:&available forKey:NSURLVolumeAvailableCapacityForImportantUsageKey error:nil];
-    if (available && available.longLongValue < self.totalBytes - self.completedBytes)
-    { [self fail:@"There is not enough free storage for this profile. Free some space and retry."]; return; }
-    const int64_t size = [self.manifest[@"bundle"][@"size"] longLongValue];
-    const int64_t offset = [self.entries[start][@"offset"] longLongValue];
+    const NSRange run = self.runs[self.runIndex].rangeValue;
+    int64_t runBytes = 0;
+    for (NSUInteger i = run.location; i < NSMaxRange(run); ++i)
+        runBytes += [self.entries[i][@"stored"] longLongValue];
+    const int64_t total = self.downloadTotal;
+    const int64_t done = self.downloadDone;
     const NSUInteger count = self.entries.count;
     OMWBundleReader* reader = [[OMWBundleReader alloc] initWithURL:[self.profileURL URLByAppendingPathComponent:@"bundle"]
-        entries:self.entries start:start root:self.releaseURL];
+        entries:self.entries start:run.location end:NSMaxRange(run) root:self.releaseURL];
     __weak OMWContentSetup* weakSelf = self;
     reader.progress = ^(int64_t received, NSUInteger index) {
         OMWContentSetup* setup = weakSelf;
         if (!setup || generation != setup.generation || !setup.busy) return;
-        setup.progress.progress = size ? static_cast<float>(offset + received) / size : 1;
+        setup.progress.progress = total ? static_cast<float>(done + received) / total : 1;
         setup.status.text = [NSString stringWithFormat:@"Downloading %@ of %@ — file %lu / %lu",
-            [NSByteCountFormatter stringFromByteCount:offset + received countStyle:NSByteCountFormatterCountStyleFile],
-            [NSByteCountFormatter stringFromByteCount:size countStyle:NSByteCountFormatterCountStyleFile],
+            [NSByteCountFormatter stringFromByteCount:done + received countStyle:NSByteCountFormatterCountStyleFile],
+            [NSByteCountFormatter stringFromByteCount:total countStyle:NSByteCountFormatterCountStyleFile],
             static_cast<unsigned long>(std::min(index + 1, count)), static_cast<unsigned long>(count)];
     };
     reader.finished = ^(NSString* error) {
@@ -693,9 +792,10 @@ namespace
         if (!setup || generation != setup.generation || !setup.busy) return;
         setup.reader = nil;
         if (error)
-            [setup fail:error];
-        else
-            [setup installConfig];
+        { [setup fail:error]; return; }
+        setup.downloadDone += runBytes;
+        ++setup.runIndex;
+        [setup downloadNextRun];
     };
     self.reader = reader;
     [reader start];
@@ -794,6 +894,10 @@ namespace
                 || ![sha isEqual:self.manifest[@"config"][@"sha256"]]
                 || data.length != [self.manifest[@"config"][@"size"] unsignedLongLongValue])
             { [self fail:@"Could not verify openmw.cfg. Your installed profile has not been changed."]; return; }
+            // Saved with the revision, so that the next sync can reuse its files without hashing them.
+            [self.manifestData writeToURL:[self.releaseURL URLByAppendingPathComponent:@".omw-manifest.json"] atomically:YES];
+            [self.profileID writeToURL:[self.releaseURL URLByAppendingPathComponent:@".omw-profile"] atomically:YES
+                encoding:NSUTF8StringEncoding error:nil];
             NSString* installedConfig = [config stringByReplacingOccurrencesOfString:@"{{CONTENT_ROOT}}"
                 withString:[contentToken stringByAppendingString:self.releaseURL.lastPathComponent]];
             NSError* saveError = nil;

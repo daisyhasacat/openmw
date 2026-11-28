@@ -1,10 +1,18 @@
 #!/usr/bin/env python3
 """Discoverable, read-only LAN OpenMW content distribution service."""
 import argparse
+import bisect
+import collections
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
+import re
+import shutil
 import signal
+import socket
+import threading
+import time
 from pathlib import Path
 import subprocess
 import zlib
@@ -69,82 +77,153 @@ def file_signature(path, stat):
     return [str(path), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
 
 
-def build_bundle(name, manifest, sources, directory):
-    """Packs a profile into one file so clients need a single (resumable) request.
-
-    The bundle is cached by revision. Its members are recorded in the manifest
-    entries (offset, stored size, encoding) so a client can resume at any file."""
-    directory.mkdir(parents=True, exist_ok=True)
-    path = directory / f'{name}-{manifest["revision"]}.bundle'
-    index_path = path.with_suffix('.json')
-    try:
-        index = json.loads(index_path.read_text())
-        if (index.get('format') == BUNDLE_FORMAT and len(index.get('members', ())) == len(manifest['files'])
-                and path.stat().st_size == index.get('size')):
-            return path, index
-    except (OSError, ValueError):
-        pass
-    for stale in directory.glob(f'{name}-*'):
-        stale.unlink()
-    print(f'Packaging the {name.title()} bundle...', flush=True)
-    temporary = path.with_suffix('.tmp')
-    members = []
-    with temporary.open('wb') as output:
-        for entry in manifest['files']:
-            source, signature = sources[entry['path']]
-            offset = output.tell()
-            with source.open('rb') as data:
-                if file_signature(source, os.fstat(data.fileno())) != signature:
-                    raise ValueError(f'Content changed while packaging: {entry["path"]}')
-                sha = hashlib.sha256()
-                compressor = zlib.compressobj(6, zlib.DEFLATED, -15)
-                for block in iter(lambda: data.read(1024 * 1024), b''):
-                    sha.update(block)
-                    output.write(compressor.compress(block))
-                output.write(compressor.flush())
-                if sha.hexdigest() != entry['sha256']:
-                    raise ValueError(f'Content changed while packaging: {entry["path"]}')
-                encoding, stored = 'deflate', output.tell() - offset
-                if stored >= entry['size']:
-                    # Already-compressed data: store it unchanged.
-                    output.seek(offset)
-                    output.truncate()
-                    data.seek(0)
-                    for block in iter(lambda: data.read(1024 * 1024), b''):
-                        output.write(block)
-                    encoding, stored = 'store', entry['size']
-            members.append(dict(offset=offset, stored=stored, encoding=encoding))
-        output.flush()
-        os.fsync(output.fileno())
-    index = dict(format=BUNDLE_FORMAT, size=temporary.stat().st_size, members=members)
-    temporary.replace(path)
-    temporary = index_path.with_suffix('.tmp')
-    temporary.write_text(json.dumps(index))
-    temporary.replace(index_path)
-    return path, index
+CHUNK = 1024 * 1024
+# Members up to this size are compressed whole on worker threads ahead of the stream, so that large archives compress
+# in parallel; the queue holds at most PREFETCH_BYTES of compressed data. Larger members are compressed inline.
+PREFETCH_MEMBER = 512 * 1024 * 1024
+PREFETCH_BYTES = 1024 * 1024 * 1024
+PREFETCH_MEMBERS = 4096
+# Identifies the compressed member sizes cached on disk: they depend on the format and the deflate level.
+SIZES_FORMAT = BUNDLE_FORMAT + '/zlib-6'
 
 
-def with_bundle(name, catalog, directory):
+class ContentChanged(Exception):
+    pass
+
+
+def deflate_chunks(source):
+    """Raw DEFLATE of a file, read in fixed blocks so that measuring and serving give the same bytes."""
+    compressor = zlib.compressobj(6, zlib.DEFLATED, -15)
+    for block in iter(lambda: source.read(CHUNK), b''):
+        output = compressor.compress(block)
+        if output:
+            yield output
+    yield compressor.flush()
+
+
+def member_chunks(path, signature, encoding):
+    with path.open('rb') as source:
+        if file_signature(path, os.fstat(source.fileno())) != signature:
+            raise ContentChanged(str(path))
+        if encoding == 'store':
+            yield from iter(lambda: source.read(CHUNK), b'')
+        else:
+            yield from deflate_chunks(source)
+
+
+def measure_member(path):
+    """The member's stored size and encoding: deflate, unless that does not make it smaller."""
+    with path.open('rb') as source:
+        size = os.fstat(source.fileno()).st_size
+        stored = sum(len(chunk) for chunk in deflate_chunks(source))
+    return [stored, 'deflate'] if stored < size else [size, 'store']
+
+
+class Bundle:
+    """A profile's files as one stream, generated on demand rather than stored.
+
+    Files are concatenated in manifest order; each is one raw-deflate stream or stored as-is. The members' sizes are
+    measured once (and cached by content hash), which fixes every file's offset, so a client can request any range,
+    such as the files it is missing, and compression runs only for what is sent."""
+
+    def __init__(self, members):
+        self.members = members  # (offset, stored, encoding, path, signature)
+        self.offsets = [member[0] for member in members]
+        self.size = members[-1][0] + members[-1][1] if members else 0
+
+    def stream(self, start, end, write, pool):
+        """Writes bytes start..end (inclusive). Raises ContentChanged if a source file changed."""
+        index = bisect.bisect_right(self.offsets, start) - 1
+        skip = start - self.offsets[index]
+        remaining = end - start + 1
+        pending = collections.deque()
+        queued = 0
+        following = index
+
+        def prefetch():
+            nonlocal following, queued
+            while (following < len(self.members) and len(pending) < PREFETCH_MEMBERS
+                   and queued < PREFETCH_BYTES):
+                offset, stored, encoding, path, signature = self.members[following]
+                if offset > end:
+                    break
+                future = None
+                if stored <= PREFETCH_MEMBER:
+                    future = pool.submit(lambda m=self.members[following]: b''.join(member_chunks(*m[3:5], m[2])))
+                    queued += stored
+                pending.append((following, future))
+                following += 1
+
+        try:
+            while remaining > 0:
+                prefetch()
+                member_index, future = pending.popleft()
+                offset, stored, encoding, path, signature = self.members[member_index]
+                if future:
+                    queued -= stored
+                    chunks = [future.result()]
+                else:
+                    chunks = member_chunks(path, signature, encoding)
+                produced = 0
+                for chunk in chunks:
+                    produced += len(chunk)
+                    if skip:
+                        dropped = min(skip, len(chunk))
+                        chunk = chunk[dropped:]
+                        skip -= dropped
+                    if chunk:
+                        chunk = chunk[:remaining]
+                        write(chunk)
+                        remaining -= len(chunk)
+                        if remaining == 0:
+                            break
+                if remaining and produced != stored:
+                    raise ContentChanged(str(path))
+        finally:
+            for member_index, future in pending:
+                if future:
+                    future.cancel()
+
+
+def with_bundle(catalog, sizes, pool):
     manifest, config, sources = catalog
-    path, index = build_bundle(name, manifest, sources, directory)
-    manifest = dict(manifest, files=[dict(entry, **member) for entry, member in zip(manifest['files'], index['members'])],
-                    bundle=dict(format=BUNDLE_FORMAT, size=index['size']))
-    return manifest, config, sources, (path, file_signature(path, path.stat()))
+    unmeasured = {}
+    for entry in manifest['files']:
+        if entry['sha256'] not in sizes:
+            unmeasured.setdefault(entry['sha256'], sources[entry['path']][0])
+    if unmeasured:
+        print(f'Measuring {len(unmeasured)} compressed files...', flush=True)
+        for sha, measured in zip(unmeasured, pool.map(measure_member, unmeasured.values())):
+            sizes[sha] = measured
+    files, members, offset = [], [], 0
+    for entry in manifest['files']:
+        stored, encoding = sizes[entry['sha256']]
+        path, signature = sources[entry['path']]
+        files.append(dict(entry, offset=offset, stored=stored, encoding=encoding))
+        members.append((offset, stored, encoding, path, signature))
+        offset += stored
+    bundle = Bundle(members)
+    manifest = dict(manifest, files=files, bundle=dict(format=BUNDLE_FORMAT, size=bundle.size))
+    return manifest, config, sources, bundle
 
 
-def catalogs(data, config_path, local_data, cache_path, bundle_directory=None):
+class Profile:
+    def __init__(self, manifest, config, sources, bundle):
+        self.manifest = manifest
+        self.manifest_json = json.dumps(manifest).encode()
+        self.config = config
+        self.sources = sources
+        self.bundle = bundle
+
+
+def catalogs(data, config_path, local_data, cache_path, sizes_path, pool):
     cache = json.loads(cache_path.read_text()) if cache_path.exists() else {}
     vanilla_lines = [('content', name) for name in VANILLA[:3]] + [('fallback-archive', name) for name in VANILLA[3:]]
     for name in VANILLA:
         if not (data / name).is_file():
             raise ValueError(f'Missing vanilla file: {name}')
     vanilla = profile_catalog([data], vanilla_lines, cache)
-    # Persist hashes before the (slow, first-run) packaging step.
     save_cache(cache, cache_path)
-    if bundle_directory:
-        vanilla = with_bundle('vanilla', vanilla, bundle_directory)
-    else:
-        vanilla = (*vanilla, None)
     values = read_config(config_path)
     roots = []
     for key, value in values:
@@ -158,9 +237,17 @@ def catalogs(data, config_path, local_data, cache_path, bundle_directory=None):
         roots.append(local_data)
     lines = [(key, value) for key, value in values
              if key in ('content', 'groundcover', 'fallback-archive', 'fallback', 'encoding')]
-    modded = (*profile_catalog(roots, lines, cache), None)
+    modded = profile_catalog(roots, lines, cache)
     save_cache(cache, cache_path)
-    return {'vanilla': vanilla, 'modded': modded}
+
+    stored = json.loads(sizes_path.read_text()) if sizes_path.exists() else {}
+    sizes = stored.get('members', {}) if stored.get('format') == SIZES_FORMAT else {}
+    profiles = {name: Profile(*with_bundle(catalog, sizes, pool))
+                for name, catalog in (('vanilla', vanilla), ('modded', modded))}
+    # Keep only the sizes of current files, so the cache does not grow with every edit.
+    current = {entry['sha256'] for profile in profiles.values() for entry in profile.manifest['files']}
+    save_cache(dict(format=SIZES_FORMAT, members={sha: sizes[sha] for sha in current}), sizes_path)
+    return profiles
 
 
 def save_cache(cache, cache_path):
@@ -170,13 +257,39 @@ def save_cache(cache, cache_path):
     temporary.replace(cache_path)
 
 
-def handler(profiles):
-    profile_list = json.dumps(dict(version=1, profiles=[
-        dict(id=key, name=key.title(), files=len(value[0]['files']),
-             size=sum(entry['size'] for entry in value[0]['files']),
-             **(dict(download=value[0]['bundle']['size']) if value[3] else {}))
-        for key, value in profiles.items()])).encode()
+class Catalog:
+    """The published profiles, rebuilt when the source content or configuration changes."""
 
+    def __init__(self, build):
+        self._build = build
+        self._lock = threading.Lock()
+        self._set(build())
+
+    def _set(self, profiles):
+        listing = json.dumps(dict(version=1, profiles=[
+            dict(id=key, name=key.title(), files=len(profile.manifest['files']),
+                 size=sum(entry['size'] for entry in profile.manifest['files']),
+                 revision=profile.manifest['revision'], download=profile.bundle.size)
+            for key, profile in profiles.items()])).encode()
+        with self._lock:
+            self._profiles, self._listing = profiles, listing
+
+    def current(self):
+        with self._lock:
+            return self._profiles, self._listing
+
+    def refresh(self):
+        """Rebuilds the profiles; returns the names of those whose revision changed."""
+        profiles = self._build()
+        previous, _ = self.current()
+        changed = [name for name, profile in profiles.items()
+                   if name not in previous or previous[name].manifest['revision'] != profile.manifest['revision']]
+        if changed:
+            self._set(profiles)
+        return changed
+
+
+def handler(catalog, pool):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
         def log_message(self, format, *args):
@@ -194,83 +307,106 @@ def handler(profiles):
             self.serve(head=False)
 
         def serve(self, head):
+            profiles, listing = catalog.current()
             route = unquote(urlsplit(self.path).path)
             if route == '/profiles.json':
-                self.send_response(200)
-                self.send_header('Content-Type', 'application/json')
-                self.send_header('Content-Length', str(len(profile_list)))
-                self.end_headers()
-                if not head:
-                    self.wfile.write(profile_list)
+                self.send_bytes(listing, 'application/json', head)
                 return
             parts = route.split('/', 3)
             if len(parts) != 4 or parts[1] != 'profiles' or parts[2] not in profiles:
                 self.send_error(404)
                 return
-            manifest, config, sources, bundle = profiles[parts[2]]
+            profile = profiles[parts[2]]
             route = '/' + parts[3]
-            if route in ('/manifest.json', '/openmw.cfg'):
-                data = json.dumps(manifest).encode() if route == '/manifest.json' else config
-                self.send_response(200)
-                self.send_header('Content-Type', 'application/json' if route == '/manifest.json' else 'text/plain')
-                self.send_header('Content-Length', str(len(data)))
-                self.send_header('Cache-Control', 'no-store')
-                self.end_headers()
-                if not head:
-                    self.wfile.write(data)
-                return
-            if route == '/bundle' and bundle:
-                self.send_file(*bundle, head)
-                return
-            relative = route.removeprefix('/files/') if route.startswith('/files/') else ''
-            if relative not in sources:
+            if route == '/manifest.json':
+                self.send_bytes(profile.manifest_json, 'application/json', head)
+            elif route == '/openmw.cfg':
+                self.send_bytes(profile.config, 'text/plain', head)
+            elif route == '/bundle':
+                self.send_bundle(profile.bundle, head)
+            elif route.startswith('/files/') and route.removeprefix('/files/') in profile.sources:
+                self.send_file(*profile.sources[route.removeprefix('/files/')], head)
+            else:
                 self.send_error(404)
+
+        def send_bytes(self, data, content_type, head):
+            self.send_response(200)
+            self.send_header('Content-Type', content_type)
+            self.send_header('Content-Length', str(len(data)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            if not head:
+                self.wfile.write(data)
+
+        def byte_range(self, size):
+            """(start, end, partial) for the request, or None after sending 416."""
+            byte_range = self.headers.get('Range')
+            if not byte_range:
+                return 0, size - 1, False
+            match = re.fullmatch(r'bytes=(\d+)-(\d*)', byte_range)
+            start = int(match[1]) if match else size
+            end = min(int(match[2]) if match and match[2] else size - 1, size - 1)
+            if start > end or start >= size:
+                self.send_error(416)
+                return None
+            return start, end, True
+
+        def send_headers(self, start, end, size, partial):
+            self.send_response(206 if partial else 200)
+            self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('Accept-Ranges', 'bytes')
+            self.send_header('Content-Length', str(max(0, end - start + 1)))
+            if partial:
+                self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
+            self.end_headers()
+
+        def send_bundle(self, bundle, head):
+            requested = self.byte_range(bundle.size)
+            if requested is None:
                 return
-            self.send_file(*sources[relative], head)
+            start, end, partial = requested
+            self.send_headers(start, end, bundle.size, partial)
+            if head or end < start:
+                return
+            try:
+                bundle.stream(start, end, self.wfile.write, pool)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            except ContentChanged:
+                # The response is under way; dropping the connection makes the client retry with the new manifest.
+                print('Content changed during a bundle download; closing the connection.', flush=True)
+                self.close_connection = True
+                self.connection.shutdown(socket.SHUT_RDWR)
 
         def send_file(self, path, signature, head):
             try:
                 source = path.open('rb')
             except OSError:
-                self.send_error(409, 'Content changed; restart server')
+                self.send_error(409, 'Content changed; retry with the new manifest')
                 return
             with source:
                 stat = os.fstat(source.fileno())
                 if file_signature(path, stat) != signature:
-                    self.send_error(409, 'Content changed; restart server')
+                    self.send_error(409, 'Content changed; retry with the new manifest')
                     return
-                start, end = 0, stat.st_size - 1
-                byte_range = self.headers.get('Range')
-                if byte_range:
-                    import re
-                    match = re.fullmatch(r'bytes=(\d+)-(\d*)', byte_range)
-                    if not match:
-                        self.send_error(416)
-                        return
-                    start = int(match[1])
-                    end = min(int(match[2]) if match[2] else end, end)
-                    if start > end or start >= stat.st_size:
-                        self.send_error(416)
-                        return
-                self.send_response(206 if byte_range else 200)
-                self.send_header('Content-Type', 'application/octet-stream')
-                self.send_header('Accept-Ranges', 'bytes')
-                self.send_header('Content-Length', str(max(0, end - start + 1)))
-                if byte_range:
-                    self.send_header('Content-Range', f'bytes {start}-{end}/{stat.st_size}')
-                self.end_headers()
-                if not head:
-                    source.seek(start)
-                    remaining = end - start + 1
-                    try:
-                        while remaining > 0:
-                            block = source.read(min(1024 * 1024, remaining))
-                            if not block:
-                                break
-                            self.wfile.write(block)
-                            remaining -= len(block)
-                    except (BrokenPipeError, ConnectionResetError):
-                        pass
+                requested = self.byte_range(stat.st_size)
+                if requested is None:
+                    return
+                start, end, partial = requested
+                self.send_headers(start, end, stat.st_size, partial)
+                if head:
+                    return
+                source.seek(start)
+                remaining = end - start + 1
+                try:
+                    while remaining > 0:
+                        block = source.read(min(CHUNK, remaining))
+                        if not block:
+                            break
+                        self.wfile.write(block)
+                        remaining -= len(block)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
     return Handler
 
 
@@ -284,11 +420,31 @@ def main():
     parser.add_argument('--port', type=int, default=8765)
     parser.add_argument('--name', default='OpenMW Content')
     parser.add_argument('--no-bonjour', action='store_true')
+    parser.add_argument('--rescan', type=float, default=120,
+                        help='Seconds between checks for changed content or configuration (0 disables)')
     args = parser.parse_args()
     args.state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # Bundles used to be stored here; they are now generated while they are downloaded.
+    shutil.rmtree(args.state / 'bundles', ignore_errors=True)
+    pool = ThreadPoolExecutor(max_workers=os.cpu_count() or 4)
     print('Indexing Vanilla and Modded profiles...', flush=True)
-    profiles = catalogs(args.data, args.config, args.local_data, args.state / 'hashes.json', args.state / 'bundles')
-    server = ThreadingHTTPServer((args.bind, args.port), handler(profiles))
+    catalog = Catalog(lambda: catalogs(args.data, args.config, args.local_data, args.state / 'hashes.json',
+                                       args.state / 'bundle-sizes.json', pool))
+    for name, profile in catalog.current()[0].items():
+        print(f'{name.title()}: {len(profile.manifest["files"])} files, revision {profile.manifest["revision"][:12]}',
+              flush=True)
+    if args.rescan > 0:
+        def rescan():
+            while True:
+                time.sleep(args.rescan)
+                try:
+                    for name in catalog.refresh():
+                        revision = catalog.current()[0][name].manifest['revision']
+                        print(f'{name.title()} changed; now revision {revision[:12]}', flush=True)
+                except Exception as error:  # Keep serving the last good catalog.
+                    print(f'Rescan failed: {error}', flush=True)
+        threading.Thread(target=rescan, daemon=True).start()
+    server = ThreadingHTTPServer((args.bind, args.port), handler(catalog, pool))
     server.daemon_threads = True
     advertisement = None
     if not args.no_bonjour:
