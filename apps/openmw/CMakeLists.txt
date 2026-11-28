@@ -167,6 +167,21 @@ if(BUILD_OPENMW)
         )
         target_link_libraries(openmw SDL2::SDL2main "-framework UIKit" compression)
         target_link_options(openmw PRIVATE "LINKER:-headerpad_max_install_names")
+        # Compile the app icon into Assets.car; Info.plist.in declares the matching CFBundleIcons.
+        if(CMAKE_OSX_SYSROOT MATCHES "iphonesimulator")
+            set(OPENMW_IOS_ACTOOL_PLATFORM "iphonesimulator")
+        else()
+            set(OPENMW_IOS_ACTOOL_PLATFORM "iphoneos")
+        endif()
+        add_custom_command(TARGET openmw POST_BUILD
+            COMMAND xcrun actool --compile "$<TARGET_BUNDLE_DIR:openmw>"
+                --platform ${OPENMW_IOS_ACTOOL_PLATFORM}
+                --minimum-deployment-target ${CMAKE_OSX_DEPLOYMENT_TARGET}
+                --app-icon AppIcon --target-device iphone --target-device ipad
+                --output-partial-info-plist "${CMAKE_CURRENT_BINARY_DIR}/ios-assets-info.plist"
+                --output-format human-readable-text --errors --warnings
+                "${OpenMW_SOURCE_DIR}/files/ios/Assets.xcassets"
+            VERBATIM)
         set_target_properties(openmw PROPERTIES BUILD_WITH_INSTALL_RPATH ON
             INSTALL_RPATH "@executable_path/Frameworks")
     else()
