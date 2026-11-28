@@ -86,7 +86,8 @@ option(PRECOMPILE_HEADERS_WITH_MSVC "Precompile most common used headers with MS
 
 set(OpenGL_GL_PREFERENCE LEGACY)  # Use LEGACY as we use GL2; GLNVD is for GL3 and up.
 
-if (BUILD_LAUNCHER OR BUILD_OPENCS OR BUILD_WIZARD OR BUILD_OPENCS_TESTS)
+# The macOS launcher is a SwiftUI application.
+if ((BUILD_LAUNCHER AND NOT APPLE) OR BUILD_OPENCS OR BUILD_WIZARD OR BUILD_OPENCS_TESTS)
     set(USE_QT TRUE)
 else()
     set(USE_QT FALSE)

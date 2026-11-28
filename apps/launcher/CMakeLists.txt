@@ -1,3 +1,9 @@
+if (APPLE)
+    # macOS uses the SwiftUI launcher in macos/ instead of the Qt one.
+    add_subdirectory(macos)
+    return()
+endif ()
+
 set(LAUNCHER
     datafilespage.cpp
     graphicspage.cpp
