@@ -75,6 +75,69 @@ def cfg_path(path):
     return '"' + str(path).replace("&", "&&").replace('"', '&"') + '"'
 
 
+# Keys copied from the user's openmw.cfg for the modded profile, in their order. Options such as skip-menu, start or
+# config includes are left out, and data-local is replaced with a temporary folder.
+MODDED_KEYS = {"data", "content", "fallback", "fallback-archive", "groundcover", "encoding"}
+
+
+def default_user_config():
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Preferences" / "openmw"
+    if sys.platform == "win32":
+        return Path(os.environ.get("USERPROFILE", Path.home())) / "Documents" / "My Games" / "OpenMW"
+    return Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "openmw"
+
+
+def default_data_local():
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "openmw" / "data"
+    if sys.platform == "win32":
+        return default_user_config() / "data"
+    return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "openmw" / "data"
+
+
+def modded_cfg_lines(user_config):
+    lines = []
+    for line in (user_config / "openmw.cfg").read_text(errors="replace").splitlines():
+        key = line.split("=", 1)[0].strip()
+        if "=" in line and not line.lstrip().startswith("#") and key in MODDED_KEYS:
+            lines.append(line.strip())
+    if not any(line.startswith("content=") for line in lines):
+        raise SystemExit(f"No content files in {user_config / 'openmw.cfg'}")
+    return lines
+
+
+def merge_settings(base, overrides):
+    """Sets the overrides in settings.cfg text, keeping everything else in it."""
+    pending = {section: dict(values) for section, values in overrides.items()}
+    output = []
+    section = None
+
+    def flush(current):
+        for key, value in pending.pop(current, {}).items():
+            output.append(f"{key} = {value}")
+
+    for line in base.splitlines():
+        header = re.fullmatch(r"\s*\[(.+)\]\s*", line)
+        if header:
+            flush(section)
+            section = header.group(1)
+            output.append(line)
+            continue
+        match = re.fullmatch(r"\s*([^#=][^=]*?)\s*=.*", line)
+        if match and section in pending and match.group(1) in pending[section]:
+            key = match.group(1)
+            output.append(f"{key} = {pending[section].pop(key)}")
+            continue
+        output.append(line)
+    flush(section)
+    for name in list(pending):
+        if pending[name]:
+            output += ["", f"[{name}]"]
+            flush(name)
+    return "\n".join(output) + "\n"
+
+
 def write_profile(profile, data_dir, args):
     config_dir = profile / "config"
     mod_dir = profile / "mod"
@@ -89,14 +152,18 @@ def write_profile(profile, data_dir, args):
         "replace=content",
         "replace=fallback-archive",
         "replace=groundcover",
-        # The app bundle's openmw.cfg points data-local at the user's real data folder.
+        # The app bundle's openmw.cfg points data-local at the user's real data folder. The modded profile reads the
+        # mods saved there, the vanilla profile gets an empty folder.
         "replace=data-local",
-        f"data-local={cfg_path(data_local)}",
-        f"data={cfg_path(data_dir)}",
-        f"data={cfg_path(mod_dir)}",
+        f"data-local={cfg_path(args.data_local if args.profile == 'modded' else data_local)}",
     ]
-    lines += [f"fallback-archive={name}" for name in ARCHIVES]
-    lines += [f"content={name}" for name in CONTENT_FILES]
+    if args.profile == "modded":
+        lines += modded_cfg_lines(args.user_config)
+    else:
+        lines.append(f"data={cfg_path(data_dir)}")
+        lines += [f"fallback-archive={name}" for name in ARCHIVES]
+        lines += [f"content={name}" for name in CONTENT_FILES]
+    lines.append(f"data={cfg_path(mod_dir)}")
     lines.append("content=benchmark.omwscripts")
     (config_dir / "openmw.cfg").write_text("\n".join(lines) + "\n")
 
@@ -111,6 +178,9 @@ def write_profile(profile, data_dir, args):
             "vsync mode": 0,
             "framerate limit": 0,
         },
+        "Camera": {"viewing distance": args.view_distance},
+        # Distant terrain and object paging draw what lies beyond the active cells.
+        "Terrain": {"distant terrain": "true", "object paging": "true"},
     }
     for override in args.setting:
         match = re.fullmatch(r"([^:]+):([^=]+)=(.*)", override)
@@ -118,17 +188,18 @@ def write_profile(profile, data_dir, args):
             raise SystemExit(f"Expected Section:key=value, got {override!r}")
         section, key, value = (part.strip() for part in match.groups())
         settings.setdefault(section, {})[key] = value
-    text = []
-    for section, values in settings.items():
-        text.append(f"[{section}]")
-        text += [f"{key} = {value}" for key, value in values.items()]
-        text.append("")
-    (config_dir / "settings.cfg").write_text("\n".join(text))
+
+    base = ""
+    if args.profile == "modded":
+        user_settings = args.user_config / "settings.cfg"
+        if user_settings.is_file():
+            base = user_settings.read_text(errors="replace")
+    (config_dir / "settings.cfg").write_text(merge_settings(base, settings))
     return settings
 
 
 def parse_log(text):
-    records = {"meta": None, "scenarios": [], "results": [], "errors": [], "done": None}
+    records = {"meta": None, "scenarios": [], "results": [], "errors": [], "skipped": [], "done": None}
     frames = {}
     log_info = {"version": None, "renderer": [], "data_directories": [], "content_files": []}
     for line in text.splitlines():
@@ -164,6 +235,8 @@ def parse_log(text):
             records["results"].append(data)
         elif kind == "error":
             records["errors"].append(data)
+        elif kind == "skipped":
+            records["skipped"].append(data)
         elif kind == "done":
             records["done"] = data
 
@@ -267,6 +340,8 @@ def build_results(args, binary, settings, records, frames, log_info, profile, ex
             "chip": machine_chip(),
         },
         "settings": settings,
+        "profile": args.profile,
+        "user_config": str(args.user_config) if args.profile == "modded" else None,
         "config": {
             "repeats": args.repeats,
             "warmup": args.warmup,
@@ -276,6 +351,7 @@ def build_results(args, binary, settings, records, frames, log_info, profile, ex
         "engine": log_info,
         "lua": records["meta"],
         "errors": records["errors"],
+        "skipped": records["skipped"],
         "exit": exit_info,
         "profile": str(profile) if args.keep_profile else None,
         "scenarios": scenarios,
@@ -295,10 +371,19 @@ def machine_chip():
 
 def run_benchmark(args):
     binary = find_binary(args.openmw)
-    data_dir = Path(args.data).expanduser().resolve()
-    missing = [name for name in CONTENT_FILES + ARCHIVES if not (data_dir / name).is_file()]
-    if missing:
-        raise SystemExit(f"{data_dir} is missing {', '.join(missing)}")
+    data_dir = None
+    if args.profile == "modded":
+        args.user_config = Path(args.user_config).expanduser().resolve()
+        args.data_local = Path(args.data_local).expanduser().resolve()
+        if not (args.user_config / "openmw.cfg").is_file():
+            raise SystemExit(f"No openmw.cfg in {args.user_config}")
+    else:
+        if not args.data:
+            raise SystemExit("--data or OPENMW_BENCHMARK_DATA is required for the vanilla profile")
+        data_dir = Path(args.data).expanduser().resolve()
+        missing = [name for name in CONTENT_FILES + ARCHIVES if not (data_dir / name).is_file()]
+        if missing:
+            raise SystemExit(f"{data_dir} is missing {', '.join(missing)}")
     unknown = [name for name in args.scenario if name not in scenario_names()]
     if unknown:
         raise SystemExit(f"Unknown scenarios: {', '.join(unknown)}. Run 'list' to see them.")
@@ -312,14 +397,17 @@ def run_benchmark(args):
         settings = write_profile(profile, data_dir, args)
         env = dict(os.environ)
         env.pop("OPENMW_CONSOLE_DIR", None)
+        if args.console:
+            Path(args.console).mkdir(parents=True, exist_ok=True)
+            env["OPENMW_CONSOLE_DIR"] = str(Path(args.console).resolve())
         if args.osg_stats:
             env["OPENMW_OSG_STATS_FILE"] = str(Path(args.osg_stats).expanduser().resolve())
         command = [
             str(binary),
             "--config", str(profile / "config"),
             "--user-data", str(profile / "user-data"),
+            # Without --new-game, a skipped menu starts a new game without character creation.
             "--skip-menu",
-            "--new-game",
             "--start", args.start_cell,
             "--no-sound",
         ]
@@ -387,6 +475,8 @@ def run_benchmark(args):
         modes = {run.get("ui_mode") for run in entry["runs"]} - {None}
         if modes:
             print(f"Warning: {name} measured with a menu open: {', '.join(sorted(modes))}", file=sys.stderr)
+    for skipped in results["skipped"]:
+        print(f"Skipped {skipped['name']}: needs {', '.join(skipped['missing'])}", file=sys.stderr)
     for error in results["errors"]:
         print(f"Error: {error.get('message')}", file=sys.stderr)
     if not results["complete"]:
@@ -488,7 +578,24 @@ def main():
     run.add_argument(
         "--data",
         default=os.environ.get("OPENMW_BENCHMARK_DATA"),
-        help="the vanilla 'Data Files' folder (default: $OPENMW_BENCHMARK_DATA)",
+        help="the vanilla 'Data Files' folder for the vanilla profile (default: $OPENMW_BENCHMARK_DATA)",
+    )
+    run.add_argument(
+        "--profile",
+        choices=["vanilla", "modded"],
+        default="vanilla",
+        help="vanilla: Morrowind, Tribunal and Bloodmoon only. modded: the data folders, content files and "
+        "settings.cfg of --user-config, which are copied and not changed (default: vanilla)",
+    )
+    run.add_argument(
+        "--user-config",
+        default=str(default_user_config()),
+        help=f"OpenMW configuration folder for the modded profile (default: {default_user_config()})",
+    )
+    run.add_argument(
+        "--data-local",
+        default=str(default_data_local()),
+        help=f"data-local folder for the modded profile, only read (default: {default_data_local()})",
     )
     run.add_argument("--label", required=True, help="name of this build in the results")
     run.add_argument("--out", help="results file (default: benchmark-results/LABEL.json)")
@@ -515,7 +622,14 @@ def main():
         default=15,
         help="seconds before the first scenario, so that macOS notifications such as Game Mode are gone (default: 15)",
     )
+    run.add_argument(
+        "--view-distance",
+        type=float,
+        default=163840,
+        help="viewing distance in game units, with distant terrain and object paging on (default: 163840, 20 cells)",
+    )
     run.add_argument("--timeout", type=float, help="seconds before the game is stopped")
+    run.add_argument("--console", help="folder for the external console (scripts/openmw-console.py) during the run")
     run.add_argument("--osg-stats", help="also write OpenMW's OPENMW_OSG_STATS_FILE statistics to this file")
     run.add_argument("--keep-profile", action="store_true", help="keep the temporary profile and its logs")
 
@@ -536,8 +650,6 @@ def main():
         return 0
     if args.command == "compare":
         return compare(args)
-    if not args.data:
-        parser.error("--data or OPENMW_BENCHMARK_DATA is required")
     return run_benchmark(args)
 
 

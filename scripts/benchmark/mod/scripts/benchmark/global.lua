@@ -42,14 +42,25 @@ local function buildQueue()
     end
     local result = {}
     for _, scenario in ipairs(selected) do
+        local missing = {}
+        for _, file in ipairs(scenario.requires or {}) do
+            if not core.contentFiles.has(file) then
+                table.insert(missing, file)
+            end
+        end
+        if #missing > 0 then
+            report.record('skipped', { name = scenario.name, missing = missing })
+            goto continue
+        end
         for run = 1, config.repeats do
             table.insert(result, { scenario = scenario, run = run })
         end
+        ::continue::
     end
     return result
 end
 
-local function resolveExterior(names)
+local function resolveExterior(names, offset)
     local wanted = {}
     for _, name in ipairs(names) do
         wanted[name] = true
@@ -66,8 +77,15 @@ local function resolveExterior(names)
         error('No exterior cell named ' .. table.concat(names, ', '))
     end
     local x, y = sumX / count * cellSize, sumY / count * cellSize
+    if offset then
+        x, y = x + offset[1], y + offset[2]
+    end
     local cell = world.getExteriorCell(math.floor(x / cellSize), math.floor(y / cellSize))
     local z = core.land.getHeightAt(util.vector3(x, y, 0), cell)
+    -- Keep the camera above the water where the anchor is on the sea floor.
+    if cell.waterLevel and z < cell.waterLevel then
+        z = cell.waterLevel
+    end
     return { cell = cell, position = util.vector3(x, y, z), cellCount = count }
 end
 
@@ -89,7 +107,7 @@ end
 
 local function resolve(scenario)
     if scenario.place.exterior then
-        return resolveExterior(scenario.place.exterior)
+        return resolveExterior(scenario.place.exterior, scenario.place.offset)
     end
     return resolveInterior(scenario.place.interior)
 end
@@ -222,8 +240,6 @@ local function onUpdate()
     })
     -- Keep the sun and the sky where the scenario puts them.
     world.setGameTimeScale(0)
-    -- Skip the rest of character creation, which a new game starts with.
-    world.mwscript.getGlobalVariables(world.players[1]).chargenstate = -1
     startNext()
 end
 

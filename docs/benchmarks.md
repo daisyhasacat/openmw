@@ -35,19 +35,32 @@ Useful options for `run`:
   path.
 - `--setting 'Section:key=value'`, repeatable, adds a setting, for example `--setting 'Shadows:enable shadows=true'`.
 - `--keep-profile` keeps the temporary profile with its `openmw.log`.
+- `--console DIR` enables the external console (`scripts/openmw-console.py`) during the run.
 - `--osg-stats FILE` also sets `OPENMW_OSG_STATS_FILE`. On upstream this records per-frame engine and GPU timings;
   the Metal build only writes resource counts there.
 
 A full run of all scenarios with three repeats takes about 17 minutes.
 
+## Profiles
+
+- `--profile vanilla` (the default) uses only the vanilla `Data Files` folder from `--data`.
+- `--profile modded` uses the data folders, content files, fallback values and `settings.cfg` from your OpenMW
+  configuration folder (`--user-config`, by default the platform's usual one), and reads mods saved in your
+  `data-local` folder (`--data-local`). They are copied into the temporary profile; the originals are not changed.
+
+Scenarios that need content the profile does not load, such as the Tamriel Rebuilt ones, are skipped and listed as
+skipped.
+
 ## Profile and settings
 
 The profile follows the isolated vanilla test profile in `AGENTS.md`: a temporary `--config` and `--user-data`, only
 the vanilla data folder plus the benchmark mod, and the three vanilla content files. The game starts a new game in
-Balmora with `--skip-menu --new-game --no-sound`; the mod skips character creation.
+Balmora with `--skip-menu --no-sound`, which skips character creation.
 
-Both builds get the same `settings.cfg`: vsync off, no frame rate limit, and borderless fullscreen at the desktop
-resolution. Everything else is the default, which is the same in both builds. On macOS, a windowed Metal app is held
+Both builds get the same `settings.cfg`: vsync off, no frame rate limit, borderless fullscreen at the desktop
+resolution, and a viewing distance of 163840 units (20 cells, `--view-distance`) with distant terrain and object
+paging. Everything else is the default, which is the same in both builds, or with the modded profile your own
+settings. On macOS, a windowed Metal app is held
 to the display's refresh rate even with vsync off, because the window server composites its frames, while OpenGL is
 not held back; `--windowed` with `--resolution` runs in a window anyway. Other windows or notifications over the game,
 including macOS's Game Mode notification and screen captures, have the same effect while they are shown, so the first
@@ -78,6 +91,7 @@ the player arrives in the region, so it applies without a transition.
 | `mages_guild_interior` | interior with sixty lights |
 | `high_fane_interior` | large interior |
 | `mournhold_bazaar` | quasi-exterior with sky and NPCs |
+| `old_ebonheart_orbit`, `_street`, `_flyover`, `_night` | Tamriel Rebuilt's Old Ebonheart; needs `TR_Mainland.esm` |
 
 Camera paths are `orbit` (circles the anchor, looking at it), `pan` (turns in place) and `line` (flies between two
 offsets). To add a scenario, add an entry to the table; the other fields are described at the top of the file.

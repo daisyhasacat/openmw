@@ -22,8 +22,6 @@ local function prepare()
     camera.setMode(camera.MODE.Static, true)
     camera.showCrosshair(false)
     if I.UI then
-        -- Close the character creation dialog a new game opens with.
-        I.UI.setMode()
         I.UI.setHudVisibility(false)
     end
     local switches = types.Player.CONTROL_SWITCH
