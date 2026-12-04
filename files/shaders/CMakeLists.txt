@@ -92,7 +92,9 @@ set(SHADER_FILES
 
 copy_all_resource_files(${CMAKE_CURRENT_SOURCE_DIR} ${OPENMW_RESOURCES_ROOT} ${DDIRRELATIVE} "${SHADER_FILES}")
 
-if (OPENMW_RENDERER_METAL)
+# On Apple, each app bundle adds this directory for its own resources. Only the game renders with Metal, and its
+# bundle is the first to add it.
+if (OPENMW_RENDERER_METAL AND NOT TARGET metal-shaders)
     # Precompile the Metal shaders into one library that the renderer loads at startup.
     # These are host tools; select the shader target explicitly for cross-compilation.
     execute_process(COMMAND xcrun -sdk macosx --find metal
