@@ -11,6 +11,7 @@ Fork-specific code:
 - `OPENMW_RENDERER_METAL` guards Metal-only code in shared components (for example `components/sceneutil/lightmanager.cpp`, `components/sdlutil/drawablesize.cpp`, `apps/openmw/engine.cpp`). The OpenGL branches must keep working for non-Apple builds.
 - World portals: `apps/openmw/mwrender/portal.*`, `components/sceneutil/portal*.hpp`, `apps/openmw/mwworld/worldimp.cpp` (portal contexts), `files/lua_examples/world_portals`. See `docs/seamless-portals.md`.
 - The external console: `apps/openmw/mwgui/console.cpp`, `scripts/openmw-console.py`, `docs/openmw-external-console.md`.
+- Benchmarks: `scripts/benchmark` (a Lua mod and `openmw-benchmark.py`), which run on this build and on vanilla upstream. See `docs/benchmarks.md`.
 
 ## Building
 

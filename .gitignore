@@ -90,3 +90,6 @@ venv/
 ## operating system files
 .DS_Store
 Thumbs.db
+
+## benchmark results
+/benchmark-results/

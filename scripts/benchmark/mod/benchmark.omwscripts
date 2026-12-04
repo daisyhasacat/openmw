@@ -1,0 +1,2 @@
+GLOBAL: scripts/benchmark/global.lua
+PLAYER: scripts/benchmark/player.lua
