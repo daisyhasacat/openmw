@@ -1,6 +1,7 @@
 #include "statemanagerimp.hpp"
 
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <sstream>
 
@@ -114,8 +115,17 @@ namespace
         temporaryPath += ".tmp";
         {
             std::ofstream filestream(temporaryPath, std::ios::binary);
+            if (filestream.fail())
+                throw std::runtime_error(std::format("Failed to open '{}' for writing: {}",
+                    Files::pathToUnicodeString(temporaryPath), std::generic_category().message(errno)));
             filestream << stream.rdbuf();
-            filestream.write(gameState.data(), static_cast<std::streamsize>(gameState.size()));
+            // MSVC copies a streambuf byte by byte, and one huge write can be slow on Windows, so write in chunks
+            constexpr std::size_t chunkSize = 256 * 1024;
+            for (std::size_t offset = 0; offset < gameState.size() && filestream; offset += chunkSize)
+            {
+                const std::string_view chunk = gameState.substr(offset, chunkSize);
+                filestream.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+            }
             filestream.close();
             if (filestream.fail())
             {
@@ -822,7 +832,7 @@ void MWState::StateManager::loadGame(const Character* character, const std::file
         {
             // Insert additional else if statements above to cover future releases
             static_assert(ESM::MinSupportedSaveGameFormatVersion <= ESM::OpenMW0_49MinSaveGameFormatVersion);
-            release = "OpenMW 0.52.0";
+            release = "OpenMW 0.53.0";
         }
         auto l10n = MWBase::Environment::get().getL10nManager()->getContext("OMWEngine");
         std::string error = l10n->formatMessage("LoadingRequiresOldVersionError", { "version" }, { release });

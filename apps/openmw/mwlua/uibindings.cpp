@@ -4,6 +4,8 @@
 #include <utility>
 #include <vector>
 
+#include <glm/vec2.hpp>
+
 #include <components/lua/util.hpp>
 #include <components/lua_ui/alignment.hpp>
 #include <components/lua_ui/content.hpp>
@@ -13,6 +15,7 @@
 #include <components/lua_ui/resources.hpp>
 #include <components/lua_ui/util.hpp>
 
+#include <components/misc/convert.hpp>
 #include <components/misc/finitevalues.hpp>
 #include <components/misc/strings/format.hpp>
 #include <components/resource/resourcesystem.hpp>
@@ -105,10 +108,13 @@ namespace MWLua
         };
         api["getCursorMode"] = []() { return MWBase::Environment::get().getInputManager()->getCursorMode(); };
         api["setCursorPosition"] = [luaManager = context.mLuaManager](const Misc::FiniteVec2f& position) {
-            luaManager->addAction(
-                [position] { MWBase::Environment::get().getInputManager()->setCursorPosition(position); });
+            luaManager->addAction([position = Misc::Convert::toOsg(glm::vec2(position))] {
+                MWBase::Environment::get().getInputManager()->setCursorPosition(position);
+            });
         };
-        api["getCursorPosition"] = []() { return MWBase::Environment::get().getInputManager()->getCursorPosition(); };
+        api["getCursorPosition"] = []() -> glm::vec2 {
+            return Misc::Convert::toGlm(MWBase::Environment::get().getInputManager()->getCursorPosition());
+        };
         api["setCursorVisible"] = [luaManager = context.mLuaManager](bool visible) {
             luaManager->addAction(
                 [visible] { MWBase::Environment::get().getWindowManager()->setCursorVisible(visible); });
@@ -168,7 +174,7 @@ namespace MWLua
 
         api["create"]
             = [luaManager = context.mLuaManager, menu](const sol::table& layout, sol::optional<sol::table> options) {
-                  auto element = LuaUi::Element::make(layout, menu, options);
+                  auto element = LuaUi::Element::make(layout, menu, options, luaManager->uiResourceManager());
                   luaManager->addAction([element] { element->create(); }, "Create UI");
                   return element;
               };
@@ -315,16 +321,17 @@ namespace MWLua
             if (data.mPath.empty())
                 throw std::logic_error("Invalid texture path");
             sol::object offset = LuaUtil::getFieldOrNil(options, "offset");
-            if (offset.is<osg::Vec2f>())
-                data.mOffset = offset.as<osg::Vec2f>();
+            if (offset.is<glm::vec2>())
+                data.mOffset = offset.as<glm::vec2>();
             sol::object size = LuaUtil::getFieldOrNil(options, "size");
-            if (size.is<osg::Vec2f>())
-                data.mSize = size.as<osg::Vec2f>();
+            if (size.is<glm::vec2>())
+                data.mSize = size.as<glm::vec2>();
             return luaManager->uiResourceManager()->registerTexture(std::move(data));
         };
 
         api["cursor"] = [luaManager = context.mLuaManager, menu](const sol::table& options) {
             LuaUi::CursorData data;
+            data.mName = options.get_or("name", std::string());
             sol::object path = LuaUtil::getFieldOrNil(options, "path");
             if (path.is<std::string>())
                 data.mPath = VFS::Path::Normalized(path.as<std::string>());
@@ -335,10 +342,10 @@ namespace MWLua
 
             sol::object size = LuaUtil::getFieldOrNil(options, "size");
             sol::object hotspot = LuaUtil::getFieldOrNil(options, "hotspot");
-            if (!size.is<osg::Vec2f>() || !hotspot.is<osg::Vec2f>())
+            if (!size.is<glm::vec2>() || !hotspot.is<glm::vec2>())
                 throw std::logic_error("Cursor size and hotspot must be vectors");
-            data.mSize = size.as<osg::Vec2f>();
-            data.mHotspot = hotspot.as<osg::Vec2f>();
+            data.mSize = size.as<glm::vec2>();
+            data.mHotspot = hotspot.as<glm::vec2>();
             data.mPersistent = menu;
 
             sol::optional<Misc::FiniteDouble> rotation = options.get<sol::optional<Misc::FiniteDouble>>("rotation");
@@ -351,35 +358,44 @@ namespace MWLua
             }
 
             auto integral = [](float value) { return std::isfinite(value) && std::floor(value) == value; };
-            if (!integral(data.mSize.x()) || !integral(data.mSize.y()) || !integral(data.mHotspot.x())
-                || !integral(data.mHotspot.y()) || data.mSize.x() <= 0 || data.mSize.y() <= 0 || data.mHotspot.x() < 0
-                || data.mHotspot.y() < 0 || data.mHotspot.x() >= data.mSize.x() || data.mHotspot.y() >= data.mSize.y())
+            if (!integral(data.mSize.x) || !integral(data.mSize.y) || !integral(data.mHotspot.x)
+                || !integral(data.mHotspot.y) || data.mSize.x <= 0 || data.mSize.y <= 0 || data.mHotspot.x < 0
+                || data.mHotspot.y < 0 || data.mHotspot.x >= data.mSize.x || data.mHotspot.y >= data.mSize.y)
                 throw std::logic_error("Invalid cursor size or hotspot");
-            if (data.mSize.x() > sMaxCursorSize || data.mSize.y() > sMaxCursorSize)
+            if (data.mSize.x > sMaxCursorSize || data.mSize.y > sMaxCursorSize)
                 throw std::logic_error("Cursor size cannot exceed 128 pixels");
 
             auto cursor = luaManager->uiResourceManager()->registerCursor(std::move(data));
             luaManager->addAction([cursor] {
-                MWBase::Environment::get().getWindowManager()->createLuaCursor(cursor->mName,
-                    std::string(cursor->mPath), static_cast<int>(cursor->mSize.x()),
-                    static_cast<int>(cursor->mSize.y()), static_cast<int>(cursor->mHotspot.x()),
-                    static_cast<int>(cursor->mHotspot.y()), -cursor->mRotation * 180.0 / std::numbers::pi);
+                MWBase::Environment::get().getWindowManager()->createLuaCursor(cursor->resourceName(),
+                    std::string(cursor->mPath), static_cast<int>(cursor->mSize.x), static_cast<int>(cursor->mSize.y),
+                    static_cast<int>(cursor->mHotspot.x), static_cast<int>(cursor->mHotspot.y),
+                    -cursor->mRotation * 180.0 / std::numbers::pi);
+                auto updateCursors = [](LuaUi::Element* element) {
+                    if (element->mRoot)
+                        element->mRoot->updateCursors();
+                };
+                LuaUi::Element::forEach(true, updateCursors);
+                LuaUi::Element::forEach(false, updateCursors);
+                LuaUi::WidgetExtension::refreshCursor();
             });
             return cursor;
         };
 
-        api["setCursor"] = [luaManager = context.mLuaManager](
-                               sol::optional<std::shared_ptr<LuaUi::CursorResource>> cursor) {
-            luaManager->addAction([cursor = std::move(cursor)] {
-                MWBase::Environment::get().getWindowManager()->setLuaCursorOverride(cursor ? (*cursor)->mName : "");
-            });
-        };
-        api["getCursor"] = [luaManager = context.mLuaManager, windowManager]() {
-            return luaManager->uiResourceManager()->findCursor(windowManager->getCurrentCursorName());
+        api["setCursor"]
+            = [luaManager = context.mLuaManager](sol::optional<std::shared_ptr<LuaUi::CursorResource>> cursor) {
+                  luaManager->addAction([cursor = std::move(cursor)] {
+                      MWBase::Environment::get().getWindowManager()->setLuaCursorOverride(
+                          cursor ? (*cursor)->resourceName() : "");
+                  });
+              };
+        api["getCursor"] = [luaManager = context.mLuaManager, windowManager, menu]() {
+            auto cursor = luaManager->uiResourceManager()->findCursor(windowManager->getCurrentCursorName());
+            return cursor && (!menu || cursor->mPersistent) ? std::move(cursor) : nullptr;
         };
 
         api["screenSize"] = []() {
-            return osg::Vec2f(
+            return glm::vec2(
                 static_cast<float>(Settings::video().mResolutionX), static_cast<float>(Settings::video().mResolutionY));
         };
 
@@ -463,9 +479,11 @@ namespace MWLua
                 = sol::readonly_property([](const LuaUi::TextureResource& resource) { return resource.mSize; });
 
             auto cursorResource = context.sol().new_usertype<LuaUi::CursorResource>("CursorResource");
-            cursorResource[sol::meta_function::to_string] = [](const LuaUi::CursorResource& resource) {
-                return "CursorResource[" + resource.mPath.value() + "]";
-            };
+            cursorResource[sol::meta_function::equal_to] = &LuaUi::CursorResource::operator==;
+            cursorResource[sol::meta_function::to_string]
+                = [](const LuaUi::CursorResource& resource) { return "CursorResource[" + resource.mName + "]"; };
+            cursorResource["name"] = sol::readonly_property(
+                [](const LuaUi::CursorResource& resource) -> std::string_view { return resource.mName; });
             cursorResource["path"] = sol::readonly_property(
                 [](const LuaUi::CursorResource& resource) -> std::string_view { return resource.mPath; });
             cursorResource["size"]

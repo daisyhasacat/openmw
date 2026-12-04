@@ -56,12 +56,16 @@ namespace MWRender
         Mask_Lighting = (1 << 19),
 
         Mask_Groundcover = (1 << 20),
-        Mask_Portal = (1 << 21), // excluded from RTT, picking, and shadow cameras
+
+        // Stand-in billboards for distant objects, drawn like statics but kept out of the shadow pass
+        Mask_Billboard = (1 << 21),
+
+        Mask_Portal = (1 << 22), // excluded from RTT, picking, and shadow cameras
     };
 
     // Defines masks to remove when using ToggleWorld command
     constexpr inline unsigned int sToggleWorldMask
-        = Mask_Actor | Mask_Terrain | Mask_Object | Mask_Static | Mask_Groundcover | Mask_Portal;
+        = Mask_Actor | Mask_Terrain | Mask_Object | Mask_Static | Mask_Groundcover | Mask_Billboard | Mask_Portal;
 
 }
 

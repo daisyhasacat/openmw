@@ -30,7 +30,7 @@ opencs_units (model/world
     )
 
 opencs_hdrs (model/world
-    columnimp disabletag idcollection collection info subcellcollection cell nestedtablewrapper record
+    columnimp disabletag idcollection collection info subcellcollection cell nestedtablewrapper record variantconversion
     )
 
 
@@ -70,7 +70,8 @@ opencs_units (view/world
     cellcreator pathgridcreator referenceablecreator startscriptcreator referencecreator scenesubview
     infocreator scriptedit dialoguesubview previewsubview regionmap dragrecordtable nestedtable
     dialoguespinbox recordbuttonbar tableeditidaction scripterrortable extendedcommandconfigurator
-    bodypartcreator landcreator tableheadermouseeventhandler
+    bodypartcreator landcreator tableheadermouseeventhandler objectswindowsubview refidtypeproxymodel
+    tablesubviewbase
     )
 
 opencs_units (view/world
@@ -81,7 +82,8 @@ opencs_units (view/world
 
 opencs_units (view/widget
     scenetoolbar scenetool scenetoolmode pushbutton scenetooltoggle scenetoolrun modebutton scenetoolvertexpaintbrush
-    scenetooltoggle2 scenetooltexturebrush scenetoolshapebrush completerpopup coloreditor colorpickerpopup droplineedit
+    scenetooltoggle2 scenetooltexturebrush scenetoolshapebrush scenetoollistpanel completerpopup coloreditor
+    colorpickerpopup droplineedit
     )
 
 opencs_units (view/render
@@ -250,18 +252,11 @@ if (WIN32)
 endif()
 
 if (NOT APPLE AND BUILD_OPENCS)
-    install(TARGETS openmw-cs ${runtime_dependency_arguments})
+    install(TARGETS openmw-cs RUNTIME_DEPENDENCY_SET openmw-dependencies)
     INSTALL(FILES "$<TARGET_FILE_DIR:openmw-cs>/defaults-cs.bin" DESTINATION "${CMAKE_INSTALL_SYSCONFDIR}")
 
     generate_deploy_script_for_qt_app(openmw-cs)
 endif()
-
-if (MSVC)
-    # Debug version needs increased number of sections beyond 2^16
-    if (CMAKE_CL_64)
-        set (CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} /bigobj")
-    endif (CMAKE_CL_64)
-endif (MSVC)
 
 if(APPLE AND BUILD_OPENCS)
     INSTALL(TARGETS openmw-cs BUNDLE DESTINATION "." COMPONENT Bundle)

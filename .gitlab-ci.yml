@@ -30,6 +30,9 @@ variables:
   ARTIFACT_COMPRESSION_LEVEL: "fast"
   CACHE_COMPRESSION_LEVEL: "fast"
   FF_TIMESTAMPS: "true"
+  OPENMW_DEBUGINFOD: OFF
+  UV_PYTHON: "3.14"
+  UV_PYTHON_PREFERENCE: only-managed
 
 .Ubuntu_Image:
   tags:
@@ -44,13 +47,10 @@ Ubuntu_GCC_preprocess:
     key: Ubuntu_GCC_preprocess.ubuntu_24.04.v2
     paths:
       - apt-cache/
-      - .cache/pip/
   stage: build
-  variables:
-    PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
   before_script:
     - CI/install_debian_deps.sh openmw-deps openmw-deps-dynamic gcc_preprocess
-    - pip3 install --user --break-system-packages click termtables
+    - CI/install_uv.sh
   script:
     - CI/ubuntu_gcc_preprocess.sh
   rules:
@@ -127,7 +127,7 @@ Almalinux_Generic:
     CCACHE_SIZE: 1G
   before_script:
     - dnf install -y epel-release
-    - dnf install -y git binutils gcc-toolset-13 ccache cmake unzip pkg-config p7zip p7zip-plugins pipx mesa-libGL-devel libxkbcommon-devel mesa-libEGL-devel fontconfig
+    - dnf install -y git binutils gcc-toolset-13 ccache cmake unzip pkg-config p7zip p7zip-plugins python3-pip mesa-libGL-devel libxkbcommon-devel mesa-libEGL-devel fontconfig
     - source /opt/rh/gcc-toolset-13/enable
     - ./CI/linux/before_install_for_vcpkg.sh
   script:
@@ -171,8 +171,7 @@ Almalinux_Generic:
           echo "Extracting '$package'..."
           tar -xf "$package" -C install
       done
-    - echo "set debuginfod enabled on" >> ~/.gdbinit
-    - export DEBUGINFOD_URLS="https://openmw-sym.rgw.ctrl-c.liu.se $DEBUGINFOD_URLS https://debuginfod.elfutils.org"
+    - export OPENMW_DEBUGINFOD=ON
     - CI/run_integration_tests.sh
   after_script:
     - |
@@ -190,21 +189,20 @@ Almalinux_Generic:
 Almalinux_Generic_Integration_Tests:
   extends: .base_Generic_Integration_Tests
   image: almalinux:9
-  before_script:
-    - dnf install -y python3-pip xorg-x11-server-Xvfb alsa-utils git-lfs openal-soft
-    - pip3 install --user numpy matplotlib termtables click
   variables:
-    PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+    OPENMW_INTEGRATION_TESTS_RANDOM_SEED: 1
+  before_script:
+    - dnf install -y xorg-x11-server-Xvfb alsa-utils git-lfs openal-soft
+    - CI/install_uv.sh
 
 Arch_Linux_Generic_Integration_Tests:
   extends: .base_Generic_Integration_Tests
   image: archlinux
+  variables:
+    OPENMW_INTEGRATION_TESTS_RANDOM_SEED: 2
   before_script:
-    - pacman --noconfirm -Sy python python-pip python-numpy python-matplotlib python-click xorg-server-xvfb alsa-utils git-lfs openal
-    - python -m venv --system-site-packages testvenv
-    - export PATH="$(pwd)/testvenv/bin:$PATH"
-    - hash -r
-    - pip install termtables
+    - pacman --noconfirm -Syu xorg-server-xvfb alsa-utils git-lfs openal
+    - CI/install_uv.sh
 
 PushToCoverityBranch:
   tags:
@@ -217,6 +215,8 @@ PushToCoverityBranch:
     - if: $CI_PROJECT_ID != "7107382"
       when: never
     - if: $CI_COMMIT_REF_NAME == "master"
+  variables:
+    GIT_DEPTH: "0"
   script:
     - git push $CI_REPOSITORY_URL HEAD:coverity
 
@@ -229,7 +229,7 @@ Coverity:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   cache:
-    key: Coverity.ubuntu_24.04.v2.$CI_COMMIT_REF_PROTECTED
+    key: Coverity.ubuntu_24.04.v3.$CI_COMMIT_REF_PROTECTED
     paths:
     - apt-cache/
     - ccache/
@@ -285,7 +285,7 @@ Coverity_Upload:
 Ubuntu_GCC:
   extends: .Ubuntu
   cache:
-    key: Ubuntu_GCC.ubuntu_24.04.v2.$CI_COMMIT_REF_PROTECTED
+    key: Ubuntu_GCC.ubuntu_24.04.v3.$CI_COMMIT_REF_PROTECTED
   before_script:
     - CI/install_debian_deps.sh gcc openmw-deps openmw-deps-dynamic
   variables:
@@ -299,7 +299,7 @@ Ubuntu_GCC:
 Ubuntu_GCC_asan:
   extends: Ubuntu_GCC
   cache:
-    key: Ubuntu_GCC_asan.ubuntu_24.04.v2.$CI_COMMIT_REF_PROTECTED
+    key: Ubuntu_GCC_asan.ubuntu_24.04.v3.$CI_COMMIT_REF_PROTECTED
   variables:
     CMAKE_BUILD_TYPE: Debug
     CMAKE_CXX_FLAGS_DEBUG: -g -O1 -fno-omit-frame-pointer -fsanitize=address -fsanitize=pointer-subtract -fsanitize=leak
@@ -322,7 +322,9 @@ Clang_Format:
   script:
     - CI/check_cmake_format.sh
     - CI/check_file_names.sh
+    - CI/check_bom.sh
     - CI/check_clang_format.sh
+  timeout: 15m
 
 Lupdate:
   extends: .Ubuntu_Image
@@ -337,6 +339,7 @@ Lupdate:
     - CI/install_debian_deps.sh openmw-qt-translations
   script:
     - CI/check_qt_translations.sh
+  timeout: 15m
 
 Teal:
   stage: checks
@@ -350,11 +353,12 @@ Teal:
     when: always
     paths:
       - teal_declarations
+  timeout: 15m
 
 Ubuntu_GCC_Debug:
   extends: .Ubuntu
   cache:
-    key: Ubuntu_GCC_Debug.ubuntu_24.04.v3.$CI_COMMIT_REF_PROTECTED
+    key: Ubuntu_GCC_Debug.ubuntu_24.04.v4.$CI_COMMIT_REF_PROTECTED
   before_script:
     - CI/install_debian_deps.sh gcc openmw-deps openmw-deps-dynamic
   variables:
@@ -370,7 +374,7 @@ Ubuntu_GCC_Debug:
 Ubuntu_GCC_tests:
   extends: Ubuntu_GCC
   cache:
-    key: Ubuntu_GCC_tests.ubuntu_24.04.v2.$CI_COMMIT_REF_PROTECTED
+    key: Ubuntu_GCC_tests.ubuntu_24.04.v3.$CI_COMMIT_REF_PROTECTED
   variables:
     CCACHE_SIZE: 1G
     BUILD_TESTS_ONLY: 1
@@ -384,7 +388,7 @@ Ubuntu_GCC_tests:
 .Ubuntu_GCC_tests_Debug:
   extends: Ubuntu_GCC
   cache:
-    key: Ubuntu_GCC_tests_Debug.ubuntu_24.04.v2.$CI_COMMIT_REF_PROTECTED
+    key: Ubuntu_GCC_tests_Debug.ubuntu_24.04.v3.$CI_COMMIT_REF_PROTECTED
   variables:
     CCACHE_SIZE: 1G
     BUILD_TESTS_ONLY: 1
@@ -400,7 +404,7 @@ Ubuntu_GCC_tests:
 Ubuntu_GCC_tests_asan:
   extends: Ubuntu_GCC
   cache:
-    key: Ubuntu_GCC_tests_asan.ubuntu_24.04.v2.$CI_COMMIT_REF_PROTECTED
+    key: Ubuntu_GCC_tests_asan.ubuntu_24.04.v3.$CI_COMMIT_REF_PROTECTED
   variables:
     CCACHE_SIZE: 1G
     BUILD_TESTS_ONLY: 1
@@ -423,7 +427,7 @@ Ubuntu_GCC_tests_asan:
 Ubuntu_GCC_tests_ubsan:
   extends: Ubuntu_GCC
   cache:
-    key: Ubuntu_GCC_tests_ubsan.ubuntu_24.04.v2.$CI_COMMIT_REF_PROTECTED
+    key: Ubuntu_GCC_tests_ubsan.ubuntu_24.04.v3.$CI_COMMIT_REF_PROTECTED
   variables:
     CCACHE_SIZE: 1G
     BUILD_TESTS_ONLY: 1
@@ -443,7 +447,7 @@ Ubuntu_GCC_tests_ubsan:
 .Ubuntu_GCC_tests_tsan:
   extends: Ubuntu_GCC
   cache:
-    key: Ubuntu_GCC_tests_tsan.ubuntu_24.04.v2.$CI_COMMIT_REF_PROTECTED
+    key: Ubuntu_GCC_tests_tsan.ubuntu_24.04.v3.$CI_COMMIT_REF_PROTECTED
   variables:
     CCACHE_SIZE: 1G
     BUILD_TESTS_ONLY: 1
@@ -484,36 +488,57 @@ Ubuntu_GCC_tests_coverage:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_PIPELINE_SOURCE == "push" && $CI_PROJECT_ID != "7107382"
 
-.Ubuntu_GCC_FetchContent_Static_Deps:
-  extends: Ubuntu_GCC
+Fedora_GCC_Ninja:
+  tags: [saas-linux-medium-amd64]
   rules:
     - if: $CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes:
-        - "**/CMakeLists.txt"
-        - "cmake/**/*"
-        - "CI/**/*"
-        - ".gitlab-ci.yml"
+  stage: build
+  image: fedora:45
   cache:
-    key: Ubuntu_GCC_FetchContent_Static_Deps.ubuntu_24.04.v2.$CI_COMMIT_REF_PROTECTED
+    key: Fedora_GCC_Ninja.v1.$CI_COMMIT_REF_PROTECTED
     paths:
-      - apt-cache/
       - ccache/
       - build/extern/fetched/
   before_script:
-    - CI/install_debian_deps.sh gcc openmw-deps openmw-deps-static
+    - dnf install -y -q --setopt=install_weak_deps=False
+        binutils gcc gcc-c++ ninja-build cmake ccache unzip git pkgconf-pkg-config ca-certificates
+        boost-devel freetype-devel SDL2-devel openal-soft-devel
+        libavcodec-free-devel libavformat-free-devel libavutil-free-devel
+        libswscale-free-devel libswresample-free-devel
+        qt6-qtbase-devel qt6-qttools-devel qt6-qtsvg qt6-qtsvg-devel
+        unshield-devel tinyxml-devel lz4-devel
+        libpng-devel libjpeg-turbo-devel luajit-devel
+        sqlite-devel libicu-devel yaml-cpp-devel
+        collada-dom-devel libGL-devel libX11-devel
+        libXcursor-devel libXft-devel libXext-devel libXrandr-devel libxkbcommon-devel libXinerama-devel
+        glm-devel
+  script:
+    - export CCACHE_DIR="`pwd`/ccache" && mkdir -pv "$CCACHE_DIR"
+    - ccache -z -M "${CCACHE_SIZE}"
+    - CI/before_script.linux.sh -C -G Ninja --build-bullet --build-osg --build-mygui --build-recastnavigation --system-glm
+    - cd build
+    - cmake --build . -- -j $(nproc)
+    - find . | grep '\.o$' | xargs rm -f
+    - cmake --install .
+    - ccache -svv
   variables:
-    CI_OPENMW_USE_STATIC_DEPS: 1
     CC: gcc
     CXX: g++
-    CXXFLAGS: -O0
+    CCACHE_SIZE: 3G
+    CMAKE_POLICY_VERSION_MINIMUM: 3.5
+    OPENMW_CXX_FLAGS: "-Werror -Wno-error=sfinae-incomplete -Wno-error=uninitialized -Wno-error=maybe-uninitialized"
   timeout: 3h
+  artifacts:
+    paths:
+      - "**/*.ninja_log"
+      - "**/CMakeCache.txt"
 
 Ubuntu_Clang:
   extends: .Ubuntu
   before_script:
     - CI/install_debian_deps.sh clang openmw-deps openmw-deps-dynamic
   cache:
-    key: Ubuntu_Clang.ubuntu_24.04.v3.$CI_COMMIT_REF_PROTECTED
+    key: Ubuntu_Clang.ubuntu_24.04.v4.$CI_COMMIT_REF_PROTECTED
   variables:
     CC: clang
     CXX: clang++
@@ -529,7 +554,7 @@ Ubuntu_Clang:
     - curl https://raw.githubusercontent.com/matus-chochlik/ctcache/e33c063ca6e52b48bcefbc45d46d8c150ffa81ca/src/ctcache/clang_tidy_cache.py -o /usr/local/bin/clang_tidy_cache.py
     - chmod 0775 /usr/local/bin/clang_tidy_cache.py
   cache:
-    key: Ubuntu_Clang_Tidy.ubuntu_24.04.v2.$CI_COMMIT_REF_PROTECTED
+    key: Ubuntu_Clang_Tidy.ubuntu_24.04.v3.$CI_COMMIT_REF_PROTECTED
     paths:
       - apt-cache/
       - ctcache/
@@ -601,7 +626,7 @@ Ubuntu_Clang_Tidy_other:
 Ubuntu_Clang_tests_Debug:
   extends: Ubuntu_Clang
   cache:
-    key: Ubuntu_Clang_tests_Debug.ubuntu_24.04.v2.$CI_COMMIT_REF_PROTECTED
+    key: Ubuntu_Clang_tests_Debug.ubuntu_24.04.v3.$CI_COMMIT_REF_PROTECTED
   variables:
     CCACHE_SIZE: 1G
     BUILD_TESTS_ONLY: 1
@@ -617,16 +642,14 @@ Ubuntu_Clang_tests_Debug:
   extends: .Ubuntu_Image
   stage: test
   variables:
-    PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
     EXAMPLE_SUITE_REVISION: a1ba6fc9d7315c2158ef4c60349fc4e71b7ca343
     ENABLE_DEBUG_ARCHIVES: 1
   cache:
     paths:
-      - .cache/pip
       - apt-cache/
   before_script:
     - CI/install_debian_deps.sh $OPENMW_DEPS
-    - pip3 install --user --break-system-packages numpy matplotlib termtables click
+    - CI/install_uv.sh
   script:
     - CI/run_integration_tests.sh
   after_script:
@@ -649,18 +672,20 @@ Ubuntu_Clang_integration_tests:
   needs:
     - Ubuntu_Clang
   cache:
-    key: Ubuntu_Clang_integration_tests.ubuntu_24.04.v4.$CI_COMMIT_REF_PROTECTED
+    key: Ubuntu_Clang_integration_tests.ubuntu_24.04.v5.$CI_COMMIT_REF_PROTECTED
   variables:
     OPENMW_DEPS: openmw-integration-tests
+    OPENMW_INTEGRATION_TESTS_RANDOM_SEED: 3
 
 Ubuntu_GCC_integration_tests_asan:
   extends: .Ubuntu_integration_tests_base
   needs:
     - Ubuntu_GCC_asan
   cache:
-    key: Ubuntu_GCC_integration_tests_asan.ubuntu_24.04.v3.$CI_COMMIT_REF_PROTECTED
+    key: Ubuntu_GCC_integration_tests_asan.ubuntu_24.04.v4.$CI_COMMIT_REF_PROTECTED
   variables:
     OPENMW_DEPS: openmw-integration-tests libasan
+    OPENMW_INTEGRATION_TESTS_RANDOM_SEED: 4
     ASAN_OPTIONS: halt_on_error=1:strict_string_checks=1:detect_stack_use_after_return=1:check_initialization_order=1:strict_init_order=1:detect_leaks=0
 
 .MacOS:
@@ -715,7 +740,7 @@ macOS26_Xcode26_amd64:
       allow_failure: true
   cache:
     key:
-      prefix: macOS26_Xcode26_amd64.v1.$CI_COMMIT_REF_PROTECTED
+      prefix: macOS26_Xcode26_amd64.v2.$CI_COMMIT_REF_PROTECTED
       files:
         - CI/macos/deps_versions.sh
     paths:
@@ -734,7 +759,7 @@ macOS26_Xcode26_arm64:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   cache:
     key:
-      prefix: macOS26_Xcode26_arm64.v1.$CI_COMMIT_REF_PROTECTED
+      prefix: macOS26_Xcode26_arm64.v2.$CI_COMMIT_REF_PROTECTED
       files:
         - CI/macos/deps_versions.sh
     paths:
@@ -855,6 +880,7 @@ macOS26_Xcode26_arm64:
   - choco install git --force --params "/GitAndUnixToolsOnPath" -y
   - choco install 7zip -y
   - choco install ccache -y
+  - choco upgrade cmake -y
   - choco install vswhere -y
   - choco install ninja -y
   - choco install python -y
@@ -982,7 +1008,7 @@ Windows_Ninja_RelWithDebInfo_GroupOne:
       - deps
       - MSVC2022_64_Ninja/deps/Qt
     - key:
-        prefix: ninja-2022-RelWithDebInfo-GroupOne-$CI_COMMIT_REF_PROTECTED
+        prefix: ninja-2022-RelWithDebInfo-GroupOne-v4-$CI_COMMIT_REF_PROTECTED
         files:
           - CI/deps_versions.msvc.sh
       paths:
@@ -1004,7 +1030,7 @@ Windows_Ninja_RelWithDebInfo_GroupTwo:
       - deps
       - MSVC2022_64_Ninja/deps/Qt
     - key:
-        prefix: ninja-2022-RelWithDebInfo-GroupTwo-$CI_COMMIT_REF_PROTECTED
+        prefix: ninja-2022-RelWithDebInfo-GroupTwo-v4-$CI_COMMIT_REF_PROTECTED
         files:
           - CI/deps_versions.msvc.sh
       paths:
@@ -1088,14 +1114,14 @@ Windows_Ninja_CacheInit_RelWithDebInfo:
       - MSVC2022_64_Ninja/deps/Qt
       policy: push
     - key:
-        prefix: ninja-2022-RelWithDebInfo-GroupOne-$CI_COMMIT_REF_PROTECTED
+        prefix: ninja-2022-RelWithDebInfo-GroupOne-v4-$CI_COMMIT_REF_PROTECTED
         files:
           - CI/deps_versions.msvc.sh
       paths:
       - ccache
       policy: push
     - key:
-        prefix: ninja-2022-RelWithDebInfo-GroupTwo-$CI_COMMIT_REF_PROTECTED
+        prefix: ninja-2022-RelWithDebInfo-GroupTwo-v4-$CI_COMMIT_REF_PROTECTED
         files:
           - CI/deps_versions.msvc.sh
       paths:
@@ -1120,6 +1146,7 @@ Windows_Ninja_CacheInit_RelWithDebInfo:
   - choco install git --force --params "/GitAndUnixToolsOnPath" -y
   - choco install 7zip -y
   - choco install ccache -y
+  - choco upgrade cmake -y
   - choco install vswhere -y
   - choco install python -y
   - choco install awscli -y --version=2.22.35
@@ -1244,7 +1271,7 @@ Windows_MSBuild_RelWithDebInfo_GroupOne:
       - deps
       - MSVC2022_64/deps/Qt
     - key:
-        prefix: msbuild-2022-RelWithDebInfo-GroupOne-$CI_COMMIT_REF_PROTECTED
+        prefix: msbuild-2022-RelWithDebInfo-GroupOne-v4-$CI_COMMIT_REF_PROTECTED
         files:
           - CI/deps_versions.msvc.sh
       paths:
@@ -1266,7 +1293,7 @@ Windows_MSBuild_RelWithDebInfo_GroupTwo:
       - deps
       - MSVC2022_64/deps/Qt
     - key:
-        prefix: msbuild-2022-RelWithDebInfo-GroupTwo-$CI_COMMIT_REF_PROTECTED
+        prefix: msbuild-2022-RelWithDebInfo-GroupTwo-v4-$CI_COMMIT_REF_PROTECTED
         files:
           - CI/deps_versions.msvc.sh
       paths:
@@ -1312,61 +1339,17 @@ Windows_MSBuild_CacheInit_RelWithDebInfo:
       - MSVC2022_64/deps/Qt
       policy: push
     - key:
-        prefix: msbuild-2022-RelWithDebInfo-GroupOne-$CI_COMMIT_REF_PROTECTED
+        prefix: msbuild-2022-RelWithDebInfo-GroupOne-v4-$CI_COMMIT_REF_PROTECTED
         files:
           - CI/deps_versions.msvc.sh
       paths:
       - ccache
       policy: push
     - key:
-        prefix: msbuild-2022-RelWithDebInfo-GroupTwo-$CI_COMMIT_REF_PROTECTED
+        prefix: msbuild-2022-RelWithDebInfo-GroupTwo-v4-$CI_COMMIT_REF_PROTECTED
         files:
           - CI/deps_versions.msvc.sh
       paths:
       - ccache
       policy: push
   when: manual
-
-.Ubuntu_AndroidNDK_arm64-v8a:
-  tags:
-    - saas-linux-medium-amd64
-  image: psi29a/android-ndk:focal-ndk22
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "merge_request_event"
-  variables:
-    CCACHE_SIZE: 3G
-  cache:
-    key: Ubuntu__Focal_AndroidNDK_r22b_arm64-v8a.v2
-    paths:
-      - apt-cache/
-      - ccache/
-      - build/extern/fetched/
-  before_script:
-    - CI/install_debian_deps.sh android
-  stage: build
-  script:
-    - df -h
-    - export CCACHE_BASEDIR="`pwd`"
-    - export CCACHE_DIR="`pwd`/ccache" && mkdir -pv "$CCACHE_DIR"
-    - ccache -z -M "${CCACHE_SIZE}"
-    - CI/before_install.android.sh
-    - CI/before_script.android.sh
-    - cd build
-    - cmake --build . -- -j $(nproc)
-    # - cmake --install .  # no one uses builds anyway, disable until 'no space left' is resolved
-    - ccache -svv
-    - df -h
-    - ls | grep -v -e '^extern$' -e '^install$' | xargs -I '{}' rm -rf './{}'
-    - cd ..
-    - df -h
-    - du -sh build/
-    # - du -sh build/install/ # no install dir because it's commented out above
-    - du -sh apt-cache/
-    - du -sh ccache/
-    - du -sh build/extern/fetched/
-  artifacts:
-    paths:
-      - build/install/
-      - "**/CMakeCache.txt"
-  # When CCache doesn't exist (e.g. first build on a fork), build takes more than 1h, which is the default for forks.
-  timeout: 1h30m

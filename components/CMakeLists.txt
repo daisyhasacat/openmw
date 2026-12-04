@@ -33,6 +33,7 @@ if (GIT_CHECKOUT)
             -DOPENMW_LUA_API_REVISION=${OPENMW_LUA_API_REVISION}
             -DOPENMW_POSTPROCESSING_API_REVISION=${OPENMW_POSTPROCESSING_API_REVISION}
             -DOPENMW_VERSION=${OPENMW_VERSION}
+            -DOPENMW_COPYRIGHT_YEAR=${OPENMW_COPYRIGHT_YEAR}
             -DOPENMW_DOC_BASEURL=${OPENMW_DOC_BASEURL}
             -DMACROSFILE=${CMAKE_SOURCE_DIR}/cmake/OpenMWMacros.cmake
             "-DCMAKE_CONFIGURATION_TYPES=${CMAKE_CONFIGURATION_TYPES}"
@@ -115,6 +116,10 @@ add_component_dir (bgsm
     stream file
     )
 
+add_component_dir (spt
+    stream file readtree readprop readmap readmisc readext
+    )
+
 add_component_dir (bsa
     bsafile compressedbsafile ba2gnrlfile ba2dx10file ba2file memorystream
     )
@@ -133,7 +138,7 @@ add_component_dir (vfs
 
 add_component_dir (resource
     scenemanager keyframemanager imagemanager animblendrulesmanager bulletshapemanager bulletshape niffilemanager objectcache resourcesystem
-    resourcemanager stats animation foreachbulletobject errormarker selectionmarker cachestats bgsmfilemanager
+    resourcemanager stats animation foreachbulletobject errormarker selectionmarker cachestats bgsmfilemanager sptfilemanager
     )
 
 add_component_dir (shader
@@ -145,8 +150,8 @@ add_component_dir (sceneutil
     lightmanager lightutil positionattitudetransform workqueue pathgridutil waterutil writescene serialize optimizer
     detourdebugdraw navmesh agentpath animblendrules shadow mwshadowtechnique recastmesh shadowsbin osgacontroller rtt
     screencapture depth color riggeometryosgaextension extradata unrefqueue lightcommon clearcolor
-    cullsafeboundsvisitor keyframe nodecallback templateref textkeymap userdata glextensions fog texmat material portalmath portaltransform portalobjectview
-    ripplesimulation
+    cullsafeboundsvisitor keyframe nodecallback templateref textkeymap userdata glextensions fog texmat material
+    billboardgeometry portalmath portaltransform portalobjectview ripplesimulation
     )
 
 add_component_dir (nif
@@ -155,6 +160,10 @@ add_component_dir (nif
 
 add_component_dir (nifosg
     autotransform nifloader controller particle matrixtransform
+    )
+
+add_component_dir (sptosg
+    sptloader
     )
 
 add_component_dir (nifbullet
@@ -166,7 +175,7 @@ add_component_dir (toutf8
     toutf8
     )
 
-add_component_dir(esm attr common defs esmcommon records util luascripts format refid esmbridge esmterrain
+add_component_dir(esm attr common defs gameformat esmcommon records util luascripts format refid esmbridge esmterrain
     formid
     fourcc
     stringrefid
@@ -320,10 +329,10 @@ add_component_dir (debug
 add_component_dir (files
     linuxpath androidpath windowspath macospath fixedpath multidircollection collections configurationmanager
     constrainedfilestream memorystream hash configfileparser openfile constrainedfilestreambuf conversion
-    istreamptr streamwithbuffer utils
+    istreamptr streamwithbuffer utils binarystream
     )
 
-if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+if(NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
     set_source_files_properties(files/configfileparser.cpp PROPERTIES COMPILE_FLAGS -Wno-shadow)
 endif()
 
@@ -433,6 +442,9 @@ elseif(NOT ANDROID AND NOT OPENMW_IOS)
     add_component_dir (crashcatcher
         crashcatcher
     )
+    if (EXTRA_DEBUGINFOD_URLS)
+        set_source_files_properties(crashcatcher/crashcatcher.cpp PROPERTIES COMPILE_DEFINITIONS "EXTRA_DEBUGINFOD_URLS=\"${EXTRA_DEBUGINFOD_URLS}\"")
+    endif ()
 endif()
 
 add_component_dir(detournavigator
@@ -513,6 +525,7 @@ add_component_dir(serialization
 
 add_component_dir(sqlite3
     db
+    error
     request
     statement
     transaction
@@ -624,7 +637,18 @@ if (APPLE)
     target_compile_definitions(components PUBLIC GL_SILENCE_DEPRECATION=1)
 endif()
 
+# Linking an Apple framework by path adds the SDK's Frameworks directory as a non-system -F path to every source,
+# so the SDK headers the Metal sources include would fail -Werror. Link it by name like the Metal frameworks.
+if (APPLE AND OPENGL_gl_LIBRARY MATCHES "/([^/]+)\\.framework$")
+    set(OPENMW_GL_LINK_LIBRARY "-framework ${CMAKE_MATCH_1}")
+else()
+    set(OPENMW_GL_LINK_LIBRARY ${OPENGL_gl_LIBRARY})
+endif()
+
 target_link_libraries(components
+    # ensure flags like -pthreads are set if necessary
+    Threads::Threads
+
     # CMake's built-in OSG finder does not use pkgconfig, so we have to
     # manually ensure the order is correct for inter-library dependencies.
     # This only makes a difference with `-DOPENMW_USE_SYSTEM_OSG=ON -DOSG_STATIC=ON`.
@@ -645,7 +669,7 @@ target_link_libraries(components
     Boost::iostreams
 
     SDL2::SDL2
-    ${OPENGL_gl_LIBRARY}
+    ${OPENMW_GL_LINK_LIBRARY}
     ${MyGUI_LIBRARIES}
     ${LUA_LIBRARIES}
     LZ4::LZ4
@@ -656,6 +680,7 @@ target_link_libraries(components
     Base64
     SQLite3::SQLite3
     smhasher
+    glm::glm
     ${ICU_LIBRARIES}
     ZLIB::ZLIB
     )
@@ -703,11 +728,6 @@ if (WIN32)
     target_link_libraries(components shlwapi)
 endif()
 
-# Fix for not visible pthreads functions for linker with glibc 2.15
-if (UNIX AND NOT APPLE)
-    target_link_libraries(components ${CMAKE_THREAD_LIBS_INIT})
-endif()
-
 if (BUILD_WITH_CODE_COVERAGE)
     target_compile_options(components PRIVATE --coverage)
     target_link_libraries(components gcov)
@@ -723,27 +743,7 @@ target_compile_definitions(components PUBLIC
 )
 
 if(OSG_STATIC)
-    if(CMAKE_VERSION VERSION_LESS 3.24)
-        unset(_osg_plugins_static_files)
-        add_library(components_osg_plugins INTERFACE)
-        foreach(_plugin ${USED_OSG_PLUGINS})
-            string(TOUPPER ${_plugin} _plugin_uc)
-            if(OPENMW_USE_SYSTEM_OSG)
-                list(APPEND _osg_plugins_static_files ${${_plugin_uc}_LIBRARY})
-            else()
-                list(APPEND _osg_plugins_static_files $<TARGET_FILE:${${_plugin_uc}_LIBRARY}>)
-                target_link_libraries(components_osg_plugins INTERFACE $<TARGET_PROPERTY:${${_plugin_uc}_LIBRARY},LINK_LIBRARIES>)
-                add_dependencies(components_osg_plugins ${${_plugin_uc}_LIBRARY})
-            endif()
-        endforeach()
-        # We use --whole-archive because OSG plugins use registration.
-        get_whole_archive_options(_opts ${_osg_plugins_static_files})
-        target_link_options(components_osg_plugins INTERFACE ${_opts})
-        target_link_libraries(components components_osg_plugins)
-    else()
-        target_link_libraries(components "$<LINK_LIBRARY:WHOLE_ARCHIVE,${USED_OSG_PLUGINS}>")
-    endif()
-
+    target_link_libraries(components "$<LINK_LIBRARY:WHOLE_ARCHIVE,${USED_OSG_PLUGINS}>")
     target_link_libraries(components ${COLLADA_DOM_LIBRARIES})
 
     if(OPENMW_USE_SYSTEM_OSG)

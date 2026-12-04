@@ -68,6 +68,7 @@ namespace ESM
     struct TimeStamp;
     class RefId;
     struct ExteriorCellLocation;
+    enum class GameFormat;
 }
 
 namespace MWPhysics
@@ -165,7 +166,7 @@ namespace MWBase
         virtual MWWorld::ESMStore& getStore() = 0;
         virtual const MWWorld::ESMStore& getStore() const = 0;
 
-        virtual const std::vector<int>& getESMVersions() const = 0;
+        virtual const std::vector<ESM::GameFormat>& getGameFormats() const = 0;
 
         virtual MWWorld::LocalScripts& getLocalScripts() = 0;
 
@@ -230,7 +231,7 @@ namespace MWBase
 
         virtual void changeWeather(ESM::RefId region, ESM::RefId id) = 0;
 
-        virtual const MWWorld::WeatherStore& getAllWeather() const = 0;
+        virtual MWWorld::WeatherStore& getAllWeather() const = 0;
 
         virtual int getCurrentWeatherScriptId() const = 0;
 

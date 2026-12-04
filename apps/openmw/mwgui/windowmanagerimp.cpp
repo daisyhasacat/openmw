@@ -157,13 +157,14 @@ namespace MWGui
         Resource::ResourceSystem* resourceSystem, const std::shared_ptr<SceneUtil::WorkQueue>& workQueue,
         const std::filesystem::path& logpath, bool consoleOnlyScripts, Translation::Storage& translationDataStorage,
         ToUTF8::FromType encoding, bool exportFonts, const std::string& versionDescription,
-        Files::ConfigurationManager& cfgMgr)
+        Files::ConfigurationManager& cfgMgr, std::function<void(bool render)> stepFrame)
         : mOldUpdateMask(0)
         , mOldCullMask(0)
         , mStore(nullptr)
         , mResourceSystem(resourceSystem)
         , mWorkQueue(workQueue)
         , mViewer(viewer)
+        , mStepFrame(std::move(stepFrame))
         , mConsoleOnlyScripts(consoleOnlyScripts)
         , mCurrentModals()
         , mHud(nullptr)
@@ -810,16 +811,7 @@ namespace MWGui
 
                 if (!mWindowVisible)
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                else
-                {
-                    mViewer->eventTraversal();
-                    mViewer->updateTraversal();
-                    mViewer->renderingTraversals();
-                }
-                // at the time this function is called we are in the middle of a frame,
-                // so out of order calls are necessary to get a correct frameNumber for the next frame.
-                // refer to the advance() and frame() order in Engine::go()
-                mViewer->advance(mViewer->getFrameStamp()->getSimulationTime());
+                mStepFrame(mWindowVisible);
 
                 frameRateLimiter.limit();
             }
@@ -2198,15 +2190,8 @@ namespace MWGui
                     mVideoWidget->resume();
 
                 mVideoWidget->commitFrame();
-
-                mViewer->eventTraversal();
-                mViewer->updateTraversal();
-                mViewer->renderingTraversals();
             }
-            // at the time this function is called we are in the middle of a frame,
-            // so out of order calls are necessary to get a correct frameNumber for the next frame.
-            // refer to the advance() and frame() order in Engine::go()
-            mViewer->advance(mViewer->getFrameStamp()->getSimulationTime());
+            mStepFrame(mWindowVisible);
 
             frameRateLimiter.limit();
         }
@@ -2697,6 +2682,11 @@ namespace MWGui
     void WindowManager::asyncPrepareSaveMap()
     {
         mMap->asyncPrepareSaveMap();
+    }
+
+    void WindowManager::copyNextFrameToLoadingScreen()
+    {
+        mLoadingScreen->copyNextFrame();
     }
 
     void WindowManager::setDisabledByLua(std::string_view windowId, bool disabled)

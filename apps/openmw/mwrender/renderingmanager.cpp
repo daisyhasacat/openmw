@@ -18,6 +18,7 @@
 #include <osgViewer/Viewer>
 
 #include <components/nifosg/nifloader.hpp>
+#include <components/sptosg/sptloader.hpp>
 
 #include <components/debug/debuglog.hpp>
 
@@ -69,6 +70,7 @@
 #include "../mwworld/class.hpp"
 #include "../mwworld/groundcoverstore.hpp"
 #include "../mwworld/scene.hpp"
+#include "../mwworld/weather.hpp"
 
 #include "../mwgui/postprocessorhud.hpp"
 
@@ -419,6 +421,7 @@ namespace MWRender
         NifOsg::Loader::setHiddenNodeMask(Mask_UpdateVisitor);
         NifOsg::Loader::setIntersectionDisabledNodeMask(Mask_Effect);
         NifOsg::Loader::setSoftEffectEnabled(Settings::shaders().mSoftParticles);
+        SptOsg::Loader::setBillboardNodeMask(Mask_Billboard);
 
         mStateUpdater->setFogEnd(mViewDistance);
 
@@ -496,9 +499,14 @@ namespace MWRender
         return mTerrain;
     }
 
-    void RenderingManager::preloadCommonAssets()
+    void RenderingManager::preloadCommonAssets(const MWWorld::WeatherStore& weathers)
     {
         auto workItem = std::make_shared<PreloadCommonAssetsWorkItem>(mResourceSystem);
+        for (const MWWorld::Weather* weather : weathers)
+        {
+            if (!weather->mParticleEffect.empty())
+                workItem->mModels.push_back(weather->mParticleEffect);
+        }
         mSky->listAssetsToPreload(workItem->mModels, workItem->mTextures);
         mWater->listAssetsToPreload(workItem->mTextures);
 

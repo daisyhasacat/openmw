@@ -100,7 +100,7 @@ add_openmw_dir (mwphysics
 add_openmw_dir (mwclass
     classes activator creature npc weapon armor potion apparatus book clothing container door
     ingredient creaturelevlist itemlevlist light lockpick misc probe repair static actor bodypart
-    esm4base esm4npc light4
+    esm4base esm4npc door4 light4
     )
 
 add_openmw_dir (mwmechanics
@@ -272,7 +272,7 @@ target_link_libraries(openmw-lib
     ${OSGUTIL_LIBRARIES}
     ${OSG_LIBRARIES}
     Boost::program_options
-    ${OPENAL_LIBRARY}
+    OpenAL::OpenAL
     ${FFmpeg_LIBRARIES}
     ${MyGUI_LIBRARIES}
     SDL2::SDL2
@@ -318,11 +318,6 @@ endif()
 
 if (NOT UNIX)
     target_link_libraries(openmw-lib ${SDL2MAIN_LIBRARY})
-endif()
-
-# Fix for not visible pthreads functions for linker with glibc 2.15
-if (UNIX AND NOT APPLE)
-    target_link_libraries(openmw-lib ${CMAKE_THREAD_LIBS_INIT})
 endif()
 
 if(APPLE AND BUILD_OPENMW)
@@ -393,5 +388,5 @@ if (BUILD_WITH_CODE_COVERAGE)
 endif()
 
 if (NOT APPLE AND BUILD_OPENMW)
-    install(TARGETS openmw ${runtime_dependency_arguments})
+    install(TARGETS openmw RUNTIME_DEPENDENCY_SET openmw-dependencies)
 endif()
