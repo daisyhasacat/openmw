@@ -159,11 +159,11 @@ namespace MWLua
             MWRender::PortalDefinition definition;
             const sol::optional<LObject> surface = options["surfaceObject"];
             const sol::optional<LObject> destinationSurface = options["destinationSurfaceObject"];
-            definition.mPosition = surface ? osg::Vec3f() : options["position"].get<osg::Vec3f>();
-            definition.mDestination = destinationSurface ? osg::Vec3f() : options["destination"].get<osg::Vec3f>();
+            definition.mPosition = surface ? osg::Vec3f() : Misc::Convert::toOsg(options["position"].get<LuaUtil::Vec3>());
+            definition.mDestination = destinationSurface ? osg::Vec3f() : Misc::Convert::toOsg(options["destination"].get<LuaUtil::Vec3>());
             definition.mYaw = options["yaw"].get_or(0.f);
             definition.mDestinationYaw = options["destinationYaw"].get_or(0.f);
-            definition.mSize = surface ? osg::Vec2f(1, 1) : options["size"].get<osg::Vec2f>();
+            definition.mSize = surface ? osg::Vec2f(1, 1) : Misc::Convert::toOsg(options["size"].get<LuaUtil::Vec2>());
             definition.mWalkThrough = options["walkThrough"].get_or(false);
             definition.mContinuous = options["continuous"].get_or(false);
             if (definition.mContinuous)

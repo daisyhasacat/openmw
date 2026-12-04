@@ -499,7 +499,7 @@ namespace MWRender
                 camera->setComputeNearFarMode(osg::CullSettings::DO_NOT_COMPUTE_NEAR_FAR);
                 camera->setCullMask(Mask_Scene | Mask_Object | Mask_Static | Mask_Terrain | Mask_Actor
                     | Mask_Player | Mask_Effect | Mask_ParticleSystem | Mask_Sky | Mask_Sun | Mask_Lighting
-                    | Mask_Groundcover | Mask_SimpleWater);
+                    | Mask_Groundcover | Mask_Billboard | Mask_SimpleWater);
                 osg::ref_ptr<osg::ClipNode> clip = new osg::ClipNode;
                 clip->addClipPlane(new osg::ClipPlane(0, mPlane));
                 clip->addChild(new PortalScene(mScene, mDestinationScene != nullptr));
