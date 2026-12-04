@@ -31,6 +31,7 @@
 #include "../mwbase/environment.hpp"
 #include "../mwbase/luamanager.hpp"
 #include "../mwbase/scriptmanager.hpp"
+#include "../mwbase/statemanager.hpp"
 #include "../mwbase/windowmanager.hpp"
 
 #include "../mwworld/class.hpp"
@@ -283,6 +284,49 @@ namespace MWGui
         }
     }
 
+    namespace
+    {
+        void publishExternalReply(const std::filesystem::path& reply, const std::string& response)
+        {
+            auto temporary = reply;
+            temporary += ".tmp";
+            {
+                std::ofstream output(temporary, std::ios::binary);
+                output << response;
+                output.close();
+                if (!output)
+                    throw std::runtime_error("Unable to write external console reply");
+            }
+            std::filesystem::rename(temporary, reply);
+        }
+
+        std::string_view trimmed(std::string_view text)
+        {
+            const auto begin = text.find_first_not_of(" \t\r\n");
+            if (begin == std::string_view::npos)
+                return {};
+            return text.substr(begin, text.find_last_not_of(" \t\r\n") - begin + 1);
+        }
+
+        std::string externalStatus()
+        {
+            std::string state;
+            switch (MWBase::Environment::get().getStateManager()->getState())
+            {
+                case MWBase::StateManager::State_NoGame:
+                    state = "nogame";
+                    break;
+                case MWBase::StateManager::State_Running:
+                    state = "running";
+                    break;
+                case MWBase::StateManager::State_Ended:
+                    state = "ended";
+                    break;
+            }
+            return "ok\nstate=" + state + "\n";
+        }
+    }
+
     void Console::processExternalCommands()
     {
         if (mExternalDirectory.empty())
@@ -299,7 +343,11 @@ namespace MWGui
                 return;
             std::sort(requests.begin(), requests.end());
             const auto& request = requests.front();
+            auto reply = request;
+            reply.replace_extension(".reply");
             std::string response;
+            // A screenshot is answered once the file is written.
+            bool deferred = false;
             try
             {
                 constexpr std::uintmax_t maxCommandSize = 1024 * 1024;
@@ -311,34 +359,57 @@ namespace MWGui
                 std::string mode;
                 std::getline(input, mode);
                 const std::string command((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-                if (mode != "console" && mode != "mwscript")
-                    throw std::runtime_error("Expected console or mwscript on the first line");
-                if (command.empty())
-                    throw std::runtime_error("Empty external console command");
-                checkReferenceAvailable();
-                if (mode == "mwscript")
-                    setConsoleMode("");
-                execute(command);
-                response = "dispatched\n";
+                if (mode == "status")
+                    response = externalStatus();
+                else if (mode == "screenshot" || mode == "screenshot scene")
+                {
+                    if (!mExternalCapture)
+                        throw std::runtime_error("Screenshots are not available with this renderer");
+                    std::filesystem::path path = Files::pathFromUnicodeString(trimmed(command));
+                    if (path.empty())
+                        path = mExternalDirectory
+                            / ("screenshot-" + std::to_string(++mExternalScreenshotCount) + ".png");
+                    else if (path.is_relative())
+                        path = mExternalDirectory / path;
+                    if (!path.has_extension())
+                        throw std::runtime_error("The screenshot path needs an image extension such as .png");
+                    mExternalCapture(path, mode == "screenshot", [reply, path](const std::string& error) {
+                        try
+                        {
+                            publishExternalReply(reply,
+                                error.empty() ? "written " + Files::pathToUnicodeString(path) + "\n"
+                                              : "error: " + error + "\n");
+                        }
+                        catch (const std::exception& e)
+                        {
+                            Log(Debug::Error) << "External console: " << e.what();
+                        }
+                    });
+                    deferred = true;
+                }
+                else
+                {
+                    if (mode != "console" && mode != "mwscript")
+                        throw std::runtime_error(
+                            "Expected console, mwscript, status or screenshot on the first line");
+                    if (command.empty())
+                        throw std::runtime_error("Empty external console command");
+                    checkReferenceAvailable();
+                    if (mode == "mwscript")
+                        setConsoleMode("");
+                    execute(command);
+                    response = "dispatched\n";
+                }
             }
             catch (const std::exception& e)
             {
+                deferred = false;
                 response = std::string("error: ") + e.what() + "\n";
-            }
-            auto reply = request;
-            reply.replace_extension(".reply");
-            auto temporary = reply;
-            temporary += ".tmp";
-            {
-                std::ofstream output(temporary, std::ios::binary);
-                output << response;
-                output.close();
-                if (!output)
-                    throw std::runtime_error("Unable to write external console reply");
             }
             // Remove before publishing the reply so a failed write cannot execute the request twice.
             std::filesystem::remove(request);
-            std::filesystem::rename(temporary, reply);
+            if (!deferred)
+                publishExternalReply(reply, response);
         }
         catch (const std::exception& e)
         {

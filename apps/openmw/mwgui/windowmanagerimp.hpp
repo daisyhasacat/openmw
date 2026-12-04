@@ -203,6 +203,11 @@ namespace MWGui
         void setConsoleMode(std::string_view mode) override;
         const std::string& getConsoleMode() override;
 
+        /// Enables screenshot requests in the external console's command directory.
+        void setExternalCapture(std::function<void(const std::filesystem::path& path, bool includeGui,
+                std::function<void(const std::string& error)> done)>
+                capture);
+
         /// Set time left for the player to start drowning (update the drowning bar)
         /// @param time time left to start drowning
         /// @param maxTime how long we can be underwater (in total) until drowning starts
@@ -461,6 +466,9 @@ namespace MWGui
         StatsWindow* mStatsWindow;
         std::unique_ptr<MessageBoxManager> mMessageBoxManager;
         Console* mConsole;
+        std::function<void(const std::filesystem::path& path, bool includeGui,
+            std::function<void(const std::string& error)> done)>
+            mExternalCapture;
         DialogueWindow* mDialogueWindow;
         std::unique_ptr<DragAndDrop> mDragAndDrop;
         std::unique_ptr<ItemTransfer> mItemTransfer;

@@ -1,0 +1,8 @@
+# Project settings for Codex in this repository. See docs/agent-testing.md.
+
+[mcp_servers.openmw]
+# Found through git, so that it also starts when Codex runs in a subfolder.
+command = "sh"
+args = ["-c", 'exec python3 "$(git rev-parse --show-toplevel)/scripts/openmw-mcp.py"']
+# Starting the game and waiting for it can take longer than the default.
+tool_timeout_sec = 300

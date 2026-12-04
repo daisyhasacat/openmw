@@ -46,6 +46,14 @@ send `mwscript\nlua player` (or `menu`/`global`), wait for acknowledgement, then
 send `console\n` followed by the Lua source. Lua mode changes take effect between
 requests.
 
+Two more first lines do not run console input:
+
+- `status` replies `ok` and `state=nogame`, `state=running` or `state=ended` on separate lines, from any state.
+- `screenshot` (with the GUI) or `screenshot scene` (the 3D scene only) writes the next drawn frame to the path on
+  the second line, or to a new `screenshot-N.png` in the directory when it is empty. A relative path is relative to
+  the directory, and the extension picks the format. The reply, `written <path>` or `error: ...`, is published once
+  the file is complete. The Metal build supports screenshots; other renderers reply with an error.
+
 After dispatch the engine removes the request and atomically publishes the same
 filename with a `.reply` extension, containing `dispatched\n`, or `error: ...\n`
 for a malformed request. The client removes the reply after reading it. Script

@@ -370,6 +370,68 @@ namespace
 
 #endif
 
+#ifdef OPENMW_RENDERER_METAL
+    // Writes an image through a temporary file, so that a reader never sees a partial file.
+    void writeImageFile(const osg::Image& image, const std::filesystem::path& path)
+    {
+        std::string extension = Files::pathToUnicodeString(path.extension());
+        if (!extension.empty())
+            extension.erase(0, 1);
+        osgDB::ReaderWriter* writer = osgDB::Registry::instance()->getReaderWriterForExtension(extension);
+        if (writer == nullptr)
+            throw std::runtime_error("No image writer for ." + extension);
+        if (path.has_parent_path())
+            std::filesystem::create_directories(path.parent_path());
+        std::filesystem::path temporary = path;
+        temporary += ".tmp";
+        {
+            std::ofstream stream(temporary, std::ios::binary);
+            if (!stream)
+                throw std::runtime_error("Unable to open " + Files::pathToUnicodeString(temporary));
+            const osgDB::ReaderWriter::WriteResult result = writer->writeImage(image, stream);
+            stream.close();
+            if (!result.success() || !stream)
+            {
+                std::error_code ignored;
+                std::filesystem::remove(temporary, ignored);
+                throw std::runtime_error("Unable to write the image: " + result.message());
+            }
+        }
+        std::filesystem::rename(temporary, path);
+    }
+
+    class WriteImageWorkItem final : public SceneUtil::WorkItem
+    {
+    public:
+        WriteImageWorkItem(osg::ref_ptr<osg::Image> image, std::filesystem::path path,
+            std::function<void(const std::string& error)> done)
+            : mImage(std::move(image))
+            , mPath(std::move(path))
+            , mDone(std::move(done))
+        {
+        }
+
+        void doWork() override
+        {
+            std::string error;
+            try
+            {
+                writeImageFile(*mImage, mPath);
+            }
+            catch (const std::exception& e)
+            {
+                error = e.what();
+            }
+            mDone(error);
+        }
+
+    private:
+        osg::ref_ptr<osg::Image> mImage;
+        std::filesystem::path mPath;
+        std::function<void(const std::string& error)> mDone;
+    };
+#endif
+
     void initStatsHandler(Resource::Profiler& profiler)
     {
         const osg::Vec4f textColor(1.f, 1.f, 1.f, 1.f);
@@ -1211,6 +1273,20 @@ void OMW::Engine::prepareEngine()
             viewer->advance(viewer->getFrameStamp()->getSimulationTime());
         });
     mEnvironment.setWindowManager(*mWindowManager);
+
+#ifdef OPENMW_RENDERER_METAL
+    // Lets tools such as scripts/openmw-agent take screenshots through OPENMW_CONSOLE_DIR.
+    mWindowManager->setExternalCapture(
+        [this](const std::filesystem::path& path, bool includeGui, std::function<void(const std::string&)> done) {
+            std::shared_ptr<SceneUtil::WorkQueue> queue = mWorkQueue;
+            static_cast<Metal::Viewer&>(*mViewer).getRenderer()->requestCapture(
+                [queue, path, done = std::move(done)](osg::ref_ptr<osg::Image> image) {
+                    // Called on a Metal completion thread; encoding the image takes a while.
+                    queue->addWorkItem(std::make_shared<WriteImageWorkItem>(std::move(image), path, done));
+                },
+                includeGui);
+        });
+#endif
 
     auto takeScreenshot = [this] {
 #ifdef OPENMW_RENDERER_METAL

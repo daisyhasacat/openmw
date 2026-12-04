@@ -1,6 +1,7 @@
 #ifndef MWGUI_CONSOLE_H
 #define MWGUI_CONSOLE_H
 
+#include <functional>
 #include <list>
 #include <string>
 #include <vector>
@@ -65,6 +66,14 @@ namespace MWGui
         /// Poll the optional local command directory on the game thread, even while hidden.
         void processExternalCommands();
 
+        /// Writes the next frame to path, with or without the GUI, and then calls done with an empty string or an
+        /// error. done may be called on any thread.
+        using ExternalCapture = std::function<void(const std::filesystem::path& path, bool includeGui,
+            std::function<void(const std::string& error)> done)>;
+
+        /// Enables screenshot requests in the command directory.
+        void setExternalCapture(ExternalCapture capture) { mExternalCapture = std::move(capture); }
+
         void updateSelectedObjectPtr(const MWWorld::Ptr& currentPtr, const MWWorld::Ptr& newPtr);
 
         void onFrame(float dt) override { checkReferenceAvailable(); }
@@ -81,6 +90,8 @@ namespace MWGui
     private:
         std::filesystem::path mExternalDirectory;
         std::ofstream mExternalOutput;
+        ExternalCapture mExternalCapture;
+        unsigned mExternalScreenshotCount = 0;
 
         std::string mConsoleMode;
 

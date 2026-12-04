@@ -11,6 +11,7 @@ Fork-specific code:
 - `OPENMW_RENDERER_METAL` guards Metal-only code in shared components (for example `components/sceneutil/lightmanager.cpp`, `components/sdlutil/drawablesize.cpp`, `apps/openmw/engine.cpp`). The OpenGL branches must keep working for non-Apple builds.
 - World portals: `apps/openmw/mwrender/portal.*`, `components/sceneutil/portal*.hpp`, `apps/openmw/mwworld/worldimp.cpp` (portal contexts), `files/lua_examples/world_portals`. See `docs/seamless-portals.md`.
 - The external console: `apps/openmw/mwgui/console.cpp`, `scripts/openmw-console.py`, `docs/openmw-external-console.md`.
+- Agent testing: `scripts/openmw_agent` (isolated instances, the MCP server registered in `.mcp.json` and `.codex/config.toml`, and `scripts/openmw-agent.py`). See `docs/agent-testing.md`.
 - Benchmarks: `scripts/benchmark` (a Lua mod and `openmw-benchmark.py`), which run on this build and on vanilla upstream. See `docs/benchmarks.md`.
 
 ## Building
@@ -56,6 +57,7 @@ Merge upstream into the work branch; do not rebase, since the branch already con
 
 ## Runtime interaction
 
+- Prefer the `openmw_*` MCP tools, or `scripts/openmw-agent.py` without them. They start an instance on an isolated profile that follows the rules below, run MWScript and Lua through the external console, take screenshots of the game's own frames and read its log. Stop instances when done. Do not capture the whole screen to see the game; it shows the user's other windows.
 - Use the external console interface for runtime inspection and for sending MWScript or Lua commands. Do not open the in-game console or automate typing into it when the external interface can perform the action.
 - Start the test instance with `OPENMW_CONSOLE_DIR` pointing to a fresh private temporary directory. Use `scripts/openmw-console.py` to send commands and read `output.log` for results, including asynchronous Lua output. See `docs/openmw-external-console.md` for usage and protocol details.
 - An acknowledgement means the command was dispatched, not that it succeeded. Check output for results and errors; do not automatically replay timed-out commands.

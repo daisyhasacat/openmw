@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "openmw": {
+      "command": "python3",
+      "args": ["scripts/openmw-mcp.py"]
+    }
+  }
+}

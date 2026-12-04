@@ -369,6 +369,7 @@ namespace MWGui
 
         auto console = std::make_unique<Console>(w, h, mConsoleOnlyScripts, mCfgMgr);
         mConsole = console.get();
+        mConsole->setExternalCapture(mExternalCapture);
         mWindows.push_back(std::move(console));
         trackWindow(mConsole, makeConsoleWindowSettingValues());
 
@@ -2682,6 +2683,16 @@ namespace MWGui
     void WindowManager::asyncPrepareSaveMap()
     {
         mMap->asyncPrepareSaveMap();
+    }
+
+    void WindowManager::setExternalCapture(std::function<void(const std::filesystem::path& path, bool includeGui,
+            std::function<void(const std::string& error)> done)>
+            capture)
+    {
+        // The console is created later, in initUI().
+        mExternalCapture = std::move(capture);
+        if (mConsole != nullptr)
+            mConsole->setExternalCapture(mExternalCapture);
     }
 
     void WindowManager::copyNextFrameToLoadingScreen()
