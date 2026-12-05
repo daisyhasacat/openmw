@@ -16,7 +16,7 @@ target_include_directories(openmw-launcher-core INTERFACE core)
 target_link_libraries(openmw-launcher-core PRIVATE
     components
     SDL2::SDL2
-    ${OPENAL_LIBRARY}
+    OpenAL::OpenAL
 )
 
 set(LAUNCHER_SWIFT_SOURCES

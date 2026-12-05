@@ -178,7 +178,7 @@ if(BUILD_OPENMW)
         enable_language(Swift)
         set(OPENMW_LAUNCHER_DIR "${OpenMW_SOURCE_DIR}/apps/launcher/macos")
         add_library(openmw-launcher-core STATIC "${OPENMW_LAUNCHER_DIR}/core/launchercore.cpp")
-        target_link_libraries(openmw-launcher-core PRIVATE components SDL2::SDL2 ${OPENAL_LIBRARY})
+        target_link_libraries(openmw-launcher-core PRIVATE components SDL2::SDL2 OpenAL::OpenAL)
         add_library(openmw-ios-launcher STATIC
             "${OPENMW_LAUNCHER_DIR}/Sources/Core.swift"
             "${OPENMW_LAUNCHER_DIR}/Sources/GameSettings.swift"
