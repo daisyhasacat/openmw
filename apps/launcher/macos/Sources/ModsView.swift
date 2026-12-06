@@ -143,6 +143,10 @@ struct ModsView: View {
                         .disabled(model.isScanning)
                 }
                 if mods.count == 1, let mod = mods.first {
+                    if mod.canRunFomodSetup && mod.updateAvailable {
+                        Button("Update") { model.update(mod) }
+                            .disabled(mod.isBusy || model.isInstalling)
+                    }
                     Button("Show in Finder") { model.reveal(mod) }
                     if let url = mod.nexusFilesURL {
                         Button("Open Nexus Files Page") { model.open(url) }
@@ -342,6 +346,10 @@ struct ModsView: View {
     private func action(_ mod: ModsModel.Mod) -> some View {
         if mod.isBusy {
             ProgressView().controlSize(.small)
+        } else if mod.canRunFomodSetup {
+            Button("Set Up…") { model.configureInstalledMod(mod) }
+                .disabled(model.isScanning || model.isInstalling)
+                .help("Run the mod’s FOMOD installer using the files already on disk")
         } else if mod.updateAvailable {
             Button("Update") { model.update(mod) }
                 .help("Download \(mod.latestVersion ?? "the latest version") and replace this mod's files, keeping the old ones")

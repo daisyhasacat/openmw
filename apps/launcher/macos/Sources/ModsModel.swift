@@ -31,6 +31,7 @@ final class ModsModel: ObservableObject {
         var isDev = false
         /// The data directories the Data Files page lists; empty if the mod is only on disk.
         var enabledDirectories: [String] = []
+        var hasFomodSetup = false
         /// A page other than Nexus: a homepage from the mod's metadata, or a link the user set.
         var homepage: URL?
         /// Whether the user set the mod's link.
@@ -47,6 +48,7 @@ final class ModsModel: ObservableObject {
         var installedAt: Date?
 
         var isEnabled: Bool { !enabledDirectories.isEmpty }
+        var canRunFomodSetup: Bool { hasFomodSetup && !isEnabled && !isDev && gitRemote == nil }
         var isLinked: Bool { nexusID != nil || homepage != nil || gitRemote != nil }
         /// The name of the installed file or folder, when it says more than the mod's Nexus name.
         var detail: String?
@@ -893,7 +895,13 @@ final class ModsModel: ObservableObject {
                     mod.homepage = URL(string: link)
                 }
             }
-            let inside = ((try? fm.contentsOfDirectory(atPath: mod.root)) ?? []).filter { $0.contains(".bak-") }
+            let rootItems = (try? fm.contentsOfDirectory(atPath: mod.root)) ?? []
+            if !rootItems.contains(".git"), let folder = rootItems.first(where: { $0.lowercased() == "fomod" }) {
+                let setup = (mod.root as NSString).appendingPathComponent(folder)
+                mod.hasFomodSetup = ((try? fm.contentsOfDirectory(atPath: setup)) ?? [])
+                    .contains { $0.lowercased() == "moduleconfig.xml" }
+            }
+            let inside = rootItems.filter { $0.contains(".bak-") }
                 .map { (mod.root as NSString).appendingPathComponent($0) }
             mod.backups = Array(Set(backups(of: Array(Set(mod.directories + [mod.root]))) + inside)).sorted()
             mod.replacedAt = mod.backups.compactMap { path in
@@ -1381,13 +1389,42 @@ final class ModsModel: ObservableObject {
         }
     }
 
+    func configureInstalledMod(_ mod: Mod) {
+        guard mod.canRunFomodSetup, !mod.isBusy, !isInstalling else { return }
+        isInstalling = true
+        Task { @MainActor in
+            defer { isInstalling = false }
+            do {
+                let root = URL(fileURLWithPath: mod.root)
+                var marker = Self.readMarker(mod.root) ?? Marker()
+                marker.nexusID = marker.nexusID ?? mod.nexusID
+                marker.fileID = marker.fileID ?? mod.installedFileID
+                marker.version = marker.version ?? mod.installedVersion
+                marker.name = marker.name ?? mod.name
+                // Configuring an existing version does not change its Nexus update date.
+                guard try await installExtracted(
+                    root, at: mod.root, marker: marker, replacingFomod: true, requireDisabled: true
+                ) else {
+                    status = "Setup cancelled."
+                    return
+                }
+                addInstalledData(at: mod.root, name: mod.name)
+            } catch {
+                status = "Could not configure \(mod.name): \(error.localizedDescription)"
+            }
+        }
+    }
+
     @MainActor
     private func installNewExtracted(_ extracted: URL, at destination: String, marker: Marker) async throws {
         guard try await installExtracted(extracted, at: destination, marker: marker) else {
             status = "Installation cancelled."
             return
         }
-        let name = marker.name ?? (destination as NSString).lastPathComponent
+        addInstalledData(at: destination, name: marker.name ?? (destination as NSString).lastPathComponent)
+    }
+
+    private func addInstalledData(at destination: String, name: String) {
         let added = launcher.dataFiles.addDataDirectories(in: [destination])
         refresh()
         if added.isEmpty {
@@ -1399,7 +1436,7 @@ final class ModsModel: ObservableObject {
 
     @MainActor
     private func installExtracted(
-        _ extracted: URL, at path: String, marker: Marker, replacingFomod: Bool = false
+        _ extracted: URL, at path: String, marker: Marker, replacingFomod: Bool = false, requireDisabled: Bool = false
     ) async throws -> Bool {
         let destination = URL(fileURLWithPath: path)
         let fm = FileManager.default
@@ -1430,31 +1467,36 @@ final class ModsModel: ObservableObject {
             rules = []
         }
         let stage = destination.deletingLastPathComponent().appendingPathComponent(".openmw-install-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: stage) }
         var installedMarker = marker
         installedMarker.fomodInstalled = installer != nil
         let markerData = try JSONEncoder().encode(installedMarker)
         try await Task.detached {
             let fm = FileManager.default
-            defer { try? fm.removeItem(at: stage) }
             if let installer {
                 try installer.assemble(rules, in: stage)
             } else {
                 try fm.copyItem(at: root, to: stage)
             }
             try markerData.write(to: stage.appendingPathComponent(Self.markerName), options: .atomic)
-            if replacingFomod {
-                let backup = URL(fileURLWithPath: path + ".bak-" + Self.timestamp())
-                try fm.moveItem(at: destination, to: backup)
-                do {
-                    try fm.moveItem(at: stage, to: destination)
-                } catch {
-                    try fm.moveItem(at: backup, to: destination)
-                    throw error
-                }
-            } else {
-                try fm.moveItem(at: stage, to: destination)
-            }
         }.value
+        if requireDisabled && launcher.dataFiles.directories.contains(where: {
+            $0.value.value.caseInsensitiveCompare(path) == .orderedSame || Self.isInside($0.value.value, path)
+        }) {
+            throw Self.failure("Disable this mod’s data directories before running setup.")
+        }
+        if replacingFomod {
+            let backup = URL(fileURLWithPath: path + ".bak-" + Self.timestamp())
+            try fm.moveItem(at: destination, to: backup)
+            do {
+                try fm.moveItem(at: stage, to: destination)
+            } catch {
+                try fm.moveItem(at: backup, to: destination)
+                throw error
+            }
+        } else {
+            try fm.moveItem(at: stage, to: destination)
+        }
         return true
     }
 
