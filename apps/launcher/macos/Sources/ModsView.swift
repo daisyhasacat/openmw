@@ -60,8 +60,8 @@ struct ModsView: View {
             && !mods.contains(where: \.isBusy)
     }
 
-    private func editDirectories(for mods: [ModsModel.Mod]) {
-        directorySelection = DirectorySelection(mods: mods, fixed: model.fixedDataDirectories)
+    private func editDirectories(for mods: [ModsModel.Mod], setup: Bool = false) {
+        directorySelection = DirectorySelection(mods: mods, fixed: model.fixedDataDirectories, setup: setup)
     }
 
     var body: some View {
@@ -206,7 +206,7 @@ struct ModsView: View {
         }
         .sheet(item: $directorySelection) { selection in
             DirectoryEditor(selection: selection) { enabled in
-                let paths = selection.mods.flatMap(\.directories)
+                let paths = selection.mods.flatMap { selection.options(for: $0).map(\.path) }
                 let previouslyEnabled = selection.enabled
                 model.setDataDirectories(
                     enabling: paths.filter { enabled.contains($0) && !previouslyEnabled.contains($0) },
@@ -367,17 +367,48 @@ struct ModsView: View {
             Button("Update") { model.update(mod) }
                 .help("Download \(mod.latestVersion ?? "the latest version") and replace this mod's files, keeping the old ones")
         } else if !mod.isEnabled {
-            Button("Enable…") { editDirectories(for: [mod]) }
+            Button("Set Up…") { editDirectories(for: [mod], setup: true) }
                 .disabled(model.isScanning)
         }
     }
 }
 
 private struct DirectorySelection: Identifiable {
+    struct Option: Identifiable {
+        var id: String { path }
+        let path: String
+        let relativePath: String
+        let title: String
+    }
+
     let id = UUID()
     let mods: [ModsModel.Mod]
     let fixed: Set<String>
+    let setup: Bool
     var enabled: Set<String> { Set(mods.flatMap(\.enabledDirectories)) }
+
+    func options(for mod: ModsModel.Mod) -> [Option] {
+        let prefix = mod.root.hasSuffix("/") ? mod.root : mod.root + "/"
+        return mod.directories.map { path in
+            let relative = path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count))
+                : (path as NSString).lastPathComponent
+            let title = path == mod.root ? "Main files"
+                : relative.replacingOccurrences(of: #"^\d{2,3}[\s._-]+"#, with: "", options: .regularExpression)
+            return Option(path: path, relativePath: relative, title: title.isEmpty ? relative : title)
+        }.sorted { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
+    }
+
+    func core(in options: [Option]) -> Option? {
+        let matches = options.filter { ["core", "main files"].contains($0.title.lowercased()) }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    var initialSelection: Set<String> {
+        guard setup, enabled.isEmpty, let mod = mods.first else { return enabled }
+        let options = options(for: mod)
+        let base = options.count == 1 ? options.first : core(in: options)
+        return base.map { [$0.path] } ?? []
+    }
 }
 
 private struct DirectoryEditor: View {
@@ -389,43 +420,48 @@ private struct DirectoryEditor: View {
     init(selection: DirectorySelection, apply: @escaping (Set<String>) -> Void) {
         self.selection = selection
         self.apply = apply
-        _enabled = State(initialValue: selection.enabled)
+        _enabled = State(initialValue: selection.initialSelection)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Mod Data Directories").font(.headline)
-            Text("Enable plugins and archives on the Data Files page.")
-                .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(selection.mods.count == 1 ? selection.mods[0].name : "Mod Data Directories")
+                    .font(.title2.weight(.semibold))
+                Text(selection.setup ? "Choose the folders to enable for this mod."
+                    : "Choose which folders are active in this profile.")
+                    .foregroundStyle(.secondary)
+            }
             List {
                 ForEach(selection.mods) { mod in
-                    Section(mod.name) {
-                        ForEach(mod.directories, id: \.self) { path in
-                            let fixed = selection.fixed.contains(path)
-                            Toggle(isOn: Binding(
-                                get: { enabled.contains(path) },
-                                set: { checked in
-                                    if checked { enabled.insert(path) } else { enabled.remove(path) }
-                                }
-                            )) {
-                                Text(path)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
+                    let options = selection.options(for: mod)
+                    if selection.mods.count == 1, let core = selection.core(in: options) {
+                        Section("Core Files") {
+                            optionRow(core)
+                        }
+                        let other = options.filter { $0.id != core.id }
+                        if !other.isEmpty {
+                            Section("Optional Folders") {
+                                ForEach(other) { optionRow($0) }
                             }
-                            .toggleStyle(.checkbox)
-                            .disabled(fixed)
-                            .help(fixed ? "This directory is enabled by another configuration." : path)
+                        }
+                    } else {
+                        Section(selection.mods.count == 1 ? "Folders" : mod.name) {
+                            ForEach(options) { optionRow($0) }
                         }
                     }
                 }
             }
+            .listStyle(.inset)
             HStack {
-                Button("Disable All") { enabled.formIntersection(selection.fixed) }
-                    .disabled(enabled.isSubset(of: selection.fixed))
+                if !selection.setup {
+                    Button("Disable All") { enabled.formIntersection(selection.fixed) }
+                        .disabled(enabled.isSubset(of: selection.fixed))
+                }
                 Spacer()
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("Apply") {
+                Button(selection.setup ? "Enable Selected" : "Apply") {
                     apply(enabled)
                     dismiss()
                 }
@@ -433,8 +469,25 @@ private struct DirectoryEditor: View {
                 .disabled(enabled == selection.enabled)
             }
         }
-        .padding()
-        .frame(minWidth: 620, idealWidth: 760, minHeight: 300, idealHeight: 400)
+        .padding(20)
+        .frame(minWidth: 480, idealWidth: 520, minHeight: 270, idealHeight: 420)
+    }
+
+    private func optionRow(_ option: DirectorySelection.Option) -> some View {
+        let fixed = selection.fixed.contains(option.path)
+        return Toggle(isOn: Binding(
+            get: { enabled.contains(option.path) },
+            set: { checked in
+                if checked { enabled.insert(option.path) } else { enabled.remove(option.path) }
+            }
+        )) {
+            Text(option.title)
+                .lineLimit(2)
+        }
+        .toggleStyle(.checkbox)
+        .disabled(fixed)
+        .padding(.vertical, 3)
+        .help(fixed ? "Enabled by another configuration.\n\(option.path)" : option.path)
     }
 }
 #endif
