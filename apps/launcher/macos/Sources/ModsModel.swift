@@ -162,9 +162,13 @@ final class ModsModel: ObservableObject {
     }
 
     private func writeLinks(_ links: [String: String]) {
+        try? saveLinks(links)
+    }
+
+    private func saveLinks(_ links: [String: String]) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        try? encoder.encode(links).write(to: URL(fileURLWithPath: linksPath))
+        try encoder.encode(links).write(to: URL(fileURLWithPath: linksPath), options: .atomic)
     }
 
     static func nexusID(fromURL text: String) -> Int? {
@@ -274,6 +278,110 @@ final class ModsModel: ObservableObject {
         refresh()
     }
 
+    func deleteMods(_ selected: [Mod]) {
+        guard !selected.isEmpty, !isScanning, !isInstalling, !isChecking,
+            !selected.contains(where: \.isBusy)
+        else { return }
+
+        let roots = selected.map(\.root)
+        let selectedIDs = Set(selected.map(\.id))
+        let fixed = fixedDataDirectories
+        let gameData = launcher.dataFiles.directories.map(\.value.value).filter { path in
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: path)) ?? []
+            return names.contains { $0.caseInsensitiveCompare("Morrowind.esm") == .orderedSame }
+        }
+        let protected = (["/", NSHomeDirectory(), installLocation, developerFolder, launcher.userConfigPath]
+            + Array(fixed) + gameData).filter { !$0.isEmpty }
+        func contains(_ path: String, in folder: String) -> Bool {
+            DataFilesModel.isInModFolder(path, folder: folder)
+        }
+        func canTrash(_ folder: String) -> Bool {
+            guard folder.hasPrefix("/"), directoryExists(folder), let canonical = canonicalPath(folder),
+                cleanPath(folder).caseInsensitiveCompare(canonical) == .orderedSame
+            else { return false }
+            guard !protected.contains(where: { contains($0, in: canonical) }),
+                !fixed.contains(where: { contains(canonical, in: $0) })
+            else { return false }
+            return !mods.contains { mod in
+                !selectedIDs.contains(mod.id)
+                    && ([mod.root] + mod.directories).contains { contains($0, in: canonical) }
+            }
+        }
+        if let unsafe = roots.first(where: { !canTrash($0) }) {
+            status = "Cannot delete the shared, protected, or unavailable folder \(unsafe)."
+            return
+        }
+        let backups = Set(selected.flatMap(\.backups)).filter { backup in
+            !roots.contains(where: { contains(backup, in: $0) }) && canTrash(backup)
+        }
+        confirmDeletion(selected, backups: backups.sorted())
+    }
+
+    private func confirmDeletion(_ selected: [Mod], backups: [String]) {
+        let paths = selected.map(\.root) + backups
+        let listing = paths.prefix(15).map { ($0 as NSString).abbreviatingWithTildeInPath }.joined(separator: "\n")
+        let remainder = paths.count > 15 ? "\nAnd \(paths.count - 15) more folders." : ""
+        let choice = Dialog.ask(
+            selected.count == 1 ? "Delete \(selected[0].name)?" : "Delete \(selected.count) mods?",
+            "Move these folders to the Trash and remove their entries from all launcher profiles?\n\n"
+                + listing + remainder,
+            buttons: ["Move to Trash", "Cancel"])
+        guard choice == 0 else { return }
+
+        let dataFiles = launcher.dataFiles
+        let snapshot = dataFiles.captureModRemovalConfiguration(modDirectories: paths + selected.flatMap(\.directories))
+        var trashed: [String] = []
+        var failures: [String] = []
+        func removed(_ path: String) -> Bool {
+            trashed.contains { DataFilesModel.isInModFolder(path, folder: $0) }
+        }
+        func trash(_ path: String) {
+            guard !removed(path) else { return }
+            do {
+                try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
+                trashed.append(path)
+            } catch {
+                failures.append("\((path as NSString).lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+        for mod in selected.sorted(by: { $0.root.count < $1.root.count }) {
+            trash(mod.root)
+        }
+        let removedMods = selected.filter { removed($0.root) }
+        let removedModBackups = Set(removedMods.flatMap(\.backups))
+        for backup in backups where removedModBackups.contains(backup) {
+            trash(backup)
+        }
+        if !trashed.isEmpty {
+            dataFiles.removeModConfiguration(folders: trashed, from: snapshot)
+            if !launcher.writeSettings() {
+                failures.append("Could not save the updated launcher configuration.")
+            }
+            do {
+                let links = readLinks()
+                let remaining = links.filter { !removed($0.key) }
+                if remaining.count != links.count { try saveLinks(remaining) }
+            } catch {
+                failures.append("Could not remove saved mod links: \(error.localizedDescription)")
+            }
+            let remaining = disabledDirectories.filter { !removed($0) }
+            if remaining != disabledDirectories {
+                disabledDirectories = remaining
+                do {
+                    try saveDisabledDirectories()
+                } catch {
+                    failures.append("Could not remove remembered data directories: \(error.localizedDescription)")
+                }
+            }
+        }
+        let count = removedMods.count
+        status = "Moved \(count) mod\(count == 1 ? "" : "s") to the Trash."
+        if !failures.isEmpty {
+            Dialog.show("Mod deletion incomplete", failures.joined(separator: "\n\n"))
+        }
+        refresh()
+    }
+
     private static func readSetting(_ path: String) -> String {
         FileManager.default.contents(atPath: path).map { String(decoding: $0, as: UTF8.self).trimmed } ?? ""
     }
@@ -337,6 +445,11 @@ final class ModsModel: ObservableObject {
         return paths
     }()
 
+    private func saveDisabledDirectories() throws {
+        let data = try JSONEncoder().encode(disabledDirectories.sorted())
+        try data.write(to: URL(fileURLWithPath: disabledDirectoriesPath), options: .atomic)
+    }
+
     func setDataDirectories(enabling paths: [String], disabling removedPaths: Set<String>) {
         guard !paths.isEmpty || !removedPaths.isEmpty else { return }
         let removable = removedPaths.subtracting(fixedDataDirectories)
@@ -344,8 +457,7 @@ final class ModsModel: ObservableObject {
         disabledDirectories.formUnion(removable)
         disabledDirectories.subtract(paths)
         do {
-            let data = try JSONEncoder().encode(disabledDirectories.sorted())
-            try data.write(to: URL(fileURLWithPath: disabledDirectoriesPath), options: .atomic)
+            try saveDisabledDirectories()
             status = nil
         } catch {
             status = "Could not remember disabled data directories: \(error.localizedDescription)"

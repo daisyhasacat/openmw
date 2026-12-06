@@ -439,6 +439,81 @@ final class DataFilesModel: ObservableObject {
         }
     }
 
+    #if os(macOS)
+    struct ModRemovalConfiguration {
+        let profileDirectories: [String: [(entry: String, path: String)]]
+        let filenames: [String: Set<String>]
+    }
+
+    static func isInModFolder(_ path: String, folder: String) -> Bool {
+        let path = cleanPath(path).lowercased()
+        let folder = cleanPath(folder).lowercased()
+        return path == folder || path.hasPrefix(folder + "/")
+    }
+
+    /// Record file ownership before the directories are moved, including profiles that aren't open.
+    func captureModRemovalConfiguration(modDirectories: [String]) -> ModRemovalConfiguration {
+        saveSettings()
+        let byProfile = Dictionary(uniqueKeysWithValues: launcherSettings.contentLists.map { profile in
+            let paths = launcherSettings.dataDirectoryList(profile).map { entry in
+                let path = gameSettings.processPathSettingValue(SettingValue(entry)).value
+                return (entry: entry, path: canonicalPath(path) ?? path)
+            }
+            return (profile, paths)
+        })
+        let paths = Set(modDirectories + directories.map(\.value.value) + byProfile.values.flatMap { $0.map(\.path) })
+        let filenames = Dictionary(uniqueKeysWithValues: paths.map { path in
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: path)) ?? []
+            return (path, Set(names.map { $0.lowercased() }))
+        })
+        return ModRemovalConfiguration(profileDirectories: byProfile, filenames: filenames)
+    }
+
+    func removeModConfiguration(folders: [String], from snapshot: ModRemovalConfiguration) {
+        func removedPath(_ path: String) -> Bool {
+            folders.contains { Self.isInModFolder(path, folder: $0) }
+        }
+        let removedNames = snapshot.filenames.reduce(into: Set<String>()) { names, entry in
+            if removedPath(entry.key) { names.formUnion(entry.value) }
+        }
+        let fixed = directories.filter { !$0.isEnabled }.map(\.value.value)
+        func filenames(in paths: [String]) -> Set<String> {
+            paths.reduce(into: Set<String>()) { $0.formUnion(snapshot.filenames[$1] ?? []) }
+        }
+        func shouldRemove(_ entry: String, available: Set<String>) -> Bool {
+            if entry.hasPrefix("/"), removedPath(entry) { return true }
+            let name = (entry as NSString).lastPathComponent.lowercased()
+            return removedNames.contains(name) && !available.contains(name)
+        }
+
+        let activeDirectories = selectedDirectories.filter { !removedPath($0.value) }
+        let activeNames = filenames(in: activeDirectories.map(\.value) + fixed)
+        for (profile, paths) in snapshot.profileDirectories {
+            let kept = paths.filter { !removedPath($0.path) }
+            let profilePaths = paths.isEmpty ? activeDirectories.map(\.value) : kept.map(\.path)
+            let available = filenames(in: profilePaths + fixed)
+            launcherSettings.setContentList(
+                profile,
+                directories: kept.map(\.entry),
+                archives: launcherSettings.archiveList(profile).filter { !shouldRemove($0, available: available) },
+                files: launcherSettings.contentListFiles(profile).filter { !shouldRemove($0, available: available) },
+                userFilesInOrder: launcherSettings.userFilesInOrder(profile).filter { !shouldRemove($0, available: available) })
+        }
+        gameSettings.setContentList(
+            directories: activeDirectories,
+            archives: selectedArchives.filter { !gameSettings.isUserSetting($0) || !shouldRemove($0.value, available: activeNames) },
+            files: launcherSettings.contentListFiles(currentProfile))
+        gameSettings.forgetDataDirectories(where: removedPath)
+        let groundcover = gameSettings.values("groundcover").filter(gameSettings.isUserSetting)
+        gameSettings.remove("groundcover")
+        for entry in groundcover.reversed() where !shouldRemove(entry.value, available: activeNames) {
+            gameSettings.setMultiValue("groundcover", entry)
+        }
+        newDataDirs.removeAll(where: removedPath)
+        populateFileViews(currentProfile)
+    }
+    #endif
+
     static let dataFileExtensions: Set<String> = ["esm", "esp", "bsa", "ba2", "omwgame", "omwaddon", "omwscripts"]
     static let dataDirectoryNames: Set<String> = [
         "animations", "bookart", "fonts", "icons", "interface", "l10n", "meshes", "music", "mygui", "scripts",

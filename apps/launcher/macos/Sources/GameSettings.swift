@@ -171,6 +171,11 @@ final class GameSettings {
     /// The data directories that exist, in the order they load.
     var dataDirectories: [SettingValue] { dataDirs.reversed() }
 
+    /// Drops deleted paths from the list of directories resolved when the configuration was read.
+    func forgetDataDirectories(where wasDeleted: (String) -> Bool) {
+        dataDirs.removeAll { wasDeleted($0.value) }
+    }
+
     var archiveList: [SettingValue] { values(Self.archiveKey).reversed() }
 
     var contentList: [SettingValue] { values(Self.contentKey).reversed() }

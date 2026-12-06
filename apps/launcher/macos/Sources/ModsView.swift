@@ -55,6 +55,11 @@ struct ModsView: View {
         shownMods.filter { selection.contains($0.id) }
     }
 
+    private func canDelete(_ mods: [ModsModel.Mod]) -> Bool {
+        !mods.isEmpty && !model.isScanning && !model.isInstalling && !model.isChecking
+            && !mods.contains(where: \.isBusy)
+    }
+
     private func editDirectories(for mods: [ModsModel.Mod]) {
         directorySelection = DirectorySelection(mods: mods, fixed: model.fixedDataDirectories)
     }
@@ -160,6 +165,11 @@ struct ModsView: View {
                         Button("Mark as Up to Date") { model.markUpToDate(mod) }
                     }
                 }
+                if !mods.isEmpty {
+                    Divider()
+                    Button("Delete Mods…", role: .destructive) { model.deleteMods(mods) }
+                        .disabled(!canDelete(mods))
+                }
             }
 
             HStack {
@@ -171,6 +181,9 @@ struct ModsView: View {
                     .lineLimit(2)
                     .textSelection(.enabled)
                 Spacer()
+                Button("Delete…", role: .destructive) { model.deleteMods(selectedMods) }
+                    .disabled(!canDelete(selectedMods))
+                    .help("Move selected mod folders to the Trash and remove their configuration")
                 let old = model.oldVersionPaths.count
                 if old > 0 {
                     Button("Remove Old Versions (\(old))") { model.removeOldVersions() }
