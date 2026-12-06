@@ -45,6 +45,7 @@ struct ModsView: View {
         return model.mods.filter { mod in
             isShown(mod, by: filter)
                 && (query.isEmpty || mod.name.localizedCaseInsensitiveContains(query)
+                    || (mod.detail?.localizedCaseInsensitiveContains(query) ?? false)
                     || mod.root.localizedCaseInsensitiveContains(query))
         }
     }
@@ -215,6 +216,12 @@ struct ModsView: View {
                     badge("Backup", .gray)
                         .help("An update kept the old files:\n" + mod.backups.joined(separator: "\n"))
                 }
+            }
+            if let detail = mod.detail {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
             if let message = mod.message {
                 Text(message)

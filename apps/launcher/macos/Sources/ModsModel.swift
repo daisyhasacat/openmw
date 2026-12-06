@@ -50,6 +50,8 @@ final class ModsModel: ObservableObject {
 
         var isEnabled: Bool { !enabledDirectories.isEmpty }
         var isLinked: Bool { nexusID != nil || homepage != nil || gitRemote != nil }
+        /// The name of the installed file or folder, when it says more than the mod's Nexus name.
+        var detail: String?
 
         // Filled in by an update check
         var latestVersion: String?
@@ -569,8 +571,11 @@ final class ModsModel: ObservableObject {
         return false
     }
 
+    /// Whether path is inside folder, ignoring case as macOS volumes do.
     private static func isInside(_ path: String, _ folder: String) -> Bool {
-        !folder.isEmpty && path.hasPrefix(folder.hasSuffix("/") ? folder : folder + "/")
+        guard !folder.isEmpty else { return false }
+        let prefix = (folder.hasSuffix("/") ? folder : folder + "/").lowercased()
+        return path.lowercased().hasPrefix(prefix)
     }
 
     /// Groups the Data Files page's directories (including ones added but not saved yet) and the data directories in
@@ -595,6 +600,10 @@ final class ModsModel: ObservableObject {
                 }
             }
             installLocation = Self.mainParent(of: downloads.map { Self.modRoot(for: $0, libraries: []) }) ?? ""
+            // Keep the default, so that which mods count as what does not change between launches
+            if !installLocation.isEmpty {
+                try? installLocation.write(toFile: installLocationPath, atomically: true, encoding: .utf8)
+            }
         }
         if developerFolder.isEmpty {
             var counts: [String: Int] = [:]
@@ -605,6 +614,9 @@ final class ModsModel: ObservableObject {
                 }
             }
             developerFolder = counts.max { $0.value < $1.value }?.key ?? ""
+            if !developerFolder.isEmpty {
+                try? developerFolder.write(toFile: developerFolderPath, atomically: true, encoding: .utf8)
+            }
         }
 
         // Never search the home folder or above it: that would take minutes and find unrelated folders.
@@ -613,6 +625,7 @@ final class ModsModel: ObservableObject {
             [installLocation, developerFolder].filter { !$0.isEmpty && $0 != home && !Self.isInside(home, $0) && $0 != "/" })
         let developerFolder = developerFolder
         let links = readLinks()
+        let names = nexusNames.mapValues(\.name)
         refreshGeneration += 1
         let generation = refreshGeneration
         isScanning = true
@@ -620,7 +633,8 @@ final class ModsModel: ObservableObject {
         Task { @MainActor [weak self] in
             let found = await Task.detached {
                 Self.discover(
-                    enabled: enabled, libraries: libraries, developerFolder: developerFolder, links: links, isMod: isMod)
+                    enabled: enabled, libraries: libraries, developerFolder: developerFolder, links: links,
+                    nexusNames: names, isMod: isMod)
             }.value
             guard let self, generation == self.refreshGeneration else { return }
             self.isScanning = false
@@ -639,11 +653,123 @@ final class ModsModel: ObservableObject {
                 }
                 return mod
             }
+            self.fetchNexusNames()
             if self.checkAfterRefresh {
                 self.checkAfterRefresh = false
                 self.checkUpdates()
             }
         }
+    }
+
+    // MARK: Nexus names
+
+    /// A mod's details as Nexus lists them, kept between launches.
+    struct NexusInfo: Codable {
+        var name: String
+        var author: String?
+        var version: String?
+        var fetched: Date
+    }
+
+    private var nexusNamesPath: String {
+        (launcher.userConfigPath as NSString).appendingPathComponent("mods-nexus-cache.json")
+    }
+
+    private lazy var nexusNames: [Int: NexusInfo] = {
+        guard let data = FileManager.default.contents(atPath: nexusNamesPath),
+            let cache = try? JSONDecoder().decode([String: NexusInfo].self, from: data)
+        else { return [:] }
+        return Dictionary(uniqueKeysWithValues: cache.compactMap { key, value in Int(key).map { ($0, value) } })
+    }()
+
+    private var isFetchingNames = false
+
+    /// Looks up the Nexus names of mods not in the cache, or cached over a week ago, and shows them. Nexus's public
+    /// GraphQL API gives them for many mods at once, without an API key.
+    private func fetchNexusNames() {
+        let stale = Date().addingTimeInterval(-7 * 24 * 3600)
+        let ids = Set(mods.compactMap(\.nexusID)).filter { (nexusNames[$0]?.fetched ?? .distantPast) < stale }
+        guard !ids.isEmpty, !isFetchingNames else { return }
+        isFetchingNames = true
+        Task { @MainActor in
+            defer { isFetchingNames = false }
+            var found: [Int: NexusInfo] = [:]
+            for chunk in stride(from: 0, to: ids.count, by: 100).map({ Array(ids.sorted()[$0..<min($0 + 100, ids.count)]) }) {
+                guard let infos = try? await Self.queryNexusNames(chunk) else { return }
+                found.merge(infos) { _, new in new }
+            }
+            nexusNames.merge(found) { _, new in new }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let cache = Dictionary(uniqueKeysWithValues: nexusNames.map { (String($0.key), $0.value) })
+            try? encoder.encode(cache).write(to: URL(fileURLWithPath: nexusNamesPath))
+            for index in mods.indices {
+                if let id = mods[index].nexusID, let info = found[id] {
+                    Self.applyNexusName(info.name, to: &mods[index])
+                }
+            }
+            mods.sort(by: Self.byName)
+        }
+    }
+
+    private static func queryNexusNames(_ ids: [Int]) async throws -> [Int: NexusInfo] {
+        let query = """
+            query($ids: [CompositeDomainWithIdInput!]!) {
+              legacyModsByDomain(ids: $ids, count: 100) { nodes { modId name author version } }
+            }
+            """
+        let body: [String: Any] = [
+            "query": query,
+            "variables": ["ids": ids.map { ["gameDomain": "morrowind", "modId": $0] }],
+        ]
+        var request = URLRequest(url: URL(string: "https://api.nexusmods.com/v2/graphql")!)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("OpenMW Launcher", forHTTPHeaderField: "Application-Name")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, _) = try await URLSession.shared.data(for: request)
+        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let nodes = ((json?["data"] as? [String: Any])?["legacyModsByDomain"] as? [String: Any])?["nodes"] as? [[String: Any]]
+        guard let nodes else { throw NexusError.badResponse }
+        var result: [Int: NexusInfo] = [:]
+        for node in nodes {
+            guard let id = node["modId"] as? Int, let name = node["name"] as? String, !name.isEmpty else { continue }
+            result[id] = NexusInfo(
+                name: name, author: node["author"] as? String, version: node["version"] as? String, fetched: Date())
+        }
+        return result
+    }
+
+    /// Orders mods by name, ignoring a leading note such as "(OpenMW 0.49)" that some Nexus names start with.
+    private static func byName(_ a: Mod, _ b: Mod) -> Bool {
+        func key(_ name: String) -> String {
+            name.replacingOccurrences(of: #"^\s*[\(\[][^\)\]]*[\)\]]\s*"#, with: "", options: .regularExpression)
+        }
+        return key(a.name).localizedCaseInsensitiveCompare(key(b.name)) == .orderedAscending
+    }
+
+    /// Names the mod as Nexus does, keeping the installed file's or folder's name as its detail when it adds to it,
+    /// such as "BCOM Core" for "Beautiful Cities of Morrowind - BCOM Core".
+    private static func applyNexusName(_ nexusName: String, to mod: inout Mod) {
+        let local = mod.detail ?? mod.name
+        func simple(_ text: String) -> String {
+            text.lowercased().replacingOccurrences(of: "_", with: " ").filter { $0.isLetter || $0.isNumber }
+        }
+        mod.name = nexusName
+        var detail = local
+        for suffix in [".zip", ".7z", ".rar"] where detail.lowercased().hasSuffix(suffix) {
+            detail = String(detail.dropLast(suffix.count))
+        }
+        // "Beautiful Cities of Morrowind - BCOM Core" says only "BCOM Core" more
+        let separators = CharacterSet(charactersIn: " -_:")
+        if detail.lowercased().hasPrefix(nexusName.lowercased()),
+            let next = detail.dropFirst(nexusName.count).unicodeScalars.first, separators.contains(next)
+        {
+            detail = String(detail.dropFirst(nexusName.count)).trimmingCharacters(in: separators)
+        }
+        // A folder name that only repeats the Nexus name, in other spelling, says nothing more
+        let simpleDetail = simple(detail)
+        mod.detail = simpleDetail.isEmpty || simple(nexusName).contains(simpleDetail) ? nil : detail
     }
 
     /// Refreshes the list when the page shows, and checks for updates the first time.
@@ -657,7 +783,7 @@ final class ModsModel: ObservableObject {
 
     private static func discover(
         enabled: [String], libraries: Set<String>, developerFolder: String, links: [String: String],
-        isMod: (String) -> Bool
+        nexusNames: [Int: String], isMod: (String) -> Bool
     ) -> [Mod] {
         let fm = FileManager.default
         let enabledSet = Set(enabled)
@@ -705,7 +831,7 @@ final class ModsModel: ObservableObject {
                 mod.installedVersion = parsed.version
                 mod.uploadTimestamp = parsed.timestamp
             }
-            mod.isDev = isInside(root, developerFolder)
+            mod.isDev = ([root] + mod.directories).contains { isInside($0, developerFolder) }
             mod.gitRemote = gitRemote(near: root)
             mod.hasInstaller = ((try? fm.contentsOfDirectory(atPath: root)) ?? []).contains { $0.lowercased() == "fomod" }
             byRoot[root] = mod
@@ -781,7 +907,12 @@ final class ModsModel: ObservableObject {
                 mods[index].isOldVersion = true
             }
         }
-        return mods.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        for index in mods.indices {
+            if let id = mods[index].nexusID, let name = nexusNames[id] {
+                applyNexusName(name, to: &mods[index])
+            }
+        }
+        return mods.sorted(by: byName)
     }
 
     // MARK: Nexus API
