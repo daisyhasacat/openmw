@@ -425,6 +425,20 @@ final class DataFilesModel: ObservableObject {
         refresh()
     }
 
+    /// Changes the selected data paths together, keeping the order of paths already in the profile.
+    func setModDirectories(enabling paths: [String], disabling removedPaths: Set<String>) {
+        let previousCount = directories.count
+        directories.removeAll { $0.isEnabled && removedPaths.contains($0.value.value) }
+        let removed = directories.count != previousCount
+        var existing = Set(directories.map(\.value.value))
+        let added = paths.filter { directoryExists($0) && existing.insert($0).inserted }
+        if !added.isEmpty {
+            insertDirectories(added, at: directories.count)
+        } else if removed {
+            refresh()
+        }
+    }
+
     static let dataFileExtensions: Set<String> = ["esm", "esp", "bsa", "ba2", "omwgame", "omwaddon", "omwscripts"]
     static let dataDirectoryNames: Set<String> = [
         "animations", "bookart", "fonts", "icons", "interface", "l10n", "meshes", "music", "mygui", "scripts",

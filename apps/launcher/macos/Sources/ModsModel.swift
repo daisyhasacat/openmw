@@ -31,8 +31,6 @@ final class ModsModel: ObservableObject {
         var isDev = false
         /// The data directories the Data Files page lists; empty if the mod is only on disk.
         var enabledDirectories: [String] = []
-        /// Has installer (FOMOD) options, so its folders are chosen by hand.
-        var hasInstaller = false
         /// A page other than Nexus: a homepage from the mod's metadata, or a link the user set.
         var homepage: URL?
         /// Whether the user set the mod's link.
@@ -318,11 +316,37 @@ final class ModsModel: ObservableObject {
         refresh()
     }
 
-    /// Adds a mod found on disk to the Data Files page's directories.
-    func addToDataFiles(_ mod: Mod) {
-        launcher.dataFiles.addDataDirectories(in: mod.directories)
+    /// Paths supplied by the engine or by configuration files the launcher does not edit.
+    var fixedDataDirectories: Set<String> {
+        Set(launcher.dataFiles.directories.filter { !$0.isEnabled }.map(\.value.value))
+    }
+
+    private var disabledDirectoriesPath: String {
+        (launcher.userConfigPath as NSString).appendingPathComponent("mods-disabled-directories.json")
+    }
+
+    /// Keep disabled mods discoverable even when they are outside the scanned libraries.
+    private lazy var disabledDirectories: Set<String> = {
+        guard let data = FileManager.default.contents(atPath: disabledDirectoriesPath),
+            let paths = try? JSONDecoder().decode(Set<String>.self, from: data)
+        else { return [] }
+        return paths
+    }()
+
+    func setDataDirectories(enabling paths: [String], disabling removedPaths: Set<String>) {
+        guard !paths.isEmpty || !removedPaths.isEmpty else { return }
+        let removable = removedPaths.subtracting(fixedDataDirectories)
+        launcher.dataFiles.setModDirectories(enabling: paths, disabling: removable)
+        disabledDirectories.formUnion(removable)
+        disabledDirectories.subtract(paths)
+        do {
+            let data = try JSONEncoder().encode(disabledDirectories.sorted())
+            try data.write(to: URL(fileURLWithPath: disabledDirectoriesPath), options: .atomic)
+            status = nil
+        } catch {
+            status = "Could not remember disabled data directories: \(error.localizedDescription)"
+        }
         refresh()
-        status = "Added \(mod.name) to the data directories. Enable its plugins on the Data Files page."
     }
 
     func open(_ url: URL?) {
@@ -624,6 +648,7 @@ final class ModsModel: ObservableObject {
         let libraries = Set(
             [installLocation, developerFolder].filter { !$0.isEmpty && $0 != home && !Self.isInside(home, $0) && $0 != "/" })
         let developerFolder = developerFolder
+        let disabled = disabledDirectories.sorted()
         let links = readLinks()
         let names = nexusNames.mapValues(\.name)
         refreshGeneration += 1
@@ -633,8 +658,8 @@ final class ModsModel: ObservableObject {
         Task { @MainActor [weak self] in
             let found = await Task.detached {
                 Self.discover(
-                    enabled: enabled, libraries: libraries, developerFolder: developerFolder, links: links,
-                    nexusNames: names, isMod: isMod)
+                    enabled: enabled, disabled: disabled, libraries: libraries, developerFolder: developerFolder,
+                    links: links, nexusNames: names, isMod: isMod)
             }.value
             guard let self, generation == self.refreshGeneration else { return }
             self.isScanning = false
@@ -782,12 +807,12 @@ final class ModsModel: ObservableObject {
     }
 
     private static func discover(
-        enabled: [String], libraries: Set<String>, developerFolder: String, links: [String: String],
+        enabled: [String], disabled: [String], libraries: Set<String>, developerFolder: String, links: [String: String],
         nexusNames: [Int: String], isMod: (String) -> Bool
     ) -> [Mod] {
         let fm = FileManager.default
         let enabledSet = Set(enabled)
-        var found: [String] = []
+        var found = disabled.filter(directoryExists)
         for library in libraries.sorted() where directoryExists(library) {
             scan(library, depth: 6, into: &found)
         }
@@ -833,7 +858,6 @@ final class ModsModel: ObservableObject {
             }
             mod.isDev = ([root] + mod.directories).contains { isInside($0, developerFolder) }
             mod.gitRemote = gitRemote(near: root)
-            mod.hasInstaller = ((try? fm.contentsOfDirectory(atPath: root)) ?? []).contains { $0.lowercased() == "fomod" }
             byRoot[root] = mod
             order.append(root)
         }

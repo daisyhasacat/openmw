@@ -7,6 +7,7 @@ struct ModsView: View {
     @State private var installInput = ""
     @State private var filter = Filter.all
     @State private var search = ""
+    @State private var directorySelection: DirectorySelection?
     /// Mods in the developer folder are hidden unless asked for, or the Dev filter is chosen.
     @State private var showDev = false
 
@@ -48,6 +49,14 @@ struct ModsView: View {
                     || (mod.detail?.localizedCaseInsensitiveContains(query) ?? false)
                     || mod.root.localizedCaseInsensitiveContains(query))
         }
+    }
+
+    private var selectedMods: [ModsModel.Mod] {
+        shownMods.filter { selection.contains($0.id) }
+    }
+
+    private func editDirectories(for mods: [ModsModel.Mod]) {
+        directorySelection = DirectorySelection(mods: mods, fixed: model.fixedDataDirectories)
     }
 
     var body: some View {
@@ -96,6 +105,9 @@ struct ModsView: View {
                 Toggle("Show Development Mods", isOn: $showDev)
                     .fixedSize()
                     .help("Show the mods in the developer folder in every list, not only under Dev")
+                Button("Data Directories…") { editDirectories(for: selectedMods) }
+                    .disabled(selectedMods.isEmpty || model.isScanning)
+                    .help("Enable or disable data directories for the selected mods")
             }
 
             Table(shownMods, selection: $selection) {
@@ -123,7 +135,12 @@ struct ModsView: View {
                 .width(min: 80, ideal: 90, max: 110)
             }
             .contextMenu(forSelectionType: ModsModel.Mod.ID.self) { ids in
-                if let id = ids.first, let mod = model.mods.first(where: { $0.id == id }) {
+                let mods = shownMods.filter { ids.contains($0.id) }
+                if !mods.isEmpty {
+                    Button("Data Directories…") { editDirectories(for: mods) }
+                        .disabled(model.isScanning)
+                }
+                if mods.count == 1, let mod = mods.first {
                     Button("Show in Finder") { model.reveal(mod) }
                     if let url = mod.nexusFilesURL {
                         Button("Open Nexus Files Page") { model.open(url) }
@@ -151,6 +168,7 @@ struct ModsView: View {
                 let old = model.oldVersionPaths.count
                 if old > 0 {
                     Button("Remove Old Versions (\(old))") { model.removeOldVersions() }
+                        .disabled(model.isScanning)
                         .help("Move update backups and older copies of mods that are not enabled to the Trash")
                 }
                 Button("Refresh") { model.refresh() }
@@ -159,6 +177,15 @@ struct ModsView: View {
             }
         }
         .onAppear { model.pageAppeared() }
+        .sheet(item: $directorySelection) { selection in
+            DirectoryEditor(selection: selection) { enabled in
+                let paths = selection.mods.flatMap(\.directories)
+                let previouslyEnabled = selection.enabled
+                model.setDataDirectories(
+                    enabling: paths.filter { enabled.contains($0) && !previouslyEnabled.contains($0) },
+                    disabling: previouslyEnabled.subtracting(enabled))
+            }
+        }
     }
 
     private var summary: String {
@@ -308,13 +335,75 @@ struct ModsView: View {
         } else if mod.updateAvailable {
             Button("Update") { model.update(mod) }
                 .help("Download \(mod.latestVersion ?? "the latest version") and replace this mod's files, keeping the old ones")
-        } else if !mod.isEnabled && !mod.hasInstaller {
-            Button("Add") { model.addToDataFiles(mod) }
-                .help("Add this mod's data directories on the Data Files page")
         } else if !mod.isEnabled {
-            Text("Has options").foregroundStyle(.secondary)
-                .help("This mod has installer options: add the folders you want on the Data Files page")
+            Button("Enable…") { editDirectories(for: [mod]) }
+                .disabled(model.isScanning)
         }
+    }
+}
+
+private struct DirectorySelection: Identifiable {
+    let id = UUID()
+    let mods: [ModsModel.Mod]
+    let fixed: Set<String>
+    var enabled: Set<String> { Set(mods.flatMap(\.enabledDirectories)) }
+}
+
+private struct DirectoryEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var enabled: Set<String>
+    let selection: DirectorySelection
+    let apply: (Set<String>) -> Void
+
+    init(selection: DirectorySelection, apply: @escaping (Set<String>) -> Void) {
+        self.selection = selection
+        self.apply = apply
+        _enabled = State(initialValue: selection.enabled)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Mod Data Directories").font(.headline)
+            Text("Enable plugins and archives on the Data Files page.")
+                .foregroundStyle(.secondary)
+            List {
+                ForEach(selection.mods) { mod in
+                    Section(mod.name) {
+                        ForEach(mod.directories, id: \.self) { path in
+                            let fixed = selection.fixed.contains(path)
+                            Toggle(isOn: Binding(
+                                get: { enabled.contains(path) },
+                                set: { checked in
+                                    if checked { enabled.insert(path) } else { enabled.remove(path) }
+                                }
+                            )) {
+                                Text(path)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            .toggleStyle(.checkbox)
+                            .disabled(fixed)
+                            .help(fixed ? "This directory is enabled by another configuration." : path)
+                        }
+                    }
+                }
+            }
+            HStack {
+                Button("Disable All") { enabled.formIntersection(selection.fixed) }
+                    .disabled(enabled.isSubset(of: selection.fixed))
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Apply") {
+                    apply(enabled)
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(enabled == selection.enabled)
+            }
+        }
+        .padding()
+        .frame(minWidth: 620, idealWidth: 760, minHeight: 300, idealHeight: 400)
     }
 }
 #endif
