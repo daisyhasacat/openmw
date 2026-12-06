@@ -119,6 +119,7 @@ final class Launcher: ObservableObject {
         #endif
         case dataFiles = "Data Files"
         #if os(macOS)
+            case mods = "Mods"
             case display = "Display"
         #endif
         case settings = "Settings"
@@ -135,6 +136,7 @@ final class Launcher: ObservableObject {
             #endif
             case .dataFiles: return "doc.on.doc"
             #if os(macOS)
+                case .mods: return "shippingbox"
                 case .display: return "display"
             #endif
             case .settings: return "gearshape"
@@ -151,6 +153,7 @@ final class Launcher: ObservableObject {
             #endif
             case .dataFiles: return "Allows to setup data files and directories"
             #if os(macOS)
+                case .mods: return "Lists installed mods, checks Nexus Mods for updates and installs mods"
                 case .display: return "Allows to change display settings"
             #endif
             case .settings: return "Allows to tweak engine settings"
@@ -172,6 +175,7 @@ final class Launcher: ObservableObject {
     #if os(macOS)
         private(set) lazy var display = DisplayModel()
         private(set) lazy var importer = ImportModel(launcher: self)
+        private(set) lazy var mods = ModsModel(launcher: self)
         private var wizard: Process?
     #endif
     private(set) lazy var settings = SettingsModel(launcher: self)
@@ -266,6 +270,7 @@ final class Launcher: ObservableObject {
             settings.loadSettings()
             #if os(macOS)
                 importer.loadSettings()
+                mods.loadSettings()
             #endif
         }
 
@@ -294,6 +299,9 @@ final class Launcher: ObservableObject {
             guard display.loadSettings() else { return false }
         #endif
         settings.loadSettings()
+        #if os(macOS)
+            mods.refresh()
+        #endif
         return true
     }
 

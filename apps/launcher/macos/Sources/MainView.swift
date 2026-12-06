@@ -88,6 +88,7 @@ struct MainView: View {
                 Group {
                     switch launcher.page {
                     case .dataFiles: DataFilesView(model: launcher.dataFiles, content: launcher.dataFiles.content)
+                    case .mods: ModsView(model: launcher.mods)
                     case .display: DisplayView(model: launcher.display)
                     case .settings:
                         SettingsView(model: launcher.settings, dataFiles: launcher.dataFiles)

@@ -30,12 +30,14 @@ set(LAUNCHER_SWIFT_SOURCES
     Sources/DisplayModel.swift
     Sources/SettingsModel.swift
     Sources/ImportModel.swift
+    Sources/ModsModel.swift
     Sources/LauncherApp.swift
     Sources/MainView.swift
     Sources/DataFilesView.swift
     Sources/DisplayView.swift
     Sources/SettingsView.swift
     Sources/ImportView.swift
+    Sources/ModsView.swift
 )
 
 add_executable(openmw-launcher ${LAUNCHER_SWIFT_SOURCES})

@@ -387,6 +387,26 @@ final class DataFilesModel: ObservableObject {
         refresh()
     }
 
+    /// Adds the data directories found in each of roots (the root itself if it has data, else its subdirectories that
+    /// do) at the end, skipping those already listed. Returns the directories added.
+    @discardableResult
+    func addDataDirectories(in roots: [String]) -> [String] {
+        var found: [String] = []
+        for root in roots {
+            Self.contentSubdirectories(canonicalPath(root) ?? root, into: &found)
+        }
+        var paths: [String] = []
+        for path in found
+        where !paths.contains(path) && !directories.contains(where: { $0.value.value == path })
+        {
+            paths.append(path)
+        }
+        if !paths.isEmpty {
+            insertDirectories(paths, at: directories.count)
+        }
+        return paths
+    }
+
     /// Adds dropped directories at the end.
     func addDroppedDirectories(_ urls: [URL]) {
         let paths = urls.compactMap { url -> String? in
