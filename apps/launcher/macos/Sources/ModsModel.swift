@@ -696,7 +696,7 @@ final class ModsModel: ObservableObject {
             } else if let parsed = parseNexusFolder(folderName) {
                 // Names like "Tamriel Rebuilt 25.08.12" repeat the version, which updates make wrong
                 var name = parsed.fileName.replacingOccurrences(of: "_", with: " ")
-                if name.hasSuffix(" " + parsed.version) {
+                if parsed.version.contains(where: \.isNumber), name.hasSuffix(" " + parsed.version) {
                     name = String(name.dropLast(parsed.version.count + 1))
                 }
                 mod.name = name

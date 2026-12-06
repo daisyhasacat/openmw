@@ -7,6 +7,8 @@ struct ModsView: View {
     @State private var installInput = ""
     @State private var filter = Filter.all
     @State private var search = ""
+    /// Mods in the developer folder are hidden unless asked for, or the Dev filter is chosen.
+    @State private var showDev = false
 
     enum Filter: String, CaseIterable, Identifiable {
         case all = "All"
@@ -34,10 +36,14 @@ struct ModsView: View {
         }
     }
 
+    private func isShown(_ mod: ModsModel.Mod, by filter: Filter) -> Bool {
+        filter.includes(mod) && (showDev || filter == .dev || !mod.isDev)
+    }
+
     private var shownMods: [ModsModel.Mod] {
         let query = search.trimmed
         return model.mods.filter { mod in
-            filter.includes(mod)
+            isShown(mod, by: filter)
                 && (query.isEmpty || mod.name.localizedCaseInsensitiveContains(query)
                     || mod.root.localizedCaseInsensitiveContains(query))
         }
@@ -79,13 +85,16 @@ struct ModsView: View {
             HStack {
                 Picker("", selection: $filter) {
                     ForEach(Filter.allCases) { filter in
-                        Text("\(filter.rawValue) (\(model.mods.filter(filter.includes).count))").tag(filter)
+                        Text("\(filter.rawValue) (\(model.mods.filter { isShown($0, by: filter) }.count))").tag(filter)
                     }
                 }
                 .labelsHidden()
                 .fixedSize()
                 TextField("", text: $search, prompt: Text("Search"))
                     .textFieldStyle(.roundedBorder)
+                Toggle("Show Development Mods", isOn: $showDev)
+                    .fixedSize()
+                    .help("Show the mods in the developer folder in every list, not only under Dev")
             }
 
             Table(shownMods, selection: $selection) {
