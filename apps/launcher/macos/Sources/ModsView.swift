@@ -15,6 +15,8 @@ struct ModsView: View {
         case nexus = "Nexus"
         case dev = "Dev"
         case updates = "Updates"
+        case old = "Old Versions"
+        case unlinked = "Unlinked"
 
         var id: String { rawValue }
 
@@ -26,6 +28,8 @@ struct ModsView: View {
             case .nexus: return mod.nexusID != nil
             case .dev: return mod.isDev
             case .updates: return mod.updateAvailable
+            case .old: return mod.isOldVersion || !mod.backups.isEmpty
+            case .unlinked: return !mod.isLinked
             }
         }
     }
@@ -90,13 +94,15 @@ struct ModsView: View {
                 }
                 .width(min: 180, ideal: 300)
                 TableColumn("Installed") { mod in
-                    Text(mod.installedVersion ?? "—").foregroundStyle(.secondary)
+                    Text(mod.installedVersion ?? "—")
+                        .foregroundStyle(mod.checkState == .upToDate ? .green : .secondary)
+                        .help(mod.checkState == .upToDate ? "The latest version is installed" : "")
                 }
                 .width(min: 60, ideal: 80, max: 120)
                 TableColumn("Latest") { mod in
                     latest(mod)
                 }
-                .width(min: 70, ideal: 100, max: 140)
+                .width(min: 90, ideal: 130, max: 170)
                 TableColumn("Links") { mod in
                     links(mod)
                 }
@@ -115,6 +121,11 @@ struct ModsView: View {
                     if let remote = mod.gitRemote {
                         Button("Open Repository") { model.open(remote) }
                     }
+                    Divider()
+                    Button(mod.isLinked ? "Change Link…" : "Set Link…") { model.editLink(mod) }
+                    if mod.nexusID != nil && mod.latestVersion != nil && mod.checkState != .upToDate {
+                        Button("Mark as Up to Date") { model.markUpToDate(mod) }
+                    }
                 }
             }
 
@@ -127,17 +138,25 @@ struct ModsView: View {
                     .lineLimit(2)
                     .textSelection(.enabled)
                 Spacer()
+                let old = model.oldVersionPaths.count
+                if old > 0 {
+                    Button("Remove Old Versions (\(old))") { model.removeOldVersions() }
+                        .help("Move update backups and older copies of mods that are not enabled to the Trash")
+                }
                 Button("Refresh") { model.refresh() }
                 Button("Check for Updates") { model.checkUpdates() }
                     .disabled(model.isChecking || model.apiKey.trimmed.isEmpty)
             }
         }
-        .onAppear { model.refresh() }
+        .onAppear { model.pageAppeared() }
     }
 
     private var summary: String {
         let mods = model.mods
-        return "\(mods.count) mods: \(mods.filter(\.isEnabled).count) enabled, \(mods.filter { $0.nexusID != nil }.count) from Nexus, \(mods.filter(\.isDev).count) in development"
+        let upToDate = mods.filter { $0.checkState == .upToDate }.count
+        let updates = mods.filter(\.updateAvailable).count
+        return "\(mods.count) mods: \(mods.filter(\.isEnabled).count) enabled, \(mods.filter(\.isDev).count) in development"
+            + (upToDate + updates > 0 ? ", \(upToDate) up to date, \(updates) with updates" : "")
     }
 
     private func folderRow(_ title: String, _ path: String, help: String, choose: @escaping () -> Void) -> some View {
@@ -178,8 +197,14 @@ struct ModsView: View {
                 if mod.isDev {
                     badge("Dev", .purple)
                 }
-                if !mod.isEnabled {
+                if mod.isOldVersion {
+                    badge("Old Version", .orange)
+                } else if !mod.isEnabled {
                     badge("Not Enabled", .gray)
+                }
+                if !mod.backups.isEmpty {
+                    badge("Backup", .gray)
+                        .help("An update kept the old files:\n" + mod.backups.joined(separator: "\n"))
                 }
             }
             if let message = mod.message {
@@ -199,13 +224,40 @@ struct ModsView: View {
         case .checking:
             ProgressView().controlSize(.small)
         case .outdated:
-            Text(mod.latestVersion ?? "newer").foregroundStyle(.orange).bold()
+            Label(
+                mod.latestVersion == nil || mod.latestVersion == mod.installedVersion ? "Newer file" : mod.latestVersion!,
+                systemImage: "arrow.up.circle.fill"
+            )
+            .foregroundStyle(.orange)
+            .help("Update available: \(mod.latestVersion ?? "a newer version")")
+        case .likelyOutdated:
+            Label("Likely \(mod.latestVersion ?? "newer")", systemImage: "arrow.up.circle")
+                .foregroundStyle(.orange)
+                .help("Nexus's latest version, \(mod.latestVersion ?? "?"), came out after this mod was installed. If you have it, right-click, Mark as Up to Date")
+        case .likelyUpToDate:
+            Label("Likely up to date", systemImage: "checkmark.circle")
+                .foregroundStyle(.green.opacity(0.75))
+                .help("Installed after Nexus's latest version, \(mod.latestVersion ?? "?"), came out. Right-click, Mark as Up to Date, to confirm")
         case .upToDate:
-            Label(mod.latestVersion ?? "Current", systemImage: "checkmark").foregroundStyle(.green)
+            Label("Up to date", systemImage: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+                .help("Nexus's latest version is \(mod.latestVersion ?? "installed")")
+        case .installedUnknown:
+            Label(mod.latestVersion ?? "?", systemImage: "questionmark.circle")
+                .foregroundStyle(.secondary)
+                .help("Nexus's latest version. Which version is installed is unknown: right-click, Mark as Up to Date, if you have it")
         case .error:
-            Image(systemName: "exclamationmark.triangle").foregroundStyle(.red).help(mod.message ?? "")
+            Label("Error", systemImage: "exclamationmark.triangle").foregroundStyle(.red).help(mod.message ?? "")
         case .unknown:
-            Text(mod.nexusID == nil ? "" : "—").foregroundStyle(.secondary)
+            if mod.isDev {
+                Text("In development").foregroundStyle(.secondary)
+            } else if mod.isOldVersion {
+                Text("Replaced").foregroundStyle(.secondary)
+            } else if mod.nexusID == nil {
+                Text("Not on Nexus").foregroundStyle(.tertiary)
+            } else {
+                Text("—").foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -219,7 +271,13 @@ struct ModsView: View {
                 Button("Nexus") { model.open(nexus) }
                     .help(nexus.absoluteString)
             }
-            if !mod.isDev {
+            if let homepage = mod.homepage {
+                Button("Page") { model.open(homepage) }
+                    .help(homepage.absoluteString)
+            }
+            if !mod.isLinked {
+                Button("Link…") { model.editLink(mod) }
+                    .help("Set this mod's Nexus page or other page")
                 Button("MOMW") { model.open(mod.momwURL) }
                     .help("Search Modding-OpenMW for \(mod.name)")
             }

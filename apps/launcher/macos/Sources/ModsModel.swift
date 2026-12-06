@@ -33,8 +33,23 @@ final class ModsModel: ObservableObject {
         var enabledDirectories: [String] = []
         /// Has installer (FOMOD) options, so its folders are chosen by hand.
         var hasInstaller = false
+        /// A page other than Nexus: a homepage from the mod's metadata, or a link the user set.
+        var homepage: URL?
+        /// Whether the user set the mod's link.
+        var hasUserLink = false
+        /// The version in the mod's -metadata.toml, which updates keep current unlike the folder name.
+        var metadataVersion: String?
+        /// Folders an update replaced, kept as <folder>.bak-<time>.
+        var backups: [String] = []
+        /// When an update last replaced the mod's files.
+        var replacedAt: Date?
+        /// An older copy of a mod also installed in a newer version, and not enabled.
+        var isOldVersion = false
+        /// When the files were installed, as far as the disk tells: the folder's creation or its newest file.
+        var installedAt: Date?
 
         var isEnabled: Bool { !enabledDirectories.isEmpty }
+        var isLinked: Bool { nexusID != nil || homepage != nil || gitRemote != nil }
 
         // Filled in by an update check
         var latestVersion: String?
@@ -43,9 +58,17 @@ final class ModsModel: ObservableObject {
         var isBusy = false
         var message: String?
 
-        enum CheckState { case unknown, checking, upToDate, outdated, error }
+        enum CheckState {
+            case unknown, checking, upToDate, outdated, error
+            /// Nexus has a latest version, but which one is installed is unknown.
+            case installedUnknown
+            /// Installed after Nexus's latest version came out, though its version is unknown.
+            case likelyUpToDate
+            /// Installed before Nexus's latest version came out, though its version is unknown.
+            case likelyOutdated
+        }
 
-        var updateAvailable: Bool { checkState == .outdated }
+        var updateAvailable: Bool { checkState == .outdated || checkState == .likelyOutdated }
 
         var nexusURL: URL? {
             nexusID.flatMap { URL(string: "https://www.nexusmods.com/morrowind/mods/\($0)") }
@@ -57,7 +80,7 @@ final class ModsModel: ObservableObject {
 
         /// A Modding-OpenMW search for the mod's name; MOMW has no id to derive a mod page from.
         var momwURL: URL? {
-            var components = URLComponents(string: "https://modding-openmw.com/mods/")!
+            var components = URLComponents(string: "https://modding-openmw.com/search/")!
             components.queryItems = [URLQueryItem(name: "q", value: name)]
             return components.url
         }
@@ -73,6 +96,9 @@ final class ModsModel: ObservableObject {
     @Published private(set) var isInstalling = false
     @Published private(set) var isScanning = false
     private var refreshGeneration = 0
+    /// Whether to check for updates once the mods are found, the first time the page shows.
+    private var checkAfterRefresh = false
+    private var checkedOnce = false
     /// The status of the last check or install.
     @Published private(set) var status: String?
     /// Where new mods are unpacked, and searched for mods not in the Data Files list; by default the folder holding
@@ -117,6 +143,131 @@ final class ModsModel: ObservableObject {
 
     private var developerFolderPath: String {
         (launcher.userConfigPath as NSString).appendingPathComponent("mods-developer-folder")
+    }
+
+    /// Links the user set for mods, by mod folder: a Nexus mod page or any other page.
+    private var linksPath: String {
+        (launcher.userConfigPath as NSString).appendingPathComponent("mods-links.json")
+    }
+
+    private func readLinks() -> [String: String] {
+        guard let data = FileManager.default.contents(atPath: linksPath),
+            let links = try? JSONDecoder().decode([String: String].self, from: data)
+        else { return [:] }
+        return links
+    }
+
+    private func writeLinks(_ links: [String: String]) {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        try? encoder.encode(links).write(to: URL(fileURLWithPath: linksPath))
+    }
+
+    static func nexusID(fromURL text: String) -> Int? {
+        Pattern(#"nexusmods\.com/morrowind/mods/(\d+)"#).match(text).flatMap { Int($0[1]) }
+    }
+
+    /// Asks for the mod's Nexus page or other page, and keeps it.
+    func editLink(_ mod: Mod) {
+        let alert = NSAlert()
+        alert.messageText = "Link for \(mod.name)"
+        alert.informativeText = "Enter a Nexus mod page or id, or any other page for this mod."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 380, height: 24))
+        field.placeholderString = "https://www.nexusmods.com/morrowind/mods/12345"
+        field.stringValue = readLinks()[mod.root] ?? mod.nexusURL?.absoluteString ?? mod.homepage?.absoluteString ?? ""
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        if mod.hasUserLink {
+            alert.addButton(withTitle: "Remove Link")
+        }
+        alert.window.initialFirstResponder = field
+        var links = readLinks()
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            var text = field.stringValue.trimmed
+            if let id = Int(text) {
+                text = "https://www.nexusmods.com/morrowind/mods/\(id)"
+            }
+            guard !text.isEmpty else { return }
+            if !text.contains("://") {
+                text = "https://" + text
+            }
+            links[mod.root] = text
+        case .alertThirdButtonReturn:
+            links[mod.root] = nil
+        default:
+            return
+        }
+        writeLinks(links)
+        refresh()
+    }
+
+    /// Records that the mod has Nexus's latest version, for mods whose installed version cannot be told otherwise.
+    func markUpToDate(_ mod: Mod) {
+        var marker = Self.readMarker(mod.root) ?? Marker()
+        marker.nexusID = mod.nexusID ?? marker.nexusID
+        marker.fileID = mod.latestFileID ?? marker.fileID
+        marker.version = mod.latestVersion ?? marker.version
+        marker.updatedAt = Date()
+        Self.writeMarker(marker, to: mod.root)
+        modify(mod.id) {
+            $0.installedVersion = mod.latestVersion ?? $0.installedVersion
+            $0.installedFileID = mod.latestFileID
+            $0.checkState = .upToDate
+            $0.message = nil
+        }
+    }
+
+    // MARK: Old versions
+
+    /// Update backups and old copies of mods, which can go.
+    var oldVersionPaths: [String] {
+        mods.flatMap(\.backups) + mods.filter(\.isOldVersion).map(\.root)
+    }
+
+    /// Moves update backups and old copies of mods to the Trash, after asking.
+    func removeOldVersions() {
+        let paths = oldVersionPaths
+        guard !paths.isEmpty else { return }
+        let home = NSHomeDirectory()
+        var list = paths.prefix(25).map { "• " + ($0.hasPrefix(home) ? "~" + $0.dropFirst(home.count) : $0) }
+        if paths.count > 25 {
+            list.append("and \(paths.count - 25) more")
+        }
+        let choice = Dialog.ask(
+            "Move \(paths.count) old version\(paths.count == 1 ? "" : "s") to the Trash?",
+            "These are folders kept by updates and older copies of mods installed in a newer version, which are not enabled:\n\n"
+                + list.joined(separator: "\n"),
+            buttons: ["Move to Trash", "Cancel"])
+        guard choice == 0 else { return }
+
+        // The backups show when a mod was last updated; keep that, as the folder name keeps the old version.
+        for mod in mods where !mod.backups.isEmpty {
+            var marker = Self.readMarker(mod.root) ?? Marker()
+            marker.nexusID = marker.nexusID ?? mod.nexusID
+            if let replacedAt = mod.replacedAt, (marker.updatedAt ?? .distantPast) < replacedAt {
+                marker.updatedAt = replacedAt
+            }
+            if mod.checkState == .upToDate {
+                marker.fileID = mod.latestFileID ?? marker.fileID
+                marker.version = mod.latestVersion ?? marker.version
+            }
+            Self.writeMarker(marker, to: mod.root)
+        }
+
+        var failed: [String] = []
+        for path in paths {
+            do {
+                try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
+            } catch {
+                failed.append((path as NSString).lastPathComponent)
+            }
+        }
+        status =
+            "Moved \(paths.count - failed.count) old version\(paths.count - failed.count == 1 ? "" : "s") to the Trash."
+            + (failed.isEmpty ? "" : " Could not move: " + failed.joined(separator: ", "))
+        refresh()
     }
 
     private static func readSetting(_ path: String) -> String {
@@ -276,10 +427,12 @@ final class ModsModel: ObservableObject {
     /// What the launcher records in a mod folder it installed or updated, as the folder's name keeps the version it
     /// was first downloaded with.
     private struct Marker: Codable {
-        var nexusID: Int
-        var fileID: Int
-        var version: String
-        var name: String
+        var nexusID: Int?
+        var fileID: Int?
+        var version: String?
+        var name: String?
+        /// When an update last replaced the mod's files.
+        var updatedAt: Date?
     }
 
     private static let markerName = ".openmw-launcher-mod.json"
@@ -293,6 +446,93 @@ final class ModsModel: ObservableObject {
     private static func writeMarker(_ marker: Marker, to root: String) {
         guard let data = try? JSONEncoder().encode(marker) else { return }
         try? data.write(to: URL(fileURLWithPath: (root as NSString).appendingPathComponent(markerName)))
+    }
+
+    private struct Metadata {
+        var name: String?
+        var version: String?
+        var homepage: String?
+    }
+
+    /// Reads the [package] section of the first <name>-metadata.toml in the folders, as mods packaged for OpenMW
+    /// ship.
+    private static func metadata(in folders: [String]) -> Metadata? {
+        let fm = FileManager.default
+        for folder in folders {
+            guard
+                let file = ((try? fm.contentsOfDirectory(atPath: folder)) ?? []).sorted()
+                    .first(where: { $0.lowercased().hasSuffix("-metadata.toml") }),
+                let text = try? String(contentsOfFile: (folder as NSString).appendingPathComponent(file), encoding: .utf8)
+            else { continue }
+            var result = Metadata()
+            var section = ""
+            for line in readLines(text).map(\.trimmed) {
+                if line.hasPrefix("[") {
+                    section = line
+                    continue
+                }
+                guard section == "[package]" || section.isEmpty,
+                    let match = Pattern(#"^(name|version|homepage)\s*=\s*"?([^"]*)"?\s*$"#).match(line)
+                else { continue }
+                let value = match[2].trimmed
+                switch match[1] {
+                case "name": result.name = result.name ?? value
+                case "version": result.version = result.version ?? value
+                default: result.homepage = result.homepage ?? value
+                }
+            }
+            return result
+        }
+        return nil
+    }
+
+    private static let backupDate: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        return formatter
+    }()
+
+    /// The <folder>.bak-<time> folders updates left beside folders.
+    private static func backups(of folders: [String]) -> [String] {
+        var result: [String] = []
+        var listings: [String: [String]] = [:]
+        for folder in Set(folders) {
+            let parent = (folder as NSString).deletingLastPathComponent
+            if listings[parent] == nil {
+                listings[parent] = (try? FileManager.default.contentsOfDirectory(atPath: parent)) ?? []
+            }
+            let prefix = (folder as NSString).lastPathComponent + ".bak-"
+            for name in listings[parent]! where name.hasPrefix(prefix) {
+                result.append((parent as NSString).appendingPathComponent(name))
+            }
+        }
+        return result.sorted()
+    }
+
+    /// When a mod's files were installed: the later of the folder's creation and its newest file. Archives keep
+    /// their files' times, which are never later than the release they come from.
+    private static func installDate(of mod: Mod) -> Date? {
+        let fm = FileManager.default
+        var latest = (try? fm.attributesOfItem(atPath: mod.root))?[.creationDate] as? Date
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .isRegularFileKey]
+        var count = 0
+        for directory in mod.directories {
+            guard
+                let files = fm.enumerator(
+                    at: URL(fileURLWithPath: directory), includingPropertiesForKeys: keys,
+                    options: [.skipsHiddenFiles])
+            else { continue }
+            for case let file as URL in files {
+                count += 1
+                if count > 5000 { break }
+                guard let values = try? file.resourceValues(forKeys: Set(keys)), values.isRegularFile == true,
+                    let date = values.contentModificationDate
+                else { continue }
+                if latest == nil || date > latest! { latest = date }
+            }
+        }
+        return latest
     }
 
     /// Folder names never searched for mods.
@@ -372,13 +612,15 @@ final class ModsModel: ObservableObject {
         let libraries = Set(
             [installLocation, developerFolder].filter { !$0.isEmpty && $0 != home && !Self.isInside(home, $0) && $0 != "/" })
         let developerFolder = developerFolder
+        let links = readLinks()
         refreshGeneration += 1
         let generation = refreshGeneration
         isScanning = true
         // Searching the folders can take a moment, so it runs off the main thread.
         Task { @MainActor [weak self] in
             let found = await Task.detached {
-                Self.discover(enabled: enabled, libraries: libraries, developerFolder: developerFolder, isMod: isMod)
+                Self.discover(
+                    enabled: enabled, libraries: libraries, developerFolder: developerFolder, links: links, isMod: isMod)
             }.value
             guard let self, generation == self.refreshGeneration else { return }
             self.isScanning = false
@@ -391,14 +633,31 @@ final class ModsModel: ObservableObject {
                     mod.checkState = old.checkState
                     mod.message = old.message
                     mod.isBusy = old.isBusy
+                    if old.checkState == .upToDate {
+                        mod.installedVersion = old.installedVersion
+                    }
                 }
                 return mod
+            }
+            if self.checkAfterRefresh {
+                self.checkAfterRefresh = false
+                self.checkUpdates()
             }
         }
     }
 
+    /// Refreshes the list when the page shows, and checks for updates the first time.
+    func pageAppeared() {
+        if !checkedOnce && !apiKey.trimmed.isEmpty {
+            checkedOnce = true
+            checkAfterRefresh = true
+        }
+        refresh()
+    }
+
     private static func discover(
-        enabled: [String], libraries: Set<String>, developerFolder: String, isMod: (String) -> Bool
+        enabled: [String], libraries: Set<String>, developerFolder: String, links: [String: String],
+        isMod: (String) -> Bool
     ) -> [Mod] {
         let fm = FileManager.default
         let enabledSet = Set(enabled)
@@ -435,17 +694,16 @@ final class ModsModel: ObservableObject {
                 mod.nexusID = Int(match[1])
                 mod.installedFileID = Int(match[2])
             } else if let parsed = parseNexusFolder(folderName) {
-                mod.name = parsed.fileName.replacingOccurrences(of: "_", with: " ")
+                // Names like "Tamriel Rebuilt 25.08.12" repeat the version, which updates make wrong
+                var name = parsed.fileName.replacingOccurrences(of: "_", with: " ")
+                if name.hasSuffix(" " + parsed.version) {
+                    name = String(name.dropLast(parsed.version.count + 1))
+                }
+                mod.name = name
                 mod.fileName = parsed.fileName
                 mod.nexusID = parsed.nexusID
                 mod.installedVersion = parsed.version
                 mod.uploadTimestamp = parsed.timestamp
-            }
-            if let marker = readMarker(root) {
-                mod.name = marker.name
-                mod.nexusID = marker.nexusID
-                mod.installedVersion = marker.version
-                mod.installedFileID = marker.fileID
             }
             mod.isDev = isInside(root, developerFolder)
             mod.gitRemote = gitRemote(near: root)
@@ -453,7 +711,77 @@ final class ModsModel: ObservableObject {
             byRoot[root] = mod
             order.append(root)
         }
-        return order.compactMap { byRoot[$0] }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+
+        var mods = order.compactMap { byRoot[$0] }
+        for index in mods.indices {
+            var mod = mods[index]
+            let folders = [mod.root] + mod.enabledDirectories + mod.directories
+            if let meta = metadata(in: folders) {
+                if mod.fileName == nil, let name = meta.name, !name.isEmpty, !mod.isDev {
+                    mod.name = name
+                }
+                if let version = meta.version, version.contains(where: \.isNumber) {
+                    mod.metadataVersion = version
+                    mod.installedVersion = version
+                }
+                if let homepage = meta.homepage, !homepage.isEmpty {
+                    if let id = nexusID(fromURL: homepage) {
+                        mod.nexusID = mod.nexusID ?? id
+                    } else {
+                        mod.homepage = URL(string: homepage)
+                    }
+                }
+            }
+            if let link = links[mod.root] {
+                mod.hasUserLink = true
+                if let id = nexusID(fromURL: link) {
+                    mod.nexusID = id
+                } else {
+                    mod.homepage = URL(string: link)
+                }
+            }
+            let inside = ((try? fm.contentsOfDirectory(atPath: mod.root)) ?? []).filter { $0.contains(".bak-") }
+                .map { (mod.root as NSString).appendingPathComponent($0) }
+            mod.backups = Array(Set(backups(of: Array(Set(mod.directories + [mod.root]))) + inside)).sorted()
+            mod.replacedAt = mod.backups.compactMap { path in
+                path.range(of: ".bak-").flatMap { backupDate.date(from: String(path[$0.upperBound...])) }
+            }.max()
+            if let marker = readMarker(mod.root) {
+                mod.name = marker.name ?? mod.name
+                mod.nexusID = marker.nexusID ?? mod.nexusID
+                mod.installedVersion = marker.version ?? mod.installedVersion
+                mod.installedFileID = marker.fileID ?? mod.installedFileID
+                if let updatedAt = marker.updatedAt, (mod.replacedAt ?? .distantPast) < updatedAt {
+                    mod.replacedAt = updatedAt
+                }
+            }
+            if mod.nexusID != nil && mod.installedFileID == nil && mod.uploadTimestamp == nil && mod.metadataVersion == nil {
+                mod.installedAt = installDate(of: mod)
+            }
+            mods[index] = mod
+        }
+
+        // Copies of the same Nexus file: all but the newest are old versions, unless enabled.
+        func normalized(_ name: String) -> String {
+            name.lowercased().replacingOccurrences(of: "_", with: " ").trimmed
+        }
+        let copies = Dictionary(grouping: mods.indices.filter { mods[$0].nexusID != nil && !mods[$0].isDev }) {
+            "\(mods[$0].nexusID!)|\(normalized(mods[$0].fileName ?? mods[$0].name))"
+        }
+        for indices in copies.values where indices.count > 1 {
+            let newest = indices.max { a, b in
+                let x = mods[a]
+                let y = mods[b]
+                if (x.uploadTimestamp ?? 0) != (y.uploadTimestamp ?? 0) {
+                    return (x.uploadTimestamp ?? 0) < (y.uploadTimestamp ?? 0)
+                }
+                return isNewer(y.installedVersion ?? "", than: x.installedVersion ?? "")
+            }!
+            for index in indices where index != newest && !mods[index].isEnabled {
+                mods[index].isOldVersion = true
+            }
+        }
+        return mods.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
     // MARK: Nexus API
@@ -604,28 +932,53 @@ final class ModsModel: ObservableObject {
         saveApiKey()
         isChecking = true
         status = "Checking Nexus for updates…"
-        let toCheck = mods.filter { $0.nexusID != nil }
+        // Mods in development are their own source, and old copies are not used.
+        let toCheck = mods.filter { $0.nexusID != nil && !$0.isDev && !$0.isOldVersion }
         Task { @MainActor in
             var failures = 0
             for mod in toCheck {
                 modify(mod.id) { $0.checkState = .checking }
                 do {
                     let (file, installed) = try await latestFile(for: mod)
-                    let outdated: Bool
-                    if let installed {
-                        outdated = file.id != installed
+                    let state: Mod.CheckState
+                    if let replacedAt = mod.replacedAt, TimeInterval(file.uploaded) <= replacedAt.timeIntervalSince1970 {
+                        // Updated in place after this file came out
+                        state = .upToDate
+                    } else if let current = mod.metadataVersion, let version = file.version,
+                        version.contains(where: \.isNumber)
+                    {
+                        state = Self.isNewer(version, than: current) ? .outdated : .upToDate
+                    } else if let installed {
+                        state = file.id == installed ? .upToDate : .outdated
                     } else if let version = file.version, let current = mod.installedVersion,
                         current.contains(where: \.isNumber)
                     {
-                        outdated = Self.isNewer(version, than: current)
+                        state = Self.isNewer(version, than: current) ? .outdated : .upToDate
+                    } else if let installedAt = mod.installedAt {
+                        state =
+                            installedAt.timeIntervalSince1970 >= TimeInterval(file.uploaded) ? .likelyUpToDate : .likelyOutdated
                     } else {
-                        outdated = false
+                        state = .installedUnknown
+                    }
+                    if state == .upToDate, mod.replacedAt != nil, mod.installedFileID != file.id {
+                        // Keep it, so the backups can go and the folder name does not count
+                        var marker = Self.readMarker(mod.root) ?? Marker()
+                        marker.nexusID = mod.nexusID
+                        marker.fileID = file.id
+                        marker.version = file.version ?? marker.version
+                        marker.updatedAt = marker.updatedAt ?? mod.replacedAt
+                        Self.writeMarker(marker, to: mod.root)
                     }
                     modify(mod.id) {
                         $0.latestVersion = file.version
                         $0.latestFileID = file.id
-                        $0.checkState = outdated ? .outdated : .upToDate
+                        $0.checkState = state
                         $0.message = nil
+                        if state == .upToDate {
+                            // What is installed is the latest version, whatever the folder name says
+                            $0.installedVersion = file.version ?? $0.installedVersion
+                            $0.installedFileID = file.id
+                        }
                     }
                 } catch {
                     failures += 1
@@ -637,11 +990,14 @@ final class ModsModel: ObservableObject {
                 }
             }
             isChecking = false
-            let count = mods.filter(\.updateAvailable).count
+            let checked = mods.filter { toCheck.map(\.id).contains($0.id) }
+            let upToDate = checked.filter { $0.checkState == .upToDate }.count
+            let outdated = checked.filter { $0.checkState == .outdated }.count
+            let likely = checked.filter { $0.checkState == .likelyOutdated }.count
             status =
-                (count == 0 ? "No updates found" : "\(count) update\(count == 1 ? "" : "s") available")
-                + " for \(toCheck.count) Nexus mod\(toCheck.count == 1 ? "" : "s")"
-                + (failures == 0 ? "." : "; \(failures) could not be checked.")
+                "Checked \(toCheck.count) Nexus mods: \(upToDate) up to date, \(outdated) with updates"
+                + (likely > 0 ? ", \(likely) likely outdated" : "")
+                + (failures == 0 ? "." : ", \(failures) could not be checked.")
         }
     }
 
@@ -759,7 +1115,9 @@ final class ModsModel: ObservableObject {
                 modify(mod.id) { $0.message = "Installing…" }
                 try await Task.detached { try Self.replace(mod, with: extracted) }.value
                 let version = file.version ?? mod.latestVersion ?? mod.installedVersion ?? ""
-                Self.writeMarker(Marker(nexusID: nexusID, fileID: file.id, version: version, name: mod.name), to: mod.root)
+                Self.writeMarker(
+                    Marker(nexusID: nexusID, fileID: file.id, version: version, name: mod.name, updatedAt: Date()),
+                    to: mod.root)
                 modify(mod.id) {
                     $0.installedVersion = version
                     $0.installedFileID = file.id
@@ -816,7 +1174,9 @@ final class ModsModel: ObservableObject {
                 try await Task.detached {
                     try FileManager.default.copyItem(at: Self.contentRoot(extracted), to: URL(fileURLWithPath: destination))
                 }.value
-                Self.writeMarker(Marker(nexusID: nexusID, fileID: file.id, version: version, name: modName), to: destination)
+                Self.writeMarker(
+                    Marker(nexusID: nexusID, fileID: file.id, version: version, name: modName, updatedAt: Date()),
+                    to: destination)
 
                 // An installer's options are chosen by hand, as adding every option folder would break the mod
                 let hasInstaller = directoryExists((destination as NSString).appendingPathComponent("fomod"))
