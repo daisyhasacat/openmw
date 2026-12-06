@@ -11,7 +11,7 @@ import Foundation
 final class ModsModel: ObservableObject {
     /// One installed mod: one or more data directories under a common folder (a Nexus download folder, a FOMOD tree
     /// or a git working copy).
-    struct Mod: Identifiable {
+    struct Mod: Identifiable, Sendable {
         var id: String { root }
         var name: String
         /// The folder that holds the mod.
@@ -27,6 +27,14 @@ final class ModsModel: ObservableObject {
         /// The name of the Nexus file, as the download folder starts with it.
         var fileName: String?
         var gitRemote: URL?
+        /// In the developer folder: a mod being worked on, rather than a download.
+        var isDev = false
+        /// The data directories the Data Files page lists; empty if the mod is only on disk.
+        var enabledDirectories: [String] = []
+        /// Has installer (FOMOD) options, so its folders are chosen by hand.
+        var hasInstaller = false
+
+        var isEnabled: Bool { !enabledDirectories.isEmpty }
 
         // Filled in by an update check
         var latestVersion: String?
@@ -63,10 +71,15 @@ final class ModsModel: ObservableObject {
     @Published private(set) var keyStatus: String?
     @Published private(set) var isChecking = false
     @Published private(set) var isInstalling = false
+    @Published private(set) var isScanning = false
+    private var refreshGeneration = 0
     /// The status of the last check or install.
     @Published private(set) var status: String?
-    /// Where new mods are unpacked; by default the folder holding the first user mod.
+    /// Where new mods are unpacked, and searched for mods not in the Data Files list; by default the folder holding
+    /// the Nexus downloads.
     @Published var installLocation = ""
+    /// Where mods being developed are, each usually a git working copy; also searched for mods.
+    @Published var developerFolder = ""
 
     init(launcher: Launcher) {
         self.launcher = launcher
@@ -83,9 +96,8 @@ final class ModsModel: ObservableObject {
         if let data = FileManager.default.contents(atPath: apiKeyPath) {
             apiKey = String(decoding: data, as: UTF8.self).trimmed
         }
-        if let data = FileManager.default.contents(atPath: installLocationPath) {
-            installLocation = String(decoding: data, as: UTF8.self).trimmed
-        }
+        installLocation = Self.readSetting(installLocationPath)
+        developerFolder = Self.readSetting(developerFolderPath)
         refresh()
     }
 
@@ -103,31 +115,61 @@ final class ModsModel: ObservableObject {
         (launcher.userConfigPath as NSString).appendingPathComponent("mods-install-location")
     }
 
-    /// The deepest folder holding all of paths.
-    private static func commonParent(of paths: [String]) -> String? {
-        guard var common = paths.first.map({ ($0 as NSString).deletingLastPathComponent.components(separatedBy: "/") })
-        else { return nil }
-        for path in paths.dropFirst() {
-            let components = path.components(separatedBy: "/")
-            common = Array(zip(common, components).prefix { $0 == $1 }.map(\.0))
-        }
-        let path = common.joined(separator: "/")
-        return path.isEmpty ? nil : path
+    private var developerFolderPath: String {
+        (launcher.userConfigPath as NSString).appendingPathComponent("mods-developer-folder")
     }
 
-    func chooseInstallLocation() {
+    private static func readSetting(_ path: String) -> String {
+        FileManager.default.contents(atPath: path).map { String(decoding: $0, as: UTF8.self).trimmed } ?? ""
+    }
+
+    /// The deepest folder holding at least four fifths of paths, so that a few mods kept elsewhere do not pull it up
+    /// to the home folder.
+    private static func mainParent(of paths: [String]) -> String? {
+        var counts: [String: Int] = [:]
+        for path in paths {
+            var parent = (path as NSString).deletingLastPathComponent
+            while parent.count > 1 {
+                counts[parent, default: 0] += 1
+                parent = (parent as NSString).deletingLastPathComponent
+            }
+        }
+        let needed = (paths.count * 4 + 4) / 5
+        return counts.filter { $0.value >= needed }.max { $0.key.count < $1.key.count }?.key
+    }
+
+    private static func chooseFolder(_ title: String, current: String) -> String? {
         let panel = NSOpenPanel()
-        panel.title = "Select Mod Install Location"
+        panel.title = title
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
-        if !installLocation.isEmpty {
-            panel.directoryURL = URL(fileURLWithPath: installLocation)
+        if !current.isEmpty {
+            panel.directoryURL = URL(fileURLWithPath: current)
         }
-        if panel.runModal() == .OK, let url = panel.url {
-            installLocation = url.path
-            try? installLocation.write(toFile: installLocationPath, atomically: true, encoding: .utf8)
-        }
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        return canonicalPath(url.path) ?? url.path
+    }
+
+    func chooseInstallLocation() {
+        guard let path = Self.chooseFolder("Select Mods Folder", current: installLocation) else { return }
+        installLocation = path
+        try? path.write(toFile: installLocationPath, atomically: true, encoding: .utf8)
+        refresh()
+    }
+
+    func chooseDeveloperFolder() {
+        guard let path = Self.chooseFolder("Select Developer Folder", current: developerFolder) else { return }
+        developerFolder = path
+        try? path.write(toFile: developerFolderPath, atomically: true, encoding: .utf8)
+        refresh()
+    }
+
+    /// Adds a mod found on disk to the Data Files page's directories.
+    func addToDataFiles(_ mod: Mod) {
+        launcher.dataFiles.addDataDirectories(in: mod.directories)
+        refresh()
+        status = "Added \(mod.name) to the data directories. Enable its plugins on the Data Files page."
     }
 
     func open(_ url: URL?) {
@@ -144,7 +186,7 @@ final class ModsModel: ObservableObject {
 
     /// Nexus download folders are named `<file name>-<mod id>-<version>-<upload timestamp>`, e.g.
     /// "BCOM Core-49231-3-2-6-1753547316", sometimes followed by a copy number.
-    private static let nexusFolder = Pattern(#"^(.+?)-(\d{3,6})-((?:[0-9A-Za-z]+-)*?[0-9A-Za-z]+?)(?:-(\d{9,10}))?(?: \d+)?$"#)
+    private static let nexusFolder = Pattern(#"^(.+?)-(\d{3,6})-((?:[0-9A-Za-z]+-)*?[0-9A-Za-z]+?)(?:-(\d{9,10}))?(?: \d+| \(.*\))?$"#)
 
     /// Folders named `nexus-morrowind-<mod id>-<file id>`.
     private static let nexusFileFolder = Pattern(#"^nexus-morrowind-(\d+)-(\d+)$"#)
@@ -170,12 +212,21 @@ final class ModsModel: ObservableObject {
             timestamp: Int(match[4]))
     }
 
-    /// The folder holding the mod a data directory belongs to: the nearest Nexus download folder, or else the
-    /// directory without its trailing packaging folders.
-    private static func modRoot(for path: String) -> String {
+    /// The folder holding the mod a data directory belongs to: the nearest Nexus download folder, else a git working
+    /// copy at most two folders up (but not a library folder), else the directory without its trailing packaging
+    /// folders.
+    private static func modRoot(for path: String, libraries: Set<String>) -> String {
         var components = (path as NSString).pathComponents
         if let index = components.lastIndex(where: { parseNexusFolder($0) != nil }), index > 0 {
             return NSString.path(withComponents: Array(components[...index]))
+        }
+        var directory = path
+        for _ in 0...2 {
+            if libraries.contains(directory) { break }
+            if FileManager.default.fileExists(atPath: (directory as NSString).appendingPathComponent(".git")) {
+                return directory
+            }
+            directory = (directory as NSString).deletingLastPathComponent
         }
         while components.count > 2, isPackagingFolder(components.last!) {
             components.removeLast()
@@ -244,60 +295,165 @@ final class ModsModel: ObservableObject {
         try? data.write(to: URL(fileURLWithPath: (root as NSString).appendingPathComponent(markerName)))
     }
 
-    /// Groups the Data Files page's directories into mods, including directories added but not saved yet.
+    /// Folder names never searched for mods.
+    private static let ignoredFolders: Set<String> = ["node_modules", "__pycache__", "build", "dist"]
+
+    /// Collects the data directories under path, as the Data Files page finds them when adding a directory, but
+    /// treating a folder whose data-named subfolders hold whole mods (such as "Assets/Textures/<mod>") as a
+    /// category, not a mod.
+    private static func scan(_ path: String, depth: Int, into result: inout [String]) {
+        guard depth > 0 else { return }
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: path)) ?? []).sorted(by: qtLess)
+        for name in names where !name.hasPrefix(".") && !name.contains(".bak-") && !ignoredFolders.contains(name) {
+            let full = (path as NSString).appendingPathComponent(name)
+            guard directoryExists(full) else { continue }
+            if DataFilesModel.looksLikeData(full) && !holdsMods(full) {
+                result.append(canonicalPath(full) ?? full)
+            } else {
+                scan(full, depth: depth - 1, into: &result)
+            }
+        }
+    }
+
+    /// Whether one of a folder's data-named subfolders holds folders that look like mods themselves.
+    private static func holdsMods(_ path: String) -> Bool {
+        let fm = FileManager.default
+        for name in (try? fm.contentsOfDirectory(atPath: path)) ?? []
+        where DataFilesModel.dataDirectoryNames.contains(name.lowercased()) {
+            let category = (path as NSString).appendingPathComponent(name)
+            for child in (try? fm.contentsOfDirectory(atPath: category)) ?? [] where !child.hasPrefix(".") {
+                let full = (category as NSString).appendingPathComponent(child)
+                if directoryExists(full) && DataFilesModel.looksLikeData(full) { return true }
+            }
+        }
+        return false
+    }
+
+    private static func isInside(_ path: String, _ folder: String) -> Bool {
+        !folder.isEmpty && path.hasPrefix(folder.hasSuffix("/") ? folder : folder + "/")
+    }
+
+    /// Groups the Data Files page's directories (including ones added but not saved yet) and the data directories in
+    /// the mods and developer folders into mods.
     func refresh() {
+        let fm = FileManager.default
         let skipped = Set([gameSettings.resourcesVfs, gameSettings.dataLocal].filter { !$0.isEmpty })
         // The engine's resources hold vfs and vfs-mw
         let resources = (gameSettings.resourcesVfs as NSString).deletingLastPathComponent
+        @Sendable func isMod(_ path: String) -> Bool {
+            // The engine's own directories and the game's Data Files are not mods.
+            !skipped.contains(path) && (resources.isEmpty || (path as NSString).deletingLastPathComponent != resources)
+                && !FileManager.default.fileExists(atPath: (path as NSString).appendingPathComponent("Morrowind.esm"))
+        }
+        let enabled = launcher.dataFiles.directories.map(\.value.value).filter(isMod)
+
+        // Default folders: where the Nexus downloads are, and the folder holding most git working copies.
+        if installLocation.isEmpty {
+            let downloads = enabled.filter { path in
+                path.components(separatedBy: "/").contains {
+                    Self.parseNexusFolder($0) != nil && Self.nexusFileFolder.match($0) == nil
+                }
+            }
+            installLocation = Self.mainParent(of: downloads.map { Self.modRoot(for: $0, libraries: []) }) ?? ""
+        }
+        if developerFolder.isEmpty {
+            var counts: [String: Int] = [:]
+            for path in enabled {
+                let root = Self.modRoot(for: path, libraries: [])
+                if fm.fileExists(atPath: (root as NSString).appendingPathComponent(".git")) {
+                    counts[(root as NSString).deletingLastPathComponent, default: 0] += 1
+                }
+            }
+            developerFolder = counts.max { $0.value < $1.value }?.key ?? ""
+        }
+
+        // Never search the home folder or above it: that would take minutes and find unrelated folders.
+        let home = NSHomeDirectory()
+        let libraries = Set(
+            [installLocation, developerFolder].filter { !$0.isEmpty && $0 != home && !Self.isInside(home, $0) && $0 != "/" })
+        let developerFolder = developerFolder
+        refreshGeneration += 1
+        let generation = refreshGeneration
+        isScanning = true
+        // Searching the folders can take a moment, so it runs off the main thread.
+        Task { @MainActor [weak self] in
+            let found = await Task.detached {
+                Self.discover(enabled: enabled, libraries: libraries, developerFolder: developerFolder, isMod: isMod)
+            }.value
+            guard let self, generation == self.refreshGeneration else { return }
+            self.isScanning = false
+            self.mods = found.map { mod in
+                var mod = mod
+                // Keep what an earlier check found
+                if let old = self.mods.first(where: { $0.id == mod.id }), old.nexusID == mod.nexusID {
+                    mod.latestVersion = old.latestVersion
+                    mod.latestFileID = old.latestFileID
+                    mod.checkState = old.checkState
+                    mod.message = old.message
+                    mod.isBusy = old.isBusy
+                }
+                return mod
+            }
+        }
+    }
+
+    private static func discover(
+        enabled: [String], libraries: Set<String>, developerFolder: String, isMod: (String) -> Bool
+    ) -> [Mod] {
+        let fm = FileManager.default
+        let enabledSet = Set(enabled)
+        var found: [String] = []
+        for library in libraries.sorted() where directoryExists(library) {
+            scan(library, depth: 6, into: &found)
+        }
+        let all = enabled + found.filter { !enabledSet.contains($0) && isMod($0) }
+
         var order: [String] = []
         var byRoot: [String: Mod] = [:]
-        for directory in launcher.dataFiles.directories {
-            let path = directory.value.value
-            // The engine's own directories and the game's Data Files are not mods.
-            guard !skipped.contains(path), resources.isEmpty || (path as NSString).deletingLastPathComponent != resources,
-                !FileManager.default.fileExists(atPath: (path as NSString).appendingPathComponent("Morrowind.esm"))
-            else { continue }
-
-            let root = Self.modRoot(for: path)
+        for path in all {
+            let root: String
+            if isInside(path, developerFolder) {
+                // Each folder in the developer folder is one mod, usually a repository
+                let relative = path.dropFirst(developerFolder.count).drop { $0 == "/" }
+                root = (developerFolder as NSString).appendingPathComponent(
+                    String(relative.prefix { $0 != "/" }))
+            } else {
+                root = modRoot(for: path, libraries: libraries)
+            }
             if byRoot[root] != nil {
-                byRoot[root]!.directories.append(path)
+                if !byRoot[root]!.directories.contains(path) {
+                    byRoot[root]!.directories.append(path)
+                }
+                if enabledSet.contains(path) { byRoot[root]!.enabledDirectories.append(path) }
                 continue
             }
             let folderName = (root as NSString).lastPathComponent
             var mod = Mod(name: folderName, root: root, directories: [path])
-            if let match = Self.nexusFileFolder.match(folderName) {
+            if enabledSet.contains(path) { mod.enabledDirectories = [path] }
+            if let match = nexusFileFolder.match(folderName) {
                 // Named by mod and file id, as some downloaders do
                 mod.nexusID = Int(match[1])
                 mod.installedFileID = Int(match[2])
-            } else if let parsed = Self.parseNexusFolder(folderName) {
+            } else if let parsed = parseNexusFolder(folderName) {
                 mod.name = parsed.fileName.replacingOccurrences(of: "_", with: " ")
                 mod.fileName = parsed.fileName
                 mod.nexusID = parsed.nexusID
                 mod.installedVersion = parsed.version
                 mod.uploadTimestamp = parsed.timestamp
             }
-            if let marker = Self.readMarker(root) {
+            if let marker = readMarker(root) {
                 mod.name = marker.name
                 mod.nexusID = marker.nexusID
                 mod.installedVersion = marker.version
                 mod.installedFileID = marker.fileID
             }
-            mod.gitRemote = Self.gitRemote(near: root)
-            // Keep what an earlier check found
-            if let old = mods.first(where: { $0.id == root }), old.nexusID == mod.nexusID {
-                mod.latestVersion = old.latestVersion
-                mod.latestFileID = old.latestFileID
-                mod.checkState = old.checkState
-                mod.message = old.message
-            }
+            mod.isDev = isInside(root, developerFolder)
+            mod.gitRemote = gitRemote(near: root)
+            mod.hasInstaller = ((try? fm.contentsOfDirectory(atPath: root)) ?? []).contains { $0.lowercased() == "fomod" }
             byRoot[root] = mod
             order.append(root)
         }
-        mods = order.compactMap { byRoot[$0] }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-
-        if installLocation.isEmpty {
-            installLocation = Self.commonParent(of: mods.filter { $0.fileName != nil }.map(\.root)) ?? ""
-        }
+        return order.compactMap { byRoot[$0] }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
     // MARK: Nexus API

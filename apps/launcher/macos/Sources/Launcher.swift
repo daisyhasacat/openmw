@@ -167,7 +167,8 @@ final class Launcher: ObservableObject {
     let gameSettings = GameSettings()
     let launcherSettings = LauncherSettings()
 
-    @Published var page: Page = .dataFiles
+    /// The page shown first; OPENMW_LAUNCHER_PAGE names another, for testing.
+    @Published var page: Page = Page(rawValue: ProcessInfo.processInfo.environment["OPENMW_LAUNCHER_PAGE"] ?? "") ?? .dataFiles
     /// Whether the configuration is read and the pages can show; not while the installation wizard runs.
     @Published private(set) var isReady = false
 

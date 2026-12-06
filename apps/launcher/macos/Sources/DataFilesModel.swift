@@ -425,26 +425,32 @@ final class DataFilesModel: ObservableObject {
         refresh()
     }
 
+    static let dataFileExtensions: Set<String> = ["esm", "esp", "bsa", "ba2", "omwgame", "omwaddon", "omwscripts"]
+    static let dataDirectoryNames: Set<String> = [
+        "animations", "bookart", "fonts", "icons", "interface", "l10n", "meshes", "music", "mygui", "scripts",
+        "shaders", "sound", "splash", "strings", "textures", "trees", "video",
+    ]
+
+    /// Whether a directory holds content files or one of the directories the engine reads data from.
+    static func looksLikeData(_ path: String) -> Bool {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: path)) ?? []
+        return names.contains { name in
+            let full = (path as NSString).appendingPathComponent(name)
+            if directoryExists(full) {
+                return dataDirectoryNames.contains(name.lowercased())
+            }
+            return dataFileExtensions.contains((name as NSString).pathExtension.lowercased())
+        }
+    }
+
     /// Finds the directories that look like data directories: the directory itself if it has content, or else its
     /// subdirectories that do.
     private static func contentSubdirectories(_ path: String, into result: inout [String]) {
-        let fileExtensions: Set<String> = ["esm", "esp", "bsa", "ba2", "omwgame", "omwaddon", "omwscripts"]
-        let directoryNames: Set<String> = [
-            "animations", "bookart", "fonts", "icons", "interface", "l10n", "meshes", "music", "mygui", "scripts",
-            "shaders", "sound", "splash", "strings", "textures", "trees", "video",
-        ]
-        let names = ((try? FileManager.default.contentsOfDirectory(atPath: path)) ?? []).sorted(by: qtLess)
-        let looksLikeData = names.contains { name in
-            let full = (path as NSString).appendingPathComponent(name)
-            if directoryExists(full) {
-                return directoryNames.contains(name.lowercased())
-            }
-            return fileExtensions.contains((name as NSString).pathExtension.lowercased())
-        }
-        if looksLikeData {
+        if looksLikeData(path) {
             result.append(canonicalPath(path) ?? path)
             return
         }
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: path)) ?? []).sorted(by: qtLess)
         for name in names where !name.hasPrefix(".") {
             let full = (path as NSString).appendingPathComponent(name)
             if directoryExists(full), let canonical = canonicalPath(full) {
