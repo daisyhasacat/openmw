@@ -81,6 +81,8 @@ struct ModsView: View {
                             .onSubmit(install)
                         Button("Install", action: install)
                             .disabled(installInput.trimmed.isEmpty || model.isInstalling)
+                        Button("From Archive…") { model.installArchive() }
+                            .disabled(model.isInstalling)
                     }
                 }
                 folderRow(
@@ -177,6 +179,14 @@ struct ModsView: View {
             }
         }
         .onAppear { model.pageAppeared() }
+        .sheet(isPresented: Binding(
+            get: { model.fomodSetup != nil },
+            set: { if !$0 { model.finishFomodSetup(nil) } }
+        )) {
+            if let installer = model.fomodSetup {
+                FomodSetupView(installer: installer, complete: model.finishFomodSetup)
+            }
+        }
         .sheet(item: $directorySelection) { selection in
             DirectoryEditor(selection: selection) { enabled in
                 let paths = selection.mods.flatMap(\.directories)

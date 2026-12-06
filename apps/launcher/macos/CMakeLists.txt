@@ -31,6 +31,8 @@ set(LAUNCHER_SWIFT_SOURCES
     Sources/SettingsModel.swift
     Sources/ImportModel.swift
     Sources/ModsModel.swift
+    Sources/FomodInstaller.swift
+    Sources/FomodSetupView.swift
     Sources/LauncherApp.swift
     Sources/MainView.swift
     Sources/DataFilesView.swift

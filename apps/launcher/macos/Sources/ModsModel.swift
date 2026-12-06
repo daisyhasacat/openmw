@@ -94,6 +94,8 @@ final class ModsModel: ObservableObject {
     @Published private(set) var keyStatus: String?
     @Published private(set) var isChecking = false
     @Published private(set) var isInstalling = false
+    @Published private(set) var fomodSetup: FomodInstaller?
+    private var fomodContinuation: CheckedContinuation<[FomodInstaller.FileRule]?, Never>?
     @Published private(set) var isScanning = false
     private var refreshGeneration = 0
     /// Whether to check for updates once the mods are found, the first time the page shows.
@@ -459,6 +461,7 @@ final class ModsModel: ObservableObject {
         var name: String?
         /// When an update last replaced the mod's files.
         var updatedAt: Date?
+        var fomodInstalled: Bool?
     }
 
     private static let markerName = ".openmw-launcher-mod.json"
@@ -1203,6 +1206,8 @@ final class ModsModel: ObservableObject {
         }
         let destination = FileManager.default.temporaryDirectory.appendingPathComponent("openmw-mod-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        var success = false
+        defer { if !success { try? FileManager.default.removeItem(at: destination) } }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: tool)
         process.arguments = ["x", "-y", "-bd", "-o" + destination.path, archive.path]
@@ -1211,19 +1216,22 @@ final class ModsModel: ObservableObject {
         try process.run()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
-            try? FileManager.default.removeItem(at: destination)
             throw failure("7-Zip could not extract the archive (exit code \(process.terminationStatus)).")
         }
+        success = true
         return destination
     }
 
     /// The archive's content: inside its single top-level folder if it has one.
     private static func contentRoot(_ extracted: URL) -> URL {
         let items = (try? FileManager.default.contentsOfDirectory(atPath: extracted.path))?.filter { !$0.hasPrefix(".") }
-        if let items, items.count == 1, directoryExists(extracted.appendingPathComponent(items[0]).path),
-            items[0].lowercased() != "fomod"
-        {
-            return extracted.appendingPathComponent(items[0])
+        if let items, items.count == 1, items[0].lowercased() != "fomod" {
+            let candidate = extracted.appendingPathComponent(items[0])
+            if let type = try? candidate.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                type.isDirectory == true, type.isSymbolicLink != true
+            {
+                return candidate
+            }
         }
         return extracted
     }
@@ -1255,7 +1263,7 @@ final class ModsModel: ObservableObject {
     }
 
     func update(_ mod: Mod) {
-        guard let nexusID = mod.nexusID else { return }
+        guard let nexusID = mod.nexusID, !mod.isBusy else { return }
         modify(mod.id) {
             $0.isBusy = true
             $0.message = "Finding the latest file…"
@@ -1268,11 +1276,20 @@ final class ModsModel: ObservableObject {
                 }
                 defer { try? FileManager.default.removeItem(at: extracted) }
                 modify(mod.id) { $0.message = "Installing…" }
-                try await Task.detached { try Self.replace(mod, with: extracted) }.value
                 let version = file.version ?? mod.latestVersion ?? mod.installedVersion ?? ""
-                Self.writeMarker(
-                    Marker(nexusID: nexusID, fileID: file.id, version: version, name: mod.name, updatedAt: Date()),
-                    to: mod.root)
+                let marker = Marker(nexusID: nexusID, fileID: file.id, version: version, name: mod.name, updatedAt: Date())
+                if Self.readMarker(mod.root)?.fomodInstalled == true {
+                    guard try await installExtracted(extracted, at: mod.root, marker: marker, replacingFomod: true) else {
+                        modify(mod.id) {
+                            $0.isBusy = false
+                            $0.message = "Update cancelled."
+                        }
+                        return
+                    }
+                } else {
+                    try await Task.detached { try Self.replace(mod, with: extracted) }.value
+                    Self.writeMarker(marker, to: mod.root)
+                }
                 modify(mod.id) {
                     $0.installedVersion = version
                     $0.installedFileID = file.id
@@ -1295,6 +1312,7 @@ final class ModsModel: ObservableObject {
 
     /// Downloads a mod's main file into the install location and adds its data directories to the Data Files page.
     func install(_ input: String) {
+        guard !isInstalling else { return }
         guard let nexusID = Self.parseNexusID(input) else {
             status = "Enter a Nexus mod id or link, such as 49231 or nexusmods.com/morrowind/mods/49231."
             return
@@ -1304,6 +1322,7 @@ final class ModsModel: ObservableObject {
             return
         }
         saveApiKey()
+        let location = installLocation
         isInstalling = true
         status = "Looking up mod \(nexusID)…"
         Task { @MainActor in
@@ -1322,33 +1341,128 @@ final class ModsModel: ObservableObject {
                 let version = file.version ?? info?["version"] as? String ?? "1"
                 let safeName = (file.name.isEmpty ? modName : file.name).replacingOccurrences(of: "/", with: "-")
                 let folder = "\(safeName)-\(nexusID)-\(version.replacingOccurrences(of: ".", with: "-"))-\(file.uploaded)"
-                let destination = (installLocation as NSString).appendingPathComponent(folder)
-                guard !FileManager.default.fileExists(atPath: destination) else {
-                    throw Self.failure("\(destination) already exists.")
-                }
-                try await Task.detached {
-                    try FileManager.default.copyItem(at: Self.contentRoot(extracted), to: URL(fileURLWithPath: destination))
-                }.value
-                Self.writeMarker(
-                    Marker(nexusID: nexusID, fileID: file.id, version: version, name: modName, updatedAt: Date()),
-                    to: destination)
-
-                // An installer's options are chosen by hand, as adding every option folder would break the mod
-                let hasInstaller = directoryExists((destination as NSString).appendingPathComponent("fomod"))
-                let added = hasInstaller ? [] : launcher.dataFiles.addDataDirectories(in: [destination])
-                refresh()
-                if hasInstaller {
-                    status =
-                        "Installed \(modName). It has installer options: add the folders you want on the Data Files page."
-                } else if added.isEmpty {
-                    status = "Installed \(modName), but found no data in it. Add its folders on the Data Files page."
-                } else {
-                    status = "Installed \(modName) and added \(added.count) data director\(added.count == 1 ? "y" : "ies"). Enable its plugins on the Data Files page."
-                }
+                let destination = (location as NSString).appendingPathComponent(folder)
+                let marker = Marker(nexusID: nexusID, fileID: file.id, version: version, name: modName, updatedAt: Date())
+                try await installNewExtracted(extracted, at: destination, marker: marker)
             } catch {
                 status = "Could not install mod \(nexusID): \(error.localizedDescription)"
             }
         }
+    }
+
+    func installArchive() {
+        guard !isInstalling else { return }
+        let location = installLocation
+        guard directoryExists(location) else {
+            status = "Choose an existing folder to install mods to."
+            return
+        }
+        let picker = NSOpenPanel()
+        picker.title = "Choose a Mod Archive"
+        picker.canChooseDirectories = false
+        guard picker.runModal() == .OK, let archive = picker.url else { return }
+        let name = archive.deletingPathExtension().lastPathComponent
+        guard !name.hasPrefix(".") else {
+            status = "Choose an archive with a visible file name."
+            return
+        }
+        isInstalling = true
+        status = "\(name): extracting…"
+        Task { @MainActor in
+            defer { isInstalling = false }
+            do {
+                let extracted = try await Task.detached { try Self.extract(archive) }.value
+                defer { try? FileManager.default.removeItem(at: extracted) }
+                let destination = (location as NSString).appendingPathComponent(name)
+                try await installNewExtracted(extracted, at: destination, marker: Marker(name: name, updatedAt: Date()))
+            } catch {
+                status = "Could not install \(name): \(error.localizedDescription)"
+            }
+        }
+    }
+
+    @MainActor
+    private func installNewExtracted(_ extracted: URL, at destination: String, marker: Marker) async throws {
+        guard try await installExtracted(extracted, at: destination, marker: marker) else {
+            status = "Installation cancelled."
+            return
+        }
+        let name = marker.name ?? (destination as NSString).lastPathComponent
+        let added = launcher.dataFiles.addDataDirectories(in: [destination])
+        refresh()
+        if added.isEmpty {
+            status = "Installed \(name). Review its folders on the Data Files page."
+        } else {
+            status = "Installed \(name). Enable its plugins and archives on the Data Files page."
+        }
+    }
+
+    @MainActor
+    private func installExtracted(
+        _ extracted: URL, at path: String, marker: Marker, replacingFomod: Bool = false
+    ) async throws -> Bool {
+        let destination = URL(fileURLWithPath: path)
+        let fm = FileManager.default
+        guard replacingFomod || !fm.fileExists(atPath: path) else {
+            throw Self.failure("\(path) already exists.")
+        }
+        let root = Self.contentRoot(extracted)
+        let content = launcher.dataFiles.content
+        var files = [String: String]()
+        for file in content.files { files[file.fileName.lowercased()] = "Inactive" }
+        for file in content.checkedFiles { files[file.fileName.lowercased()] = "Active" }
+        for archive in launcher.dataFiles.archives {
+            files[archive.name.lowercased()] = archive.isChecked ? "Active" : "Inactive"
+        }
+        let installer = try FomodInstaller(root: root, installedFiles: files)
+        let rules: [FomodInstaller.FileRule]
+        if let installer {
+            guard fomodContinuation == nil else { throw Self.failure("Finish the current mod setup first.") }
+            guard let selected = await withCheckedContinuation({ continuation in
+                fomodContinuation = continuation
+                fomodSetup = installer
+            }) else { return false }
+            rules = selected
+        } else {
+            guard !replacingFomod else {
+                throw Self.failure("This update no longer includes FOMOD setup. Install it as a separate mod.")
+            }
+            rules = []
+        }
+        let stage = destination.deletingLastPathComponent().appendingPathComponent(".openmw-install-\(UUID().uuidString)")
+        var installedMarker = marker
+        installedMarker.fomodInstalled = installer != nil
+        let markerData = try JSONEncoder().encode(installedMarker)
+        try await Task.detached {
+            let fm = FileManager.default
+            defer { try? fm.removeItem(at: stage) }
+            if let installer {
+                try installer.assemble(rules, in: stage)
+            } else {
+                try fm.copyItem(at: root, to: stage)
+            }
+            try markerData.write(to: stage.appendingPathComponent(Self.markerName), options: .atomic)
+            if replacingFomod {
+                let backup = URL(fileURLWithPath: path + ".bak-" + Self.timestamp())
+                try fm.moveItem(at: destination, to: backup)
+                do {
+                    try fm.moveItem(at: stage, to: destination)
+                } catch {
+                    try fm.moveItem(at: backup, to: destination)
+                    throw error
+                }
+            } else {
+                try fm.moveItem(at: stage, to: destination)
+            }
+        }.value
+        return true
+    }
+
+    func finishFomodSetup(_ rules: [FomodInstaller.FileRule]?) {
+        guard let continuation = fomodContinuation else { return }
+        fomodContinuation = nil
+        fomodSetup = nil
+        continuation.resume(returning: rules)
     }
 
     private static func timestamp() -> String {
