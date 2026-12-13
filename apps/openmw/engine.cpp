@@ -4,6 +4,7 @@
 #include <TargetConditionals.h>
 #endif
 #if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+#include "ios/touchgamepad.hpp"
 #define OPENMW_IOS_WINDOW 1
 #else
 #define OPENMW_IOS_WINDOW 0
@@ -810,6 +811,9 @@ OMW::Engine::~Engine()
 
     if (mWindow)
     {
+#if OPENMW_IOS_WINDOW
+        Ios::detachTouchGamepad();
+#endif
         SDL_DestroyWindow(mWindow);
         mWindow = nullptr;
     }
@@ -1099,6 +1103,7 @@ void OMW::Engine::createMetalWindow(int posX, int posY, int width, int height, U
     // recorded window size, making every points-to-pixels ratio (GUI scale, input coordinates) wrong.
     Log(Debug::Info) << "Window " << w << "x" << h << " points, drawable " << drawableSize.x() << "x"
                      << drawableSize.y() << " pixels";
+    Ios::attachTouchGamepad(mWindow);
 #else
     if (drawableSize.x() != w || drawableSize.y() != h)
         SDL_SetWindowSize(mWindow, width / (drawableSize.x() / w), height / (drawableSize.y() / h));
