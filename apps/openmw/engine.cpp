@@ -1103,7 +1103,10 @@ void OMW::Engine::createMetalWindow(int posX, int posY, int width, int height, U
     // recorded window size, making every points-to-pixels ratio (GUI scale, input coordinates) wrong.
     Log(Debug::Info) << "Window " << w << "x" << h << " points, drawable " << drawableSize.x() << "x"
                      << drawableSize.y() << " pixels";
-    Ios::attachTouchGamepad(mWindow);
+    Ios::attachTouchGamepad(mWindow, [this] {
+        if (mStatsOverlay != nullptr)
+            mStatsOverlay->toggleFrameRate();
+    });
 #else
     if (drawableSize.x() != w || drawableSize.y() != h)
         SDL_SetWindowSize(mWindow, width / (drawableSize.x() / w), height / (drawableSize.y() / h));

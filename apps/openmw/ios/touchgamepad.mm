@@ -4,6 +4,7 @@
 #include <cmath>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include <UIKit/UIKit.h>
 
@@ -120,13 +121,14 @@ namespace
 @end
 
 @interface OMWTouchGamepad : UIView
-- (instancetype)initWithJoystick:(SDL_Joystick*)joystick;
+- (instancetype)initWithJoystick:(SDL_Joystick*)joystick toggleFrameRate:(std::function<void()>)toggleFrameRate;
 - (void)resetControls;
 @end
 
 @implementation OMWTouchGamepad
 {
     SDL_Joystick* _joystick;
+    std::function<void()> _toggleFrameRate;
     OMWTouchControl* _move;
     OMWTouchControl* _look;
     NSArray<OMWTouchControl*>* _leftButtons;
@@ -136,6 +138,7 @@ namespace
     OMWTouchControl* _menu;
     UIButton* _visibility;
     UIButton* _edit;
+    UIButton* _fps;
     UIButton* _resetLayout;
     NSArray<OMWTouchControl*>* _controls;
     NSMutableDictionary<NSString*, NSArray<NSNumber*>*>* _positions;
@@ -212,12 +215,13 @@ namespace
     return button;
 }
 
-- (instancetype)initWithJoystick:(SDL_Joystick*)joystick
+- (instancetype)initWithJoystick:(SDL_Joystick*)joystick toggleFrameRate:(std::function<void()>)toggleFrameRate
 {
     self = [super initWithFrame:CGRectZero];
     if (self)
     {
         _joystick = joystick;
+        _toggleFrameRate = std::move(toggleFrameRate);
         _move = [self stick:@"Move" x:SDL_CONTROLLER_AXIS_LEFTX y:SDL_CONTROLLER_AXIS_LEFTY];
         _look = [self stick:@"Look" x:SDL_CONTROLLER_AXIS_RIGHTX y:SDL_CONTROLLER_AXIS_RIGHTY];
         _leftButtons = @[
@@ -257,6 +261,8 @@ namespace
         }
         _visibility = [self toolbarButton:@"Hide" action:@selector(toggleControls)];
         _edit = [self toolbarButton:@"Edit" action:@selector(toggleEditing)];
+        _fps = [self toolbarButton:@"FPS" action:@selector(toggleFrameRate)];
+        _fps.accessibilityLabel = @"Toggle frame rate display";
         _resetLayout = [self toolbarButton:@"Reset" action:@selector(resetLayout)];
         _resetLayout.hidden = YES;
         [self resetControls];
@@ -303,9 +309,10 @@ namespace
     _directionButtons[3].frame = CGRectMake(left + 2 * step, padTop + step, button, button);
 
     const CGFloat center = CGRectGetMidX(area);
-    const CGFloat visibilityY = CGRectGetWidth(area) >= 6 * step + 96 ? top : top + step;
-    _visibility.frame = CGRectMake(center - 54, visibilityY, 52, button);
-    _edit.frame = CGRectMake(center + 2, visibilityY, 52, button);
+    const CGFloat visibilityY = CGRectGetWidth(area) >= 6 * step + 164 ? top : top + step;
+    _visibility.frame = CGRectMake(center - 82, visibilityY, 52, button);
+    _edit.frame = CGRectMake(center - 26, visibilityY, 52, button);
+    _fps.frame = CGRectMake(center + 30, visibilityY, 52, button);
     _resetLayout.frame = CGRectMake(center + 32, visibilityY + step, 60, button);
     _menu.frame = CGRectMake(center - 27, visibilityY + step, 54, button);
 
@@ -350,6 +357,11 @@ namespace
     ];
     if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled)
         [NSUserDefaults.standardUserDefaults setObject:_positions forKey:@"OpenMWTouchLayout"];
+}
+
+- (void)toggleFrameRate
+{
+    _toggleFrameRate();
 }
 
 - (void)toggleEditing
@@ -412,7 +424,7 @@ namespace Ios
         SDL_Joystick* sJoystick;
     }
 
-    void attachTouchGamepad(SDL_Window* window)
+    void attachTouchGamepad(SDL_Window* window, std::function<void()> toggleFrameRate)
     {
         SDL_SysWMinfo info;
         SDL_VERSION(&info.version);
@@ -441,7 +453,7 @@ namespace Ios
             return;
         }
 
-        sOverlay = [[OMWTouchGamepad alloc] initWithJoystick:sJoystick];
+        sOverlay = [[OMWTouchGamepad alloc] initWithJoystick:sJoystick toggleFrameRate:std::move(toggleFrameRate)];
         if (UIWindowScene* scene = gameWindow.windowScene)
         {
             sOverlayWindow = [[OMWTouchWindow alloc] initWithWindowScene:scene];

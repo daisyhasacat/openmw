@@ -1,5 +1,9 @@
 #include "statsoverlay.hpp"
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+
 #include <format>
 #include <string>
 
@@ -73,6 +77,11 @@ namespace OMW
                 break;
         }
         return true;
+    }
+
+    void StatsOverlay::toggleFrameRate()
+    {
+        setPage(mPage == Page::FrameRate ? Page::Hidden : Page::FrameRate);
     }
 
     void StatsOverlay::setPage(Page page)
@@ -151,7 +160,13 @@ namespace OMW
         const int width = textSize.width + 2 * sPadding;
         const int height = textSize.height + 2 * sPadding;
         mText->setSize(textSize);
-        mBackground->setCoord((viewSize.width - width) / 2, sMargin, width, height);
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+        // The touch toolbar occupies the top center of the screen.
+        const int y = viewSize.height - height - sMargin;
+#else
+        const int y = sMargin;
+#endif
+        mBackground->setCoord((viewSize.width - width) / 2, y, width, height);
     }
 
     void StatsOverlay::shutdown()

@@ -25,6 +25,8 @@ namespace OMW
 
         bool handle(const osgGA::GUIEventAdapter& event, osgGA::GUIActionAdapter& action) override;
 
+        void toggleFrameRate();
+
         /// Refreshes the overlay. Call once per frame, after the update traversal.
         void update();
 
