@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
+#include <string>
 
 #include <UIKit/UIKit.h>
 
@@ -9,6 +11,31 @@
 #include <SDL_syswm.h>
 
 #include <components/debug/debuglog.hpp>
+
+namespace
+{
+    void flushTouchGamepad()
+    {
+        // UIKit delivers touches even when SDL has no keyboard focus (for example on the Duo's inner display).
+        // Temporarily allow joystick events for this update so the virtual controller retains SDL state and bindings.
+        const char* hintName = SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS;
+        if (SDL_GetKeyboardFocus() || SDL_GetHintBoolean(hintName, SDL_FALSE))
+        {
+            SDL_JoystickUpdate();
+            return;
+        }
+
+        const char* hint = SDL_GetHint(hintName);
+        const auto previous = hint ? std::optional<std::string>(hint) : std::nullopt;
+        if (!SDL_SetHint(hintName, "1"))
+            return;
+        SDL_JoystickUpdate();
+        if (previous)
+            SDL_SetHint(hintName, previous->c_str());
+        else
+            SDL_ResetHint(hintName);
+    }
+}
 
 @interface OMWTouchControl : UIView
 @property(nonatomic, copy) void (^changed)(CGPoint, BOOL);
@@ -105,6 +132,7 @@
     SDL_Joystick* joystick = _joystick;
     control.changed = ^(CGPoint point, BOOL pressed) {
         SDL_JoystickSetVirtualButton(joystick, button, pressed ? SDL_PRESSED : SDL_RELEASED);
+        flushTouchGamepad();
     };
     [self addSubview:control];
     return control;
@@ -116,6 +144,7 @@
     SDL_Joystick* joystick = _joystick;
     control.changed = ^(CGPoint point, BOOL pressed) {
         SDL_JoystickSetVirtualAxis(joystick, axis, pressed ? SDL_JOYSTICK_AXIS_MAX : SDL_JOYSTICK_AXIS_MIN);
+        flushTouchGamepad();
     };
     [self addSubview:control];
     return control;
@@ -146,6 +175,7 @@
         thumb.center = CGPointMake(center.x + radius * dx, center.y + radius * dy);
         SDL_JoystickSetVirtualAxis(joystick, xAxis, std::lround(dx * SDL_JOYSTICK_AXIS_MAX));
         SDL_JoystickSetVirtualAxis(joystick, yAxis, std::lround(dy * SDL_JOYSTICK_AXIS_MAX));
+        flushTouchGamepad();
     };
     [self addSubview:control];
     return control;
