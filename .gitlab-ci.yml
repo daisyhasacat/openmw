@@ -755,8 +755,10 @@ macOS26_Xcode26_amd64:
 macOS26_Xcode26_arm64:
   extends: .MacOS
   rules:
-    # The Metal renderer is built on this fork's ARM64 runner jobs.
+    # Hosted macOS runners have limited availability for forks.
     - if: $CI_PROJECT_ID == "45149365" && ($CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "merge_request_event")
+      when: manual
+      allow_failure: true
     - !reference [.MacOS, rules]
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   cache:

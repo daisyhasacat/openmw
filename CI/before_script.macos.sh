@@ -73,7 +73,7 @@ declare -a BUILD_OPTS=(
 -D BUILD_NIFTEST=TRUE
 -D BUILD_NAVMESHTOOL=TRUE
 -D BUILD_BULLETOBJECTTOOL=TRUE
--G"Unix Makefiles"
+-G Ninja
 )
 
 if [[ "${MACOS_AMD64}" ]]; then
