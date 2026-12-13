@@ -37,8 +37,20 @@ namespace
     }
 }
 
+@interface OMWTouchWindow : UIWindow
+@end
+
+@implementation OMWTouchWindow
+- (UIView*)hitTest:(CGPoint)point withEvent:(UIEvent*)event
+{
+    UIView* hit = [super hitTest:point withEvent:event];
+    return hit == self || hit == self.rootViewController.view ? nil : hit;
+}
+@end
+
 @interface OMWTouchControl : UIView
 @property(nonatomic, copy) void (^changed)(CGPoint, BOOL);
+@property(nonatomic) BOOL editing;
 - (instancetype)initWithTitle:(NSString*)title;
 - (void)reset;
 @end
@@ -75,7 +87,7 @@ namespace
 
 - (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event
 {
-    if (_touch)
+    if (self.editing || _touch)
         return;
     _touch = touches.anyObject;
     self.backgroundColor = [UIColor colorWithWhite:0.25 alpha:0.72];
@@ -123,6 +135,11 @@ namespace
     NSArray<OMWTouchControl*>* _directionButtons;
     OMWTouchControl* _menu;
     UIButton* _visibility;
+    UIButton* _edit;
+    UIButton* _resetLayout;
+    NSArray<OMWTouchControl*>* _controls;
+    NSMutableDictionary<NSString*, NSArray<NSNumber*>*>* _positions;
+    BOOL _editing;
     BOOL _controlsHidden;
 }
 
@@ -182,6 +199,19 @@ namespace
     return control;
 }
 
+- (UIButton*)toolbarButton:(NSString*)title action:(SEL)action
+{
+    UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
+    [button setTitle:title forState:UIControlStateNormal];
+    [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    button.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    button.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
+    button.layer.cornerRadius = 18;
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [self addSubview:button];
+    return button;
+}
+
 - (instancetype)initWithJoystick:(SDL_Joystick*)joystick
 {
     self = [super initWithFrame:CGRectZero];
@@ -213,14 +243,22 @@ namespace
             [self button:@"↓" input:SDL_CONTROLLER_BUTTON_DPAD_DOWN],
             [self button:@"→" input:SDL_CONTROLLER_BUTTON_DPAD_RIGHT],
         ];
-        _visibility = [UIButton buttonWithType:UIButtonTypeSystem];
-        [_visibility setTitle:@"Hide controls" forState:UIControlStateNormal];
-        [_visibility setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-        _visibility.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-        _visibility.backgroundColor = [UIColor colorWithWhite:0 alpha:0.45];
-        _visibility.layer.cornerRadius = 20;
-        [_visibility addTarget:self action:@selector(toggleControls) forControlEvents:UIControlEventTouchUpInside];
-        [self addSubview:_visibility];
+        _controls = @[_move, _look, _menu];
+        for (NSArray<OMWTouchControl*>* group in @[_leftButtons, _rightButtons, _faceButtons, _directionButtons])
+            _controls = [_controls arrayByAddingObjectsFromArray:group];
+        NSDictionary* saved = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"OpenMWTouchLayout"];
+        _positions = saved ? [saved mutableCopy] : [NSMutableDictionary new];
+        for (OMWTouchControl* control in _controls)
+        {
+            UIPanGestureRecognizer* pan = [[UIPanGestureRecognizer alloc] initWithTarget:self
+                action:@selector(moveControl:)];
+            pan.enabled = NO;
+            [control addGestureRecognizer:pan];
+        }
+        _visibility = [self toolbarButton:@"Hide" action:@selector(toggleControls)];
+        _edit = [self toolbarButton:@"Edit" action:@selector(toggleEditing)];
+        _resetLayout = [self toolbarButton:@"Reset" action:@selector(resetLayout)];
+        _resetLayout.hidden = YES;
         [self resetControls];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applicationWillResignActive:)
             name:UIApplicationWillResignActiveNotification object:nil];
@@ -266,8 +304,74 @@ namespace
 
     const CGFloat center = CGRectGetMidX(area);
     const CGFloat visibilityY = CGRectGetWidth(area) >= 6 * step + 96 ? top : top + step;
-    _visibility.frame = CGRectMake(center - 48, visibilityY, 96, button);
+    _visibility.frame = CGRectMake(center - 54, visibilityY, 52, button);
+    _edit.frame = CGRectMake(center + 2, visibilityY, 52, button);
+    _resetLayout.frame = CGRectMake(center + 32, visibilityY + step, 60, button);
     _menu.frame = CGRectMake(center - 27, visibilityY + step, 54, button);
+
+    for (NSUInteger i = 0; i < _controls.count; ++i)
+    {
+        NSArray<NSNumber*>* saved = _positions[[@(i) stringValue]];
+        if (saved.count == 2)
+        {
+            OMWTouchControl* control = _controls[i];
+            CGRect travel = [self travelAreaForControl:control];
+            control.center = CGPointMake(CGRectGetMinX(travel) + saved[0].doubleValue * travel.size.width,
+                CGRectGetMinY(travel) + saved[1].doubleValue * travel.size.height);
+        }
+    }
+}
+
+- (CGRect)travelAreaForControl:(UIView*)control
+{
+    CGRect area = UIEdgeInsetsInsetRect(self.bounds, self.safeAreaInsets);
+    // Keep the toolbar reachable, including when a button is dragged upward.
+    const CGFloat margin = CGRectGetMaxY(_resetLayout.frame);
+    const CGFloat top = std::min(CGRectGetMaxY(area) - control.bounds.size.height, margin);
+    area.size.height = CGRectGetMaxY(area) - std::max(top, CGRectGetMinY(area));
+    area.origin.y = std::max(top, CGRectGetMinY(area));
+    return CGRectInset(area, std::min(control.bounds.size.width, area.size.width) / 2,
+        std::min(control.bounds.size.height, area.size.height) / 2);
+}
+
+- (void)moveControl:(UIPanGestureRecognizer*)pan
+{
+    OMWTouchControl* control = (OMWTouchControl*)pan.view;
+    const CGPoint delta = [pan translationInView:self];
+    [pan setTranslation:CGPointZero inView:self];
+    const CGRect area = [self travelAreaForControl:control];
+    const CGPoint center = CGPointMake(std::clamp(control.center.x + delta.x, CGRectGetMinX(area), CGRectGetMaxX(area)),
+        std::clamp(control.center.y + delta.y, CGRectGetMinY(area), CGRectGetMaxY(area)));
+    control.center = center;
+    const NSUInteger index = [_controls indexOfObjectIdenticalTo:control];
+    _positions[[@(index) stringValue]] = @[
+        @((center.x - CGRectGetMinX(area)) / std::max<CGFloat>(area.size.width, 1)),
+        @((center.y - CGRectGetMinY(area)) / std::max<CGFloat>(area.size.height, 1)),
+    ];
+    if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled)
+        [NSUserDefaults.standardUserDefaults setObject:_positions forKey:@"OpenMWTouchLayout"];
+}
+
+- (void)toggleEditing
+{
+    [self resetControls];
+    _editing = !_editing;
+    for (OMWTouchControl* control in _controls)
+    {
+        control.editing = _editing;
+        control.layer.borderWidth = _editing ? 2 : 1;
+        control.gestureRecognizers.firstObject.enabled = _editing;
+    }
+    _resetLayout.hidden = !_editing;
+    _visibility.enabled = !_editing;
+    [_edit setTitle:(_editing ? @"Done" : @"Edit") forState:UIControlStateNormal];
+}
+
+- (void)resetLayout
+{
+    [_positions removeAllObjects];
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"OpenMWTouchLayout"];
+    [self setNeedsLayout];
 }
 
 - (UIView*)hitTest:(CGPoint)point withEvent:(UIEvent*)event
@@ -292,10 +396,10 @@ namespace
 {
     _controlsHidden = !_controlsHidden;
     [self resetControls];
-    for (UIView* view in self.subviews)
-        if (view != _visibility)
-            view.hidden = _controlsHidden;
-    [_visibility setTitle:(_controlsHidden ? @"Show controls" : @"Hide controls") forState:UIControlStateNormal];
+    for (OMWTouchControl* control in _controls)
+        control.hidden = _controlsHidden;
+    _edit.hidden = _controlsHidden;
+    [_visibility setTitle:(_controlsHidden ? @"Show" : @"Hide") forState:UIControlStateNormal];
 }
 @end
 
@@ -304,6 +408,7 @@ namespace Ios
     namespace
     {
         OMWTouchGamepad* sOverlay;
+        OMWTouchWindow* sOverlayWindow;
         SDL_Joystick* sJoystick;
     }
 
@@ -314,7 +419,8 @@ namespace Ios
         if (!SDL_GetWindowWMInfo(window, &info) || info.subsystem != SDL_SYSWM_UIKIT)
             return;
 
-        UIView* host = info.info.uikit.window.rootViewController.view;
+        UIWindow* gameWindow = info.info.uikit.window;
+        UIView* host = gameWindow.rootViewController.view;
         if (!host)
             return;
 
@@ -336,6 +442,18 @@ namespace Ios
         }
 
         sOverlay = [[OMWTouchGamepad alloc] initWithJoystick:sJoystick];
+        if (UIWindowScene* scene = gameWindow.windowScene)
+        {
+            sOverlayWindow = [[OMWTouchWindow alloc] initWithWindowScene:scene];
+            sOverlayWindow.windowLevel = gameWindow.windowLevel + 1;
+            sOverlayWindow.backgroundColor = UIColor.clearColor;
+            UIViewController* controller = [UIViewController new];
+            controller.view.backgroundColor = UIColor.clearColor;
+            sOverlayWindow.rootViewController = controller;
+            host = controller.view;
+            // Keep SDL's window key so keyboard, controller, and pass-through touches keep working.
+            sOverlayWindow.hidden = NO;
+        }
         sOverlay.frame = host.bounds;
         sOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [host addSubview:sOverlay];
@@ -351,7 +469,11 @@ namespace Ios
         if (!sJoystick)
             return;
 
+        [sOverlay resetControls];
         [sOverlay removeFromSuperview];
+        sOverlayWindow.hidden = YES;
+        sOverlayWindow.rootViewController = nil;
+        sOverlayWindow = nil;
         sOverlay = nil;
 
         // SDL device indices can shift when a physical controller disconnects.

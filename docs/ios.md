@@ -87,9 +87,9 @@ or desktop windows and stay macOS-only. For development, launching with the envi
 --environment-variables '{"OPENMW_IOS_AUTOPLAY":"1"}' …`) skips the launcher and
 starts the installed profile directly. During gameplay, the on-screen gamepad uses the
 same bindings as a physical controller. Touch the left stick to move and the right stick
-to look. **Hide controls** clears the overlay when using a physical controller or keyboard.
-Simulator compilation and
-runtime testing are separate from testing on an actual iPhone or iPad.
+to look. Tap **Edit** to drag the controls into place. **Done** returns to gameplay,
+and **Reset** restores the default positions. **Hide** and **Show** toggle the overlay.
+Simulator compilation and runtime testing are separate from testing on an actual iPhone or iPad.
 
 ## Mac (Designed for iPad)
 
