@@ -166,7 +166,7 @@ if(BUILD_OPENMW)
             XCODE_ATTRIBUTE_SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD "YES"
             XCODE_ATTRIBUTE_CODE_SIGN_ENTITLEMENTS "${OpenMW_SOURCE_DIR}/files/ios/openmw.entitlements"
         )
-        target_link_libraries(openmw SDL2::SDL2main "-framework UIKit" compression)
+        target_link_libraries(openmw SDL2::SDL2main "-framework UIKit" "-framework GameController" compression)
 
         # The SwiftUI launcher (apps/launcher/macos) runs inside the app and starts the engine in-process; the pages
         # that need other executables or desktop windows stay macOS-only.

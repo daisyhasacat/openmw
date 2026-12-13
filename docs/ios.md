@@ -85,9 +85,10 @@ installation wizard, Display, Import and navigation mesh pages need separate exe
 or desktop windows and stay macOS-only. For development, launching with the environment variable
 `OPENMW_IOS_AUTOPLAY=1` (for example `xcrun devicectl device process launch
 --environment-variables '{"OPENMW_IOS_AUTOPLAY":"1"}' …`) skips the launcher and
-starts the installed profile directly. During gameplay, the on-screen gamepad uses the
-same bindings as a physical controller. Touch the left stick to move and the right stick
-to look. **Hide controls** clears the overlay when using a physical controller or keyboard.
+starts the installed profile directly. During gameplay, Apple's on-screen gamepad
+uses the same bindings as a physical controller. Touch the left stick to move and the
+right stick to look. **Hide controls** clears the overlay when using a physical controller
+or keyboard. The overlay uses a left stick in place of a D-pad.
 Simulator compilation and
 runtime testing are separate from testing on an actual iPhone or iPad.
 
