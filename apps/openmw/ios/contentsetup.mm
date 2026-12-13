@@ -1,4 +1,5 @@
 #include "contentsetup.hpp"
+#include "touchgamepad.hpp"
 #include "launcherbridge.h"
 
 #include <SDL_stdinc.h>
@@ -1034,20 +1035,26 @@ namespace
     // Set by showContentSetup; the launcher's play callback is a plain C function.
     std::function<void()> sStartGame;
     UIWindow* sLauncherWindow = nil;
+    bool sStartingGame = false;
 
     void playGame()
     {
-        for (OMWContentSetup* setup in contentSetups())
-            [setup shutDown];
-        [contentSetups() removeAllObjects];
-        sLauncherWindow.hidden = YES;
-        sLauncherWindow.rootViewController = nil;
-        sLauncherWindow = nil;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            SDL_iPhoneSetEventPump(SDL_TRUE);
-            if (sStartGame)
-                sStartGame();
-            SDL_iPhoneSetEventPump(SDL_FALSE);
+        if (sStartingGame)
+            return;
+        sStartingGame = true;
+        Ios::prepareTouchGamepad([] {
+            for (OMWContentSetup* setup in contentSetups())
+                [setup shutDown];
+            [contentSetups() removeAllObjects];
+            sLauncherWindow.hidden = YES;
+            sLauncherWindow.rootViewController = nil;
+            sLauncherWindow = nil;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                SDL_iPhoneSetEventPump(SDL_TRUE);
+                if (sStartGame)
+                    sStartGame();
+                SDL_iPhoneSetEventPump(SDL_FALSE);
+            });
         });
     }
 }

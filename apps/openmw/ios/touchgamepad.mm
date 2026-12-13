@@ -9,7 +9,19 @@
 #include <SDL.h>
 #include <SDL_syswm.h>
 
-#include <components/debug/debuglog.hpp>
+namespace
+{
+    NSSet<NSString*>* gamepadElements()
+    {
+        return [NSSet setWithArray:@[
+            GCInputLeftThumbstick, GCInputRightThumbstick,
+            GCInputButtonA, GCInputButtonB, GCInputButtonX, GCInputButtonY,
+            GCInputLeftShoulder, GCInputRightShoulder, GCInputLeftTrigger, GCInputRightTrigger,
+        ]];
+    }
+
+    GCVirtualController* sController;
+}
 
 @interface OMWTouchGamepad : NSObject
 - (instancetype)initWithHost:(UIView*)host;
@@ -18,8 +30,8 @@
 
 @implementation OMWTouchGamepad
 {
-    GCVirtualController* _controller;
     UIButton* _toggle;
+    BOOL _controlsHidden;
     std::optional<std::string> _previousJoystickHint;
     bool _changedJoystickHint;
 }
@@ -49,7 +61,8 @@
             name:UIApplicationDidBecomeActiveNotification object:nil];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(willResignActive:)
             name:UIApplicationWillResignActiveNotification object:nil];
-        [self connect];
+        if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
+            [self allowForegroundJoystickEvents];
     }
     return self;
 }
@@ -81,63 +94,9 @@
     _changedJoystickHint = false;
 }
 
-- (void)connect
-{
-    GCVirtualControllerConfiguration* config = [GCVirtualControllerConfiguration new];
-    config.elements = [NSSet setWithArray:@[
-        GCInputLeftThumbstick, GCInputRightThumbstick,
-        GCInputButtonA, GCInputButtonB, GCInputButtonX, GCInputButtonY,
-        GCInputLeftShoulder, GCInputRightShoulder, GCInputLeftTrigger, GCInputRightTrigger,
-    ]];
-
-    GCVirtualController* controller = nil;
-    @try
-    {
-        controller = [[GCVirtualController alloc] initWithConfiguration:config];
-    }
-    @catch (NSException* exception)
-    {
-        // A rejected overlay must not prevent the engine from starting.
-        Log(Debug::Warning) << "Could not create the iOS virtual controller: " << exception.reason.UTF8String;
-        [self disconnect];
-        return;
-    }
-    _controller = controller;
-    if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
-        [self allowForegroundJoystickEvents];
-
-    __weak OMWTouchGamepad* weakSelf = self;
-    __weak GCVirtualController* connectingController = controller;
-    [controller connectWithReplyHandler:^(NSError* error) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            OMWTouchGamepad* gamepad = weakSelf;
-            if (!gamepad || gamepad->_controller != connectingController)
-                return;
-            if (error)
-            {
-                Log(Debug::Warning) << "Could not connect the iOS virtual controller: "
-                                    << error.localizedDescription.UTF8String;
-                [gamepad disconnect];
-            }
-            else
-                Log(Debug::Info) << "Connected the iOS virtual controller";
-        });
-    }];
-    [_toggle setTitle:@"Hide controls" forState:UIControlStateNormal];
-}
-
-- (void)disconnect
-{
-    GCVirtualController* controller = _controller;
-    _controller = nil;
-    [controller disconnect];
-    [self restoreJoystickHint];
-    [_toggle setTitle:@"Show controls" forState:UIControlStateNormal];
-}
-
 - (void)didBecomeActive:(NSNotification*)notification
 {
-    if (_controller)
+    if (!_controlsHidden)
         [self allowForegroundJoystickEvents];
 }
 
@@ -148,16 +107,26 @@
 
 - (void)toggle:(UIButton*)sender
 {
-    if (_controller)
-        [self disconnect];
-    else
-        [self connect];
+    _controlsHidden = !_controlsHidden;
+    BOOL hidden = _controlsHidden;
+    for (NSString* element in gamepadElements())
+        [sController updateConfigurationForElement:element configuration:^GCVirtualControllerElementConfiguration*(
+            GCVirtualControllerElementConfiguration* configuration) {
+            configuration.hidden = hidden;
+            return configuration;
+        }];
+
+    if (hidden)
+        [self restoreJoystickHint];
+    else if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
+        [self allowForegroundJoystickEvents];
+    [_toggle setTitle:(hidden ? @"Show controls" : @"Hide controls") forState:UIControlStateNormal];
 }
 
 - (void)stop
 {
     [NSNotificationCenter.defaultCenter removeObserver:self];
-    [self disconnect];
+    [self restoreJoystickHint];
     [_toggle removeFromSuperview];
 }
 @end
@@ -169,6 +138,41 @@ namespace Ios
         OMWTouchGamepad* sGamepad;
     }
 
+    void prepareTouchGamepad(std::function<void()> startGame)
+    {
+        GCVirtualControllerConfiguration* config = [GCVirtualControllerConfiguration new];
+        config.elements = gamepadElements();
+        @try
+        {
+            sController = [[GCVirtualController alloc] initWithConfiguration:config];
+        }
+        @catch (NSException* exception)
+        {
+            NSLog(@"Could not create the iOS virtual controller: %@", exception.reason);
+            startGame();
+            return;
+        }
+
+        __block BOOL completed = NO;
+        void (^finish)(NSError*) = ^(NSError* error) {
+            if (completed)
+                return;
+            completed = YES;
+            if (error || !sController.controller)
+            {
+                NSLog(@"Could not connect the iOS virtual controller: %@",
+                    error.localizedDescription ?: @"connection did not complete");
+                [sController disconnect];
+                sController = nil;
+            }
+            startGame();
+        };
+        [sController connectWithReplyHandler:^(NSError* error) {
+            dispatch_async(dispatch_get_main_queue(), ^{ finish(error); });
+        }];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ finish(nil); });
+    }
+
     void attachTouchGamepad(SDL_Window* window)
     {
         SDL_SysWMinfo info;
@@ -177,7 +181,7 @@ namespace Ios
             return;
 
         UIView* host = info.info.uikit.window.rootViewController.view;
-        if (host)
+        if (host && sController.controller)
             sGamepad = [[OMWTouchGamepad alloc] initWithHost:host];
     }
 
@@ -185,5 +189,7 @@ namespace Ios
     {
         [sGamepad stop];
         sGamepad = nil;
+        [sController disconnect];
+        sController = nil;
     }
 }
