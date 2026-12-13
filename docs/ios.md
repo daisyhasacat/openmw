@@ -90,7 +90,8 @@ movement keys, and the right stick sends mouse motion for looking and pointing.
 Tap **+** to add a keyboard or mouse action, then drag it into place while the
 toolbar padlock is open. Long-press an action in this mode to remove it. The
 layout is saved automatically. Use the eye icon to hide or show the controls
-and **FPS** to show or hide the frame rate.
+and **FPS** to show or hide the frame rate. **Cheats** opens DaisyUtils Quick Cheats
+when its DebugMode addon and scripts are enabled.
 Simulator compilation and runtime testing are separate from testing on an actual iPhone or iPad.
 
 ## Mac (Designed for iPad)

@@ -350,6 +350,7 @@ namespace
         _lock = [self toolbarButton:@"Unlock layout" symbol:@"lock.fill" action:@selector(toggleEditing)];
         _visibility = [self toolbarButton:@"Hide controls" symbol:@"eye" action:@selector(toggleControls)];
         [self toolbarButton:@"FPS" symbol:nil action:@selector(toggleFrameRate)];
+        [self toolbarButton:@"Cheats" symbol:nil action:@selector(openCheats)];
 
         NSArray<NSString*>* actionNames = [defaults stringArrayForKey:@"OpenMWTouchActions"];
         if (!actionNames)
@@ -398,9 +399,14 @@ namespace
     const CGFloat left = CGRectGetMinX(area);
     const CGFloat right = CGRectGetMaxX(area);
     const CGFloat bottom = CGRectGetMaxY(area);
-    _toolbar.frame = CGRectMake(left, CGRectGetMinY(area), 176, 44);
-    for (NSUInteger i = 0; i < _toolbar.subviews.count; ++i)
-        _toolbar.subviews[i].frame = CGRectMake(i * 44, 0, 44, 44);
+    CGFloat toolbarWidth = 0;
+    for (UIButton* button in _toolbar.subviews)
+    {
+        const CGFloat width = std::max<CGFloat>(44, button.intrinsicContentSize.width + 12);
+        button.frame = CGRectMake(toolbarWidth, 0, width, 44);
+        toolbarWidth += width;
+    }
+    _toolbar.frame = CGRectMake(left, CGRectGetMinY(area), toolbarWidth, 44);
 
     const CGFloat stick = std::clamp<CGFloat>(area.size.height * 0.31, 80, 120);
     [self place:_move size:CGSizeMake(stick, stick) fallback:CGPointMake(left + stick / 2, bottom - stick / 2)];
@@ -564,6 +570,13 @@ namespace
     [_visibility setImage:[UIImage systemImageNamed:_hiddenControls ? @"eye.slash" : @"eye"]
         forState:UIControlStateNormal];
     _visibility.accessibilityLabel = _hiddenControls ? @"Show controls" : @"Hide controls";
+}
+
+- (void)openCheats
+{
+    // DaisyUtils DebugMode opens Quick Cheats on F7.
+    [self sendKey:SDL_SCANCODE_F7 pressed:YES];
+    [self sendKey:SDL_SCANCODE_F7 pressed:NO];
 }
 
 - (void)toggleFrameRate
