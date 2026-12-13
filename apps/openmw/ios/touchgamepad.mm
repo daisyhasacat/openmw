@@ -1,9 +1,8 @@
 #include "touchgamepad.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
-#include <optional>
-#include <string>
 #include <utility>
 
 #include <UIKit/UIKit.h>
@@ -11,31 +10,34 @@
 #include <SDL.h>
 #include <SDL_syswm.h>
 
-#include <components/debug/debuglog.hpp>
-
 namespace
 {
-    void flushTouchGamepad()
+    struct TouchAction
     {
-        // UIKit delivers touches even when SDL has no keyboard focus (for example on the Duo's inner display).
-        // Temporarily allow joystick events for this update so the virtual controller retains SDL state and bindings.
-        const char* hintName = SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS;
-        if (SDL_GetKeyboardFocus() || SDL_GetHintBoolean(hintName, SDL_FALSE))
-        {
-            SDL_JoystickUpdate();
-            return;
-        }
+        NSString* title;
+        SDL_Scancode key = SDL_SCANCODE_UNKNOWN;
+        Uint8 mouseButton = 0;
+    };
 
-        const char* hint = SDL_GetHint(hintName);
-        const auto previous = hint ? std::optional<std::string>(hint) : std::nullopt;
-        if (!SDL_SetHint(hintName, "1"))
-            return;
-        SDL_JoystickUpdate();
-        if (previous)
-            SDL_SetHint(hintName, previous->c_str());
-        else
-            SDL_ResetHint(hintName);
-    }
+    // Match OpenMW's default keyboard and mouse bindings.
+    const std::array sActions{
+        TouchAction{ @"Menu", SDL_SCANCODE_ESCAPE },
+        TouchAction{ @"Use", SDL_SCANCODE_UNKNOWN, SDL_BUTTON_LEFT },
+        TouchAction{ @"Inventory", SDL_SCANCODE_UNKNOWN, SDL_BUTTON_RIGHT },
+        TouchAction{ @"Activate", SDL_SCANCODE_SPACE },
+        TouchAction{ @"Jump", SDL_SCANCODE_E },
+        TouchAction{ @"Weapon", SDL_SCANCODE_F },
+        TouchAction{ @"Magic", SDL_SCANCODE_R },
+        TouchAction{ @"Journal", SDL_SCANCODE_J },
+        TouchAction{ @"Rest", SDL_SCANCODE_T },
+        TouchAction{ @"Run", SDL_SCANCODE_LSHIFT },
+        TouchAction{ @"Sneak", SDL_SCANCODE_LCTRL },
+        TouchAction{ @"View", SDL_SCANCODE_TAB },
+        TouchAction{ @"Auto-move", SDL_SCANCODE_Q },
+        TouchAction{ @"Enter", SDL_SCANCODE_RETURN },
+        TouchAction{ @"Quick save", SDL_SCANCODE_F5 },
+        TouchAction{ @"Quick load", SDL_SCANCODE_F9 },
+    };
 }
 
 @interface OMWTouchWindow : UIWindow
@@ -83,7 +85,8 @@ namespace
 - (void)layoutSubviews
 {
     [super layoutSubviews];
-    self.layer.cornerRadius = CGRectGetHeight(self.bounds) / 2;
+    self.layer.cornerRadius = [self.accessibilityLabel isEqualToString:@"Move"]
+            || [self.accessibilityLabel isEqualToString:@"Look"] ? CGRectGetHeight(self.bounds) / 2 : 10;
 }
 
 - (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event
@@ -121,269 +124,413 @@ namespace
 @end
 
 @interface OMWTouchGamepad : UIView
-- (instancetype)initWithJoystick:(SDL_Joystick*)joystick toggleFrameRate:(std::function<void()>)toggleFrameRate;
+- (instancetype)initWithWindow:(SDL_Window*)window toggleFrameRate:(std::function<void()>)toggleFrameRate;
 - (void)resetControls;
+- (void)updateLook:(float)seconds;
 @end
 
 @implementation OMWTouchGamepad
 {
-    SDL_Joystick* _joystick;
+    SDL_Window* _window;
     std::function<void()> _toggleFrameRate;
     OMWTouchControl* _move;
     OMWTouchControl* _look;
-    NSArray<OMWTouchControl*>* _leftButtons;
-    NSArray<OMWTouchControl*>* _rightButtons;
-    NSArray<OMWTouchControl*>* _faceButtons;
-    NSArray<OMWTouchControl*>* _directionButtons;
-    OMWTouchControl* _menu;
-    UIButton* _visibility;
-    UIButton* _edit;
-    UIButton* _fps;
-    UIButton* _resetLayout;
-    NSArray<OMWTouchControl*>* _controls;
+    NSMutableDictionary<NSString*, OMWTouchControl*>* _buttons;
     NSMutableDictionary<NSString*, NSArray<NSNumber*>*>* _positions;
+    UIView* _toolbar;
+    UIView* _palette;
+    UIButton* _add;
+    UIButton* _lock;
+    UIButton* _visibility;
     BOOL _editing;
-    BOOL _controlsHidden;
+    BOOL _hiddenControls;
+    CGPoint _lookDirection;
+    CGPoint _mousePosition;
+    CGPoint _physicalMousePosition;
+    BOOL _hasMousePosition;
+    CGPoint _mouseRemainder;
+    std::array<bool, 4> _directionPressed;
 }
 
-- (OMWTouchControl*)button:(NSString*)title input:(SDL_GameControllerButton)button
+- (void)sendKey:(SDL_Scancode)key pressed:(BOOL)pressed
 {
-    OMWTouchControl* control = [[OMWTouchControl alloc] initWithTitle:title];
-    SDL_Joystick* joystick = _joystick;
-    control.changed = ^(CGPoint point, BOOL pressed) {
-        SDL_JoystickSetVirtualButton(joystick, button, pressed ? SDL_PRESSED : SDL_RELEASED);
-        flushTouchGamepad();
+    SDL_Event event{};
+    event.type = pressed ? SDL_KEYDOWN : SDL_KEYUP;
+    event.key.windowID = SDL_GetWindowID(_window);
+    event.key.state = pressed ? SDL_PRESSED : SDL_RELEASED;
+    event.key.keysym.scancode = key;
+    event.key.keysym.sym = SDL_GetKeyFromScancode(key);
+    event.key.keysym.mod = SDL_GetModState();
+    SDL_PushEvent(&event);
+}
+
+- (void)sendMouseButton:(Uint8)button pressed:(BOOL)pressed
+{
+    SDL_Event event{};
+    event.type = pressed ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
+    event.button.windowID = SDL_GetWindowID(_window);
+    event.button.button = button;
+    event.button.state = pressed ? SDL_PRESSED : SDL_RELEASED;
+    event.button.clicks = 1;
+    SDL_GetMouseState(&event.button.x, &event.button.y);
+    SDL_PushEvent(&event);
+}
+
+- (void)updateMove:(CGPoint)direction
+{
+    constexpr std::array<SDL_Scancode, 4> keys{ SDL_SCANCODE_W, SDL_SCANCODE_A, SDL_SCANCODE_S, SDL_SCANCODE_D };
+    constexpr CGFloat deadZone = 0.25;
+    const std::array<bool, 4> pressed{
+        direction.y < -deadZone, direction.x < -deadZone, direction.y > deadZone, direction.x > deadZone,
     };
-    [self addSubview:control];
-    return control;
+    for (std::size_t i = 0; i < keys.size(); ++i)
+        if (pressed[i] != _directionPressed[i])
+            [self sendKey:keys[i] pressed:pressed[i]];
+    _directionPressed = pressed;
 }
 
-- (OMWTouchControl*)trigger:(NSString*)title axis:(SDL_GameControllerAxis)axis
+- (void)updateLook:(float)seconds
 {
-    OMWTouchControl* control = [[OMWTouchControl alloc] initWithTitle:title];
-    SDL_Joystick* joystick = _joystick;
-    control.changed = ^(CGPoint point, BOOL pressed) {
-        SDL_JoystickSetVirtualAxis(joystick, axis, pressed ? SDL_JOYSTICK_AXIS_MAX : SDL_JOYSTICK_AXIS_MIN);
-        flushTouchGamepad();
-    };
-    [self addSubview:control];
-    return control;
+    if (std::hypot(_lookDirection.x, _lookDirection.y) < 0.09)
+        return;
+
+    const CGFloat speed = 640 * std::min(seconds, 0.05f);
+    const CGFloat dx = _lookDirection.x * speed + _mouseRemainder.x;
+    const CGFloat dy = _lookDirection.y * speed + _mouseRemainder.y;
+    const int xrel = static_cast<int>(dx);
+    const int yrel = static_cast<int>(dy);
+    _mouseRemainder = CGPointMake(dx - xrel, dy - yrel);
+    if (xrel == 0 && yrel == 0)
+        return;
+
+    int x, y, width, height;
+    SDL_GetMouseState(&x, &y);
+    SDL_GetWindowSize(_window, &width, &height);
+    const CGPoint physical = CGPointMake(x, y);
+    if (!_hasMousePosition || !CGPointEqualToPoint(physical, _physicalMousePosition))
+        _mousePosition = physical;
+    _hasMousePosition = YES;
+    _physicalMousePosition = physical;
+    _mousePosition.x = std::clamp<CGFloat>(_mousePosition.x + xrel, 0, std::max(0, width - 1));
+    _mousePosition.y = std::clamp<CGFloat>(_mousePosition.y + yrel, 0, std::max(0, height - 1));
+
+    SDL_Event event{};
+    event.type = SDL_MOUSEMOTION;
+    event.motion.windowID = SDL_GetWindowID(_window);
+    event.motion.x = static_cast<int>(_mousePosition.x);
+    event.motion.y = static_cast<int>(_mousePosition.y);
+    event.motion.xrel = xrel;
+    event.motion.yrel = yrel;
+    SDL_PushEvent(&event);
 }
 
-- (OMWTouchControl*)stick:(NSString*)title x:(SDL_GameControllerAxis)xAxis y:(SDL_GameControllerAxis)yAxis
+- (void)configureDrag:(OMWTouchControl*)control
 {
-    OMWTouchControl* control = [[OMWTouchControl alloc] initWithTitle:title];
-    UIView* thumb = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 30, 30)];
-    thumb.center = CGPointMake(CGRectGetMidX(control.bounds), CGRectGetMidY(control.bounds));
-    thumb.backgroundColor = [UIColor colorWithWhite:1 alpha:0.27];
-    thumb.layer.cornerRadius = 15;
+    control.editing = _editing;
+    UIPanGestureRecognizer* pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(drag:)];
+    pan.enabled = _editing;
+    [control addGestureRecognizer:pan];
+}
+
+- (OMWTouchControl*)stick:(NSString*)identifier
+{
+    OMWTouchControl* control = [[OMWTouchControl alloc] initWithTitle:@""];
+    control.accessibilityLabel = identifier;
+    [self configureDrag:control];
+    UIView* thumb = [[UIView alloc] initWithFrame:CGRectMake(-22, -22, 44, 44)];
+    thumb.backgroundColor = [UIColor colorWithWhite:1 alpha:0.55];
+    thumb.layer.cornerRadius = 22;
     thumb.userInteractionEnabled = NO;
-    [control insertSubview:thumb atIndex:0];
     thumb.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin
         | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
+    [control addSubview:thumb];
 
-    SDL_Joystick* joystick = _joystick;
     __weak OMWTouchControl* weakControl = control;
+    __weak OMWTouchGamepad* weakSelf = self;
     control.changed = ^(CGPoint point, BOOL pressed) {
-        CGRect bounds = weakControl.bounds;
-        CGPoint center = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
-        CGFloat radius = std::max<CGFloat>((CGRectGetWidth(bounds) - 30) / 2, 1);
-        CGFloat dx = pressed ? (point.x - center.x) / radius : 0;
-        CGFloat dy = pressed ? (point.y - center.y) / radius : 0;
-        CGFloat magnitude = std::max<CGFloat>(1, std::hypot(dx, dy));
-        dx /= magnitude;
-        dy /= magnitude;
-        thumb.center = CGPointMake(center.x + radius * dx, center.y + radius * dy);
-        SDL_JoystickSetVirtualAxis(joystick, xAxis, std::lround(dx * SDL_JOYSTICK_AXIS_MAX));
-        SDL_JoystickSetVirtualAxis(joystick, yAxis, std::lround(dy * SDL_JOYSTICK_AXIS_MAX));
-        flushTouchGamepad();
+        const CGRect bounds = weakControl.bounds;
+        const CGPoint center = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
+        const CGFloat radius = std::max<CGFloat>(1, (bounds.size.width - 44) / 2);
+        CGFloat x = pressed ? (point.x - center.x) / radius : 0;
+        CGFloat y = pressed ? (point.y - center.y) / radius : 0;
+        const CGFloat magnitude = std::max<CGFloat>(1, std::hypot(x, y));
+        x /= magnitude;
+        y /= magnitude;
+        thumb.center = CGPointMake(center.x + x * radius, center.y + y * radius);
+        OMWTouchGamepad* owner = weakSelf;
+        if (!owner)
+            return;
+        if ([identifier isEqualToString:@"Move"])
+            [owner updateMove:CGPointMake(x, y)];
+        else
+        {
+            owner->_lookDirection = CGPointMake(x, y);
+            if (!pressed)
+                owner->_mouseRemainder = CGPointZero;
+        }
     };
     [self addSubview:control];
     return control;
 }
 
-- (UIButton*)toolbarButton:(NSString*)title action:(SEL)action
+- (UIButton*)toolbarButton:(NSString*)title symbol:(NSString*)symbol action:(SEL)action
 {
     UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
-    [button setTitle:title forState:UIControlStateNormal];
+    if (symbol)
+        [button setImage:[UIImage systemImageNamed:symbol] forState:UIControlStateNormal];
+    else
+        [button setTitle:title forState:UIControlStateNormal];
+    button.accessibilityLabel = title;
+    button.tintColor = UIColor.whiteColor;
     [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
     button.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-    button.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
-    button.layer.cornerRadius = 18;
     [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-    [self addSubview:button];
+    [_toolbar addSubview:button];
     return button;
 }
 
-- (instancetype)initWithJoystick:(SDL_Joystick*)joystick toggleFrameRate:(std::function<void()>)toggleFrameRate
+- (NSArray<OMWTouchControl*>*)controls
+{
+    return [@[_move, _look] arrayByAddingObjectsFromArray:_buttons.allValues];
+}
+
+- (void)addControl:(NSString*)identifier
+{
+    const auto spec = std::ranges::find_if(sActions, [&](const TouchAction& action) {
+        return [identifier isEqualToString:action.title];
+    });
+    if (spec == sActions.end() || _buttons[identifier])
+        return;
+
+    OMWTouchControl* control = [[OMWTouchControl alloc] initWithTitle:identifier];
+    control.accessibilityLabel = identifier;
+    control.layer.cornerRadius = 10;
+    [self configureDrag:control];
+    UILongPressGestureRecognizer* remove = [[UILongPressGestureRecognizer alloc] initWithTarget:self
+        action:@selector(removeControl:)];
+    remove.enabled = _editing;
+    [control addGestureRecognizer:remove];
+
+    __weak OMWTouchGamepad* weakSelf = self;
+    const TouchAction action = *spec;
+    __block BOOL wasPressed = NO;
+    control.changed = ^(CGPoint point, BOOL pressed) {
+        if (wasPressed == pressed)
+            return;
+        wasPressed = pressed;
+        if (action.mouseButton)
+            [weakSelf sendMouseButton:action.mouseButton pressed:pressed];
+        else
+            [weakSelf sendKey:action.key pressed:pressed];
+    };
+    _buttons[identifier] = control;
+    [self insertSubview:control belowSubview:_toolbar];
+    [self setNeedsLayout];
+}
+
+- (instancetype)initWithWindow:(SDL_Window*)window toggleFrameRate:(std::function<void()>)toggleFrameRate
 {
     self = [super initWithFrame:CGRectZero];
     if (self)
     {
-        _joystick = joystick;
+        _window = window;
         _toggleFrameRate = std::move(toggleFrameRate);
-        _move = [self stick:@"Move" x:SDL_CONTROLLER_AXIS_LEFTX y:SDL_CONTROLLER_AXIS_LEFTY];
-        _look = [self stick:@"Look" x:SDL_CONTROLLER_AXIS_RIGHTX y:SDL_CONTROLLER_AXIS_RIGHTY];
-        _leftButtons = @[
-            [self trigger:@"LT" axis:SDL_CONTROLLER_AXIS_TRIGGERLEFT],
-            [self button:@"LB" input:SDL_CONTROLLER_BUTTON_LEFTSHOULDER],
-            [self button:@"L3" input:SDL_CONTROLLER_BUTTON_LEFTSTICK],
-        ];
-        _rightButtons = @[
-            [self button:@"R3" input:SDL_CONTROLLER_BUTTON_RIGHTSTICK],
-            [self button:@"RB" input:SDL_CONTROLLER_BUTTON_RIGHTSHOULDER],
-            [self trigger:@"RT" axis:SDL_CONTROLLER_AXIS_TRIGGERRIGHT],
-        ];
-        _faceButtons = @[
-            [self button:@"Y" input:SDL_CONTROLLER_BUTTON_Y],
-            [self button:@"B" input:SDL_CONTROLLER_BUTTON_B],
-            [self button:@"X" input:SDL_CONTROLLER_BUTTON_X],
-            [self button:@"A" input:SDL_CONTROLLER_BUTTON_A],
-        ];
-        _menu = [self button:@"Menu" input:SDL_CONTROLLER_BUTTON_START];
-        _directionButtons = @[
-            [self button:@"↑" input:SDL_CONTROLLER_BUTTON_DPAD_UP],
-            [self button:@"←" input:SDL_CONTROLLER_BUTTON_DPAD_LEFT],
-            [self button:@"↓" input:SDL_CONTROLLER_BUTTON_DPAD_DOWN],
-            [self button:@"→" input:SDL_CONTROLLER_BUTTON_DPAD_RIGHT],
-        ];
-        _controls = @[_move, _look, _menu];
-        for (NSArray<OMWTouchControl*>* group in @[_leftButtons, _rightButtons, _faceButtons, _directionButtons])
-            _controls = [_controls arrayByAddingObjectsFromArray:group];
-        NSDictionary* saved = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"OpenMWTouchLayout"];
+        _buttons = [NSMutableDictionary new];
+        NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
+        NSDictionary* saved = [defaults dictionaryForKey:@"OpenMWTouchActionPositions"];
         _positions = saved ? [saved mutableCopy] : [NSMutableDictionary new];
-        for (OMWTouchControl* control in _controls)
-        {
-            UIPanGestureRecognizer* pan = [[UIPanGestureRecognizer alloc] initWithTarget:self
-                action:@selector(moveControl:)];
-            pan.enabled = NO;
-            [control addGestureRecognizer:pan];
-        }
-        _visibility = [self toolbarButton:@"Hide" action:@selector(toggleControls)];
-        _edit = [self toolbarButton:@"Edit" action:@selector(toggleEditing)];
-        _fps = [self toolbarButton:@"FPS" action:@selector(toggleFrameRate)];
-        _fps.accessibilityLabel = @"Toggle frame rate display";
-        _resetLayout = [self toolbarButton:@"Reset" action:@selector(resetLayout)];
-        _resetLayout.hidden = YES;
-        [self resetControls];
+        _move = [self stick:@"Move"];
+        _look = [self stick:@"Look"];
+
+        _toolbar = [UIView new];
+        _toolbar.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.77];
+        _toolbar.layer.cornerRadius = 20;
+        [self addSubview:_toolbar];
+        _add = [self toolbarButton:@"Add action" symbol:@"plus.circle" action:@selector(togglePalette)];
+        _lock = [self toolbarButton:@"Unlock layout" symbol:@"lock.fill" action:@selector(toggleEditing)];
+        _visibility = [self toolbarButton:@"Hide controls" symbol:@"eye" action:@selector(toggleControls)];
+        [self toolbarButton:@"FPS" symbol:nil action:@selector(toggleFrameRate)];
+
+        NSArray<NSString*>* actionNames = [defaults stringArrayForKey:@"OpenMWTouchActions"];
+        if (!actionNames)
+            actionNames = @[@"Menu", @"Use", @"Inventory", @"Activate", @"Jump", @"Weapon"];
+        for (NSString* name in actionNames)
+            [self addControl:name];
+
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applicationWillResignActive:)
             name:UIApplicationWillResignActiveNotification object:nil];
     }
     return self;
 }
 
-- (void)layoutSubviews
+- (CGRect)safeArea
 {
-    [super layoutSubviews];
-    const CGRect area = CGRectInset(UIEdgeInsetsInsetRect(self.bounds, self.safeAreaInsets), 8, 6);
-    const CGFloat left = CGRectGetMinX(area);
-    const CGFloat right = CGRectGetMaxX(area);
-    const CGFloat top = CGRectGetMinY(area);
-    const CGFloat bottom = CGRectGetMaxY(area);
-    constexpr CGFloat button = 44;
-    constexpr CGFloat gap = 4;
-    constexpr CGFloat step = button + gap;
-    // Leave space for the shoulder buttons and both three-row button clusters, even on short displays.
-    const CGFloat availableHeight = CGRectGetHeight(area) - 4 * step;
-    const CGFloat stick = std::clamp(availableHeight, 64.0, 120.0);
-    const CGFloat leftStick = left + (3 * step - gap - stick) / 2;
-    const CGFloat rightStick = right - (3 * step - gap + stick) / 2;
-    _move.frame = CGRectMake(leftStick, bottom - stick, stick, stick);
-    _look.frame = CGRectMake(rightStick, bottom - stick, stick, stick);
-
-    for (NSUInteger index = 0; index < _leftButtons.count; ++index)
-    {
-        _leftButtons[index].frame = CGRectMake(left + index * step, top, button, button);
-        _rightButtons[index].frame = CGRectMake(right - (3 - index) * step + gap, top, button, button);
-    }
-
-    const CGFloat padRight = right - button;
-    const CGFloat padTop = bottom - stick - 3 * step;
-    _faceButtons[0].frame = CGRectMake(padRight - step, padTop, button, button);
-    _faceButtons[1].frame = CGRectMake(padRight, padTop + step, button, button);
-    _faceButtons[2].frame = CGRectMake(padRight - 2 * step, padTop + step, button, button);
-    _faceButtons[3].frame = CGRectMake(padRight - step, padTop + 2 * step, button, button);
-    _directionButtons[0].frame = CGRectMake(left + step, padTop, button, button);
-    _directionButtons[1].frame = CGRectMake(left, padTop + step, button, button);
-    _directionButtons[2].frame = CGRectMake(left + step, padTop + 2 * step, button, button);
-    _directionButtons[3].frame = CGRectMake(left + 2 * step, padTop + step, button, button);
-
-    const CGFloat center = CGRectGetMidX(area);
-    const CGFloat visibilityY = CGRectGetWidth(area) >= 6 * step + 164 ? top : top + step;
-    _visibility.frame = CGRectMake(center - 82, visibilityY, 52, button);
-    _edit.frame = CGRectMake(center - 26, visibilityY, 52, button);
-    _fps.frame = CGRectMake(center + 30, visibilityY, 52, button);
-    _resetLayout.frame = CGRectMake(center + 32, visibilityY + step, 60, button);
-    _menu.frame = CGRectMake(center - 27, visibilityY + step, 54, button);
-
-    for (NSUInteger i = 0; i < _controls.count; ++i)
-    {
-        NSArray<NSNumber*>* saved = _positions[[@(i) stringValue]];
-        if (saved.count == 2)
-        {
-            OMWTouchControl* control = _controls[i];
-            CGRect travel = [self travelAreaForControl:control];
-            control.center = CGPointMake(CGRectGetMinX(travel) + saved[0].doubleValue * travel.size.width,
-                CGRectGetMinY(travel) + saved[1].doubleValue * travel.size.height);
-        }
-    }
+    return CGRectInset(UIEdgeInsetsInsetRect(self.bounds, self.safeAreaInsets), 10, 8);
 }
 
 - (CGRect)travelAreaForControl:(UIView*)control
 {
-    CGRect area = UIEdgeInsetsInsetRect(self.bounds, self.safeAreaInsets);
-    // Keep the toolbar reachable, including when a button is dragged upward.
-    const CGFloat margin = CGRectGetMaxY(_resetLayout.frame);
-    const CGFloat top = std::min(CGRectGetMaxY(area) - control.bounds.size.height, margin);
-    area.size.height = CGRectGetMaxY(area) - std::max(top, CGRectGetMinY(area));
-    area.origin.y = std::max(top, CGRectGetMinY(area));
-    return CGRectInset(area, std::min(control.bounds.size.width, area.size.width) / 2,
-        std::min(control.bounds.size.height, area.size.height) / 2);
+    CGRect area = [self safeArea];
+    const CGFloat height = std::min(control.bounds.size.height, area.size.height);
+    const CGFloat offset = std::clamp<CGFloat>(CGRectGetMaxY(_toolbar.frame) + 6 - CGRectGetMinY(area),
+        0, std::max<CGFloat>(0, area.size.height - height));
+    area.origin.y += offset;
+    area.size.height -= offset;
+    return CGRectInset(area, std::min(control.bounds.size.width, area.size.width) / 2, height / 2);
 }
 
-- (void)moveControl:(UIPanGestureRecognizer*)pan
+- (void)place:(OMWTouchControl*)control size:(CGSize)size fallback:(CGPoint)fallback
 {
-    OMWTouchControl* control = (OMWTouchControl*)pan.view;
-    const CGPoint delta = [pan translationInView:self];
-    [pan setTranslation:CGPointZero inView:self];
+    control.bounds = CGRectMake(0, 0, size.width, size.height);
     const CGRect area = [self travelAreaForControl:control];
+    NSArray<NSNumber*>* position = _positions[control.accessibilityLabel];
+    control.center = position.count == 2
+        ? CGPointMake(area.origin.x + position[0].doubleValue * area.size.width,
+            area.origin.y + position[1].doubleValue * area.size.height)
+        : CGPointMake(std::clamp(fallback.x, CGRectGetMinX(area), CGRectGetMaxX(area)),
+            std::clamp(fallback.y, CGRectGetMinY(area), CGRectGetMaxY(area)));
+}
+
+- (void)layoutSubviews
+{
+    [super layoutSubviews];
+    const CGRect area = [self safeArea];
+    const CGFloat left = CGRectGetMinX(area);
+    const CGFloat right = CGRectGetMaxX(area);
+    const CGFloat bottom = CGRectGetMaxY(area);
+    _toolbar.frame = CGRectMake(left, CGRectGetMinY(area), 176, 44);
+    for (NSUInteger i = 0; i < _toolbar.subviews.count; ++i)
+        _toolbar.subviews[i].frame = CGRectMake(i * 44, 0, 44, 44);
+
+    const CGFloat stick = std::clamp<CGFloat>(area.size.height * 0.31, 80, 120);
+    [self place:_move size:CGSizeMake(stick, stick) fallback:CGPointMake(left + stick / 2, bottom - stick / 2)];
+    [self place:_look size:CGSizeMake(stick, stick) fallback:CGPointMake(right - stick / 2, bottom - stick / 2)];
+    NSUInteger index = 0;
+    for (const TouchAction& action : sActions)
+        if (OMWTouchControl* control = _buttons[action.title])
+        {
+            const BOOL onLeft = (index % 2) == 0;
+            const CGFloat x = onLeft ? left + 34 : right - 34;
+            const CGFloat y = bottom - stick - 28 - (index / 2) * 50;
+            [self place:control size:CGSizeMake(68, 44) fallback:CGPointMake(x, y)];
+            ++index;
+        }
+    _palette.center = CGPointMake(CGRectGetMidX(area), CGRectGetMidY(area));
+}
+
+- (void)saveLayout
+{
+    NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
+    [defaults setObject:_positions forKey:@"OpenMWTouchActionPositions"];
+    [defaults setObject:_buttons.allKeys forKey:@"OpenMWTouchActions"];
+}
+
+- (void)drag:(UIPanGestureRecognizer*)gesture
+{
+    OMWTouchControl* control = (OMWTouchControl*)gesture.view;
+    const CGRect area = [self travelAreaForControl:control];
+    const CGPoint delta = [gesture translationInView:self];
+    [gesture setTranslation:CGPointZero inView:self];
     const CGPoint center = CGPointMake(std::clamp(control.center.x + delta.x, CGRectGetMinX(area), CGRectGetMaxX(area)),
         std::clamp(control.center.y + delta.y, CGRectGetMinY(area), CGRectGetMaxY(area)));
     control.center = center;
-    const NSUInteger index = [_controls indexOfObjectIdenticalTo:control];
-    _positions[[@(index) stringValue]] = @[
-        @((center.x - CGRectGetMinX(area)) / std::max<CGFloat>(area.size.width, 1)),
-        @((center.y - CGRectGetMinY(area)) / std::max<CGFloat>(area.size.height, 1)),
+    _positions[control.accessibilityLabel] = @[
+        @((center.x - area.origin.x) / std::max<CGFloat>(area.size.width, 1)),
+        @((center.y - area.origin.y) / std::max<CGFloat>(area.size.height, 1)),
     ];
-    if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled)
-        [NSUserDefaults.standardUserDefaults setObject:_positions forKey:@"OpenMWTouchLayout"];
+    if (gesture.state == UIGestureRecognizerStateEnded || gesture.state == UIGestureRecognizerStateCancelled)
+        [self saveLayout];
 }
 
-- (void)toggleFrameRate
+- (void)removeControl:(UILongPressGestureRecognizer*)gesture
 {
-    _toggleFrameRate();
+    if (gesture.state != UIGestureRecognizerStateBegan)
+        return;
+    OMWTouchControl* control = (OMWTouchControl*)gesture.view;
+    NSString* name = control.accessibilityLabel;
+    [control reset];
+    [control removeFromSuperview];
+    [_buttons removeObjectForKey:name];
+    [_positions removeObjectForKey:name];
+    [self saveLayout];
+    [self setNeedsLayout];
 }
 
 - (void)toggleEditing
 {
     [self resetControls];
     _editing = !_editing;
-    for (OMWTouchControl* control in _controls)
+    [_lock setImage:[UIImage systemImageNamed:_editing ? @"lock.open.fill" : @"lock.fill"] forState:UIControlStateNormal];
+    _lock.accessibilityLabel = _editing ? @"Lock layout" : @"Unlock layout";
+    _lock.tintColor = _editing ? UIColor.systemYellowColor : UIColor.whiteColor;
+    for (OMWTouchControl* control in self.controls)
     {
         control.editing = _editing;
-        control.layer.borderWidth = _editing ? 2 : 1;
-        control.gestureRecognizers.firstObject.enabled = _editing;
+        control.layer.borderColor = (_editing ? UIColor.systemYellowColor : [UIColor colorWithWhite:1 alpha:0.5]).CGColor;
+        for (UIGestureRecognizer* gesture in control.gestureRecognizers)
+            gesture.enabled = _editing;
     }
-    _resetLayout.hidden = !_editing;
-    _visibility.enabled = !_editing;
-    [_edit setTitle:(_editing ? @"Done" : @"Edit") forState:UIControlStateNormal];
+    if (!_editing)
+    {
+        [_palette removeFromSuperview];
+        _palette = nil;
+    }
 }
 
-- (void)resetLayout
+- (void)togglePalette
 {
-    [_positions removeAllObjects];
-    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"OpenMWTouchLayout"];
+    if (_palette)
+    {
+        [_palette removeFromSuperview];
+        _palette = nil;
+        return;
+    }
+    if (!_editing)
+        [self toggleEditing];
+
+    const CGRect area = [self safeArea];
+    const CGFloat width = std::min<CGFloat>(420, area.size.width);
+    const CGFloat height = std::min<CGFloat>(258, area.size.height);
+    UIScrollView* panel = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 0, width, height)];
+    panel.backgroundColor = [UIColor colorWithWhite:0.10 alpha:0.97];
+    panel.layer.cornerRadius = 16;
+    _palette = panel;
+    [self insertSubview:panel belowSubview:_toolbar];
+
+    UILabel* title = [[UILabel alloc] initWithFrame:CGRectMake(14, 6, width - 28, 34)];
+    title.text = @"Add action";
+    title.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+    title.textColor = UIColor.whiteColor;
+    [panel addSubview:title];
+    const CGFloat cell = (width - 20) / 4;
+    for (std::size_t i = 0; i < sActions.size(); ++i)
+    {
+        UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
+        button.frame = CGRectMake(10 + (i % 4) * cell, 44 + (i / 4) * 42, cell - 4, 38);
+        button.backgroundColor = [UIColor colorWithWhite:0.24 alpha:1];
+        button.layer.cornerRadius = 7;
+        button.tag = i;
+        button.enabled = !_buttons[sActions[i].title];
+        button.alpha = button.enabled ? 1 : 0.42;
+        button.titleLabel.adjustsFontSizeToFitWidth = YES;
+        button.titleLabel.minimumScaleFactor = 0.65;
+        [button setTitle:sActions[i].title forState:UIControlStateNormal];
+        [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+        [button addTarget:self action:@selector(pickAction:) forControlEvents:UIControlEventTouchUpInside];
+        [panel addSubview:button];
+    }
+    panel.contentSize = CGSizeMake(width, 52 + ((sActions.size() + 3) / 4) * 42);
     [self setNeedsLayout];
+}
+
+- (void)pickAction:(UIButton*)sender
+{
+    NSString* name = sActions[sender.tag].title;
+    _positions[name] = @[@0.5, @0.5];
+    [self addControl:name];
+    [self saveLayout];
+    [_palette removeFromSuperview];
+    _palette = nil;
 }
 
 - (UIView*)hitTest:(CGPoint)point withEvent:(UIEvent*)event
@@ -394,24 +541,34 @@ namespace
 
 - (void)resetControls
 {
-    for (UIView* view in self.subviews)
-        if ([view isKindOfClass:OMWTouchControl.class])
-            [(OMWTouchControl*)view reset];
+    for (OMWTouchControl* control in self.controls)
+        [control reset];
 }
 
 - (void)applicationWillResignActive:(NSNotification*)notification
 {
     [self resetControls];
+    _hasMousePosition = NO;
 }
 
 - (void)toggleControls
 {
-    _controlsHidden = !_controlsHidden;
+    if (_editing)
+        [self toggleEditing];
+    _hiddenControls = !_hiddenControls;
     [self resetControls];
-    for (OMWTouchControl* control in _controls)
-        control.hidden = _controlsHidden;
-    _edit.hidden = _controlsHidden;
-    [_visibility setTitle:(_controlsHidden ? @"Show" : @"Hide") forState:UIControlStateNormal];
+    for (OMWTouchControl* control in self.controls)
+        control.hidden = _hiddenControls;
+    _add.hidden = _hiddenControls;
+    _lock.hidden = _hiddenControls;
+    [_visibility setImage:[UIImage systemImageNamed:_hiddenControls ? @"eye.slash" : @"eye"]
+        forState:UIControlStateNormal];
+    _visibility.accessibilityLabel = _hiddenControls ? @"Show controls" : @"Hide controls";
+}
+
+- (void)toggleFrameRate
+{
+    _toggleFrameRate();
 }
 @end
 
@@ -421,7 +578,6 @@ namespace Ios
     {
         OMWTouchGamepad* sOverlay;
         OMWTouchWindow* sOverlayWindow;
-        SDL_Joystick* sJoystick;
     }
 
     void attachTouchGamepad(SDL_Window* window, std::function<void()> toggleFrameRate)
@@ -436,24 +592,7 @@ namespace Ios
         if (!host)
             return;
 
-        SDL_VirtualJoystickDesc descriptor{};
-        descriptor.version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION;
-        descriptor.type = SDL_JOYSTICK_TYPE_GAMECONTROLLER;
-        descriptor.naxes = SDL_CONTROLLER_AXIS_MAX;
-        descriptor.nbuttons = SDL_CONTROLLER_BUTTON_MAX;
-        descriptor.name = "OpenMW Touch Gamepad";
-        const int device = SDL_JoystickAttachVirtualEx(&descriptor);
-        if (device >= 0)
-            sJoystick = SDL_JoystickOpen(device);
-        if (!sJoystick)
-        {
-            Log(Debug::Warning) << "Could not open touch gamepad: " << SDL_GetError();
-            if (device >= 0)
-                SDL_JoystickDetachVirtual(device);
-            return;
-        }
-
-        sOverlay = [[OMWTouchGamepad alloc] initWithJoystick:sJoystick toggleFrameRate:std::move(toggleFrameRate)];
+        sOverlay = [[OMWTouchGamepad alloc] initWithWindow:window toggleFrameRate:std::move(toggleFrameRate)];
         if (UIWindowScene* scene = gameWindow.windowScene)
         {
             sOverlayWindow = [[OMWTouchWindow alloc] initWithWindowScene:scene];
@@ -471,34 +610,18 @@ namespace Ios
         [host addSubview:sOverlay];
     }
 
-    bool isTouchGamepad(SDL_JoystickID instance)
+    void updateTouchGamepad(float seconds)
     {
-        return sJoystick && SDL_JoystickInstanceID(sJoystick) == instance;
+        [sOverlay updateLook:seconds];
     }
 
     void detachTouchGamepad()
     {
-        if (!sJoystick)
-            return;
-
         [sOverlay resetControls];
         [sOverlay removeFromSuperview];
         sOverlayWindow.hidden = YES;
         sOverlayWindow.rootViewController = nil;
         sOverlayWindow = nil;
         sOverlay = nil;
-
-        // SDL device indices can shift when a physical controller disconnects.
-        const SDL_JoystickID instance = SDL_JoystickInstanceID(sJoystick);
-        SDL_JoystickClose(sJoystick);
-        sJoystick = nullptr;
-        for (int index = 0; index < SDL_NumJoysticks(); ++index)
-        {
-            if (SDL_JoystickGetDeviceInstanceID(index) == instance)
-            {
-                SDL_JoystickDetachVirtual(index);
-                break;
-            }
-        }
     }
 }

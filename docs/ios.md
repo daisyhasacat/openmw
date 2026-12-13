@@ -85,10 +85,12 @@ installation wizard, Display, Import and navigation mesh pages need separate exe
 or desktop windows and stay macOS-only. For development, launching with the environment variable
 `OPENMW_IOS_AUTOPLAY=1` (for example `xcrun devicectl device process launch
 --environment-variables '{"OPENMW_IOS_AUTOPLAY":"1"}' …`) skips the launcher and
-starts the installed profile directly. During gameplay, the on-screen gamepad uses the
-same bindings as a physical controller. Touch the left stick to move and the right stick
-to look. Tap **Edit** to drag the controls into place. **Done** returns to gameplay,
-and **Reset** restores the default positions. **Hide** and **Show** toggle the controls. Tap **FPS** to show or hide the frame rate.
+starts the installed profile directly. The left touch stick uses the default WASD
+movement keys, and the right stick sends mouse motion for looking and pointing.
+Tap **+** to add a keyboard or mouse action, then drag it into place while the
+toolbar padlock is open. Long-press an action in this mode to remove it. The
+layout is saved automatically. Use the eye icon to hide or show the controls
+and **FPS** to show or hide the frame rate.
 Simulator compilation and runtime testing are separate from testing on an actual iPhone or iPad.
 
 ## Mac (Designed for iPad)

@@ -568,6 +568,9 @@ bool OMW::Engine::frame(unsigned frameNumber, float frametime)
         // update input
         {
             ScopedProfile<UserStatsType::Input> profile(statsEpoch, frameNumber, frameStats);
+#if OPENMW_IOS_WINDOW
+            Ios::updateTouchGamepad(frametime);
+#endif
             mInputManager->update(frametime, false);
         }
 
