@@ -49,19 +49,46 @@ namespace SDLUtil
         Uint32 flags = SDL_GetWindowFlags(mSDLWindow);
         mWindowHasFocus = (flags & SDL_WINDOW_INPUT_FOCUS);
         mMouseInWindow = OPENMW_IOS_POINTER_ALWAYS_IN_WINDOW || (flags & SDL_WINDOW_MOUSE_FOCUS);
-        _setWindowScale();
+        int width, height;
+        SDLUtil::getDrawableSize(mSDLWindow, &width, &height);
+        updateWindowScale(width, height);
     }
 
     InputWrapper::~InputWrapper() = default;
 
-    void InputWrapper::_setWindowScale()
+    void InputWrapper::updateWindowScale(int drawableWidth, int drawableHeight)
     {
-        int w, h;
-        SDL_GetWindowSize(mSDLWindow, &w, &h);
-        int dw, dh;
-        SDLUtil::getDrawableSize(mSDLWindow, &dw, &dh);
-        mScaleX = static_cast<Uint16>(dw / w);
-        mScaleY = static_cast<Uint16>(dh / h);
+        int width, height;
+        SDL_GetWindowSize(mSDLWindow, &width, &height);
+        if (width > 0 && height > 0 && drawableWidth > 0 && drawableHeight > 0)
+        {
+            mScaleX = static_cast<Uint16>(drawableWidth / width);
+            mScaleY = static_cast<Uint16>(drawableHeight / height);
+        }
+    }
+
+    void InputWrapper::syncDrawableSize()
+    {
+        int width, height;
+        SDLUtil::getDrawableSize(mSDLWindow, &width, &height);
+        if (width <= 0 || height <= 0)
+            return;
+
+        updateWindowScale(width, height);
+
+        auto* context = mViewer->getCamera()->getGraphicsContext();
+#ifdef OPENMW_RENDERER_METAL
+        const auto* traits = context->getTraits();
+        if (traits->width == width && traits->height == height)
+            return;
+#endif
+
+        int x, y;
+        SDL_GetWindowPosition(mSDLWindow, &x, &y);
+        context->resized(x, y, width, height);
+        mViewer->getEventQueue()->windowResize(x, y, width, height);
+        if (mWindowListener)
+            mWindowListener->windowResized(width, height);
     }
 
     void InputWrapper::capture(bool windowEventsOnly)
@@ -69,6 +96,12 @@ namespace SDLUtil
         mViewer->getEventQueue()->frame(0.f);
 
         SDL_PumpEvents();
+
+#ifdef OPENMW_RENDERER_METAL
+        // The drawable can change independently of the SDL window's logical size.
+        // Keep the scene and GUI in sync even when no SIZE_CHANGED event arrives.
+        syncDrawableSize();
+#endif
 
         SDL_Event evt;
 
@@ -271,24 +304,7 @@ namespace SDLUtil
                 // so we ignore window moved events (improves window movement performance)
                 break;
             case SDL_WINDOWEVENT_SIZE_CHANGED:
-                int w, h;
-                SDLUtil::getDrawableSize(mSDLWindow, &w, &h);
-                int x, y;
-                SDL_GetWindowPosition(mSDLWindow, &x, &y);
-
-                // Happens when you Alt-Tab out of game
-                if (w == 0 && h == 0)
-                    return;
-
-                mViewer->getCamera()->getGraphicsContext()->resized(x, y, w, h);
-
-                mViewer->getEventQueue()->windowResize(x, y, w, h);
-
-                if (mWindowListener)
-                    mWindowListener->windowResized(w, h);
-
-                _setWindowScale();
-
+                syncDrawableSize();
                 break;
 
             case SDL_WINDOWEVENT_RESIZED:

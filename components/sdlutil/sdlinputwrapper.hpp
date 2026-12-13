@@ -47,7 +47,8 @@ namespace SDLUtil
         bool _handleWarpMotion(const SDL_MouseMotionEvent& evt);
         void _wrapMousePointer(const SDL_MouseMotionEvent& evt);
         MouseMotionEvent _packageMouseMotion(const SDL_Event& evt);
-        void _setWindowScale();
+        void updateWindowScale(int drawableWidth, int drawableHeight);
+        void syncDrawableSize();
 
         SDL_Window* mSDLWindow;
         osg::ref_ptr<osgViewer::Viewer> mViewer;
@@ -78,8 +79,8 @@ namespace SDLUtil
         bool mWindowHasFocus;
         bool mMouseInWindow;
 
-        Uint16 mScaleX;
-        Uint16 mScaleY;
+        Uint16 mScaleX = 1;
+        Uint16 mScaleY = 1;
     };
 
 }
