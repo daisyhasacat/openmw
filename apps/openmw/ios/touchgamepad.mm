@@ -86,11 +86,22 @@
     GCVirtualControllerConfiguration* config = [GCVirtualControllerConfiguration new];
     config.elements = [NSSet setWithArray:@[
         GCInputLeftThumbstick, GCInputRightThumbstick,
-        GCInputButtonA, GCInputButtonB, GCInputButtonX, GCInputButtonY, GCInputButtonMenu,
+        GCInputButtonA, GCInputButtonB, GCInputButtonX, GCInputButtonY,
         GCInputLeftShoulder, GCInputRightShoulder, GCInputLeftTrigger, GCInputRightTrigger,
     ]];
 
-    GCVirtualController* controller = [[GCVirtualController alloc] initWithConfiguration:config];
+    GCVirtualController* controller = nil;
+    @try
+    {
+        controller = [[GCVirtualController alloc] initWithConfiguration:config];
+    }
+    @catch (NSException* exception)
+    {
+        // A rejected overlay must not prevent the engine from starting.
+        Log(Debug::Warning) << "Could not create the iOS virtual controller: " << exception.reason.UTF8String;
+        [self disconnect];
+        return;
+    }
     _controller = controller;
     if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
         [self allowForegroundJoystickEvents];
