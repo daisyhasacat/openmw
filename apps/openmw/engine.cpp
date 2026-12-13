@@ -147,9 +147,7 @@ namespace
     class StartupScreen
     {
     public:
-        StartupScreen(osgViewer::Viewer& /*viewer*/, SDL_Window* /*window*/, const std::filesystem::path& /*resDir*/)
-        {
-        }
+        StartupScreen(osgViewer::Viewer& /*viewer*/, SDL_Window* /*window*/, const std::filesystem::path& /*resDir*/) {}
 
         // Keeps the window responding while the function is running in another thread and reporting its progress to the
         // given listener.

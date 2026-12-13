@@ -1,8 +1,8 @@
 #ifndef GAME_MWWORLD_WORLDIMP_H
 #define GAME_MWWORLD_WORLDIMP_H
 
-#include <memory>
 #include <map>
+#include <memory>
 
 #include <osg/ref_ptr>
 
@@ -117,7 +117,6 @@ namespace MWWorld
         void preparePortalContexts();
         bool enterPortalContext(CellStore& cell, const ESM::Position& position);
         void clearPortalContexts();
-
 
         bool mSky;
         bool mGodMode;

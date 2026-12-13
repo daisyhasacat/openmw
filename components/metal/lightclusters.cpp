@@ -22,7 +22,8 @@ namespace Metal
                 for (int z = mMinZ; z <= mMaxZ; ++z)
                     for (int y = mMinY; y <= mMaxY; ++y)
                         for (int x = mMinX; x <= mMaxX; ++x)
-                            function(static_cast<std::size_t>(x + y * sClusterGridX + z * sClusterGridX * sClusterGridY));
+                            function(
+                                static_cast<std::size_t>(x + y * sClusterGridX + z * sClusterGridX * sClusterGridY));
             }
         };
 

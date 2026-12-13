@@ -21,8 +21,7 @@ namespace
             mHand->addChild(mCorrection);
             mCorrection->addChild(mWeapon);
             mCorrection->setUpdateCallback(new SceneUtil::AttachWithoutScale(mActor));
-            mHand->setMatrix(osg::Matrix::rotate(0.7, osg::Vec3(1, 0, 0))
-                * osg::Matrix::translate(10, 20, 30));
+            mHand->setMatrix(osg::Matrix::rotate(0.7, osg::Vec3(1, 0, 0)) * osg::Matrix::translate(10, 20, 30));
             mWeapon->setMatrix(osg::Matrix::scale(1.5, 1.5, 1.5));
         }
 
@@ -52,8 +51,7 @@ namespace
     TEST_F(AttachmentTest, cancels_nonuniform_race_scale_for_rotated_weapons)
     {
         checkScale(osg::Vec3f(0.8, 0.8, 1.2));
-        mHand->setMatrix(osg::Matrix::rotate(1.1, osg::Vec3(0, 0, 1))
-            * osg::Matrix::translate(10, 20, 30));
+        mHand->setMatrix(osg::Matrix::rotate(1.1, osg::Vec3(0, 0, 1)) * osg::Matrix::translate(10, 20, 30));
         checkScale(osg::Vec3f(1.2, 1.2, 0.9));
     }
 }

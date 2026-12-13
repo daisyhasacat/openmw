@@ -783,8 +783,8 @@ namespace MWRender
 
     void RenderingManager::update(float dt, bool paused)
     {
-        mPortals->updateVisibility(MWBase::Environment::get().getWorld()->getPlayerPtr().getCell(),
-            paused ? 0.f : dt, mViewer->getFrameStamp(), mNightEyeFactor);
+        mPortals->updateVisibility(MWBase::Environment::get().getWorld()->getPlayerPtr().getCell(), paused ? 0.f : dt,
+            mViewer->getFrameStamp(), mNightEyeFactor);
         reportStats();
 
         mResourceSystem->getSceneManager()->getShaderManager().update(*mViewer);

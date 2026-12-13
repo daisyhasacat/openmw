@@ -251,7 +251,10 @@ namespace OMW
         /// (ignored if !skipMenu).
         void setSkipMenu(bool skipMenu, bool newGame);
 
-        void setGrabMouse(bool grab) { mGrab = grab; }
+        void setGrabMouse(bool grab)
+        {
+            mGrab = grab;
+        }
 
         /// Initialise and enter main loop.
         void go();
@@ -283,7 +286,10 @@ namespace OMW
 
         void setRandomSeed(unsigned int seed);
 
-        void setRecastMaxLogLevel(Debug::Level value) { mMaxRecastLogLevel = value; }
+        void setRecastMaxLogLevel(Debug::Level value)
+        {
+            mMaxRecastLogLevel = value;
+        }
     };
 }
 

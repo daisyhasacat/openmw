@@ -390,8 +390,7 @@ namespace MWGui
                 else
                 {
                     if (mode != "console" && mode != "mwscript")
-                        throw std::runtime_error(
-                            "Expected console, mwscript, status or screenshot on the first line");
+                        throw std::runtime_error("Expected console, mwscript, status or screenshot on the first line");
                     if (command.empty())
                         throw std::runtime_error("Empty external console command");
                     checkReferenceAvailable();

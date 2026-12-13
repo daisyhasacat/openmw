@@ -218,9 +218,15 @@ namespace MyGUIPlatform
             size_t mVertexCount;
         };
 
-        void addBatch(const Batch& batch) { mBatchVector[mWriteTo].push_back(batch); }
+        void addBatch(const Batch& batch)
+        {
+            mBatchVector[mWriteTo].push_back(batch);
+        }
 
-        const std::vector<Batch>& getCollectedBatches() const { return mBatchVector[mWriteTo]; }
+        const std::vector<Batch>& getCollectedBatches() const
+        {
+            return mBatchVector[mWriteTo];
+        }
 
         void clear()
         {
@@ -228,7 +234,10 @@ namespace MyGUIPlatform
             mBatchVector[mWriteTo].clear();
         }
 
-        osg::StateSet* getDrawableStateSet() { return mStateSet; }
+        osg::StateSet* getDrawableStateSet()
+        {
+            return mStateSet;
+        }
 
         META_Object(osgMyGUI, Drawable)
 

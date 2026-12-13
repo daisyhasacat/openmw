@@ -137,8 +137,8 @@ namespace ShaderCross
 
             const auto entryPoints = compiler.get_entry_points_and_stages();
             if (!entryPoints.empty())
-                result.mEntryPoint
-                    = compiler.get_cleansed_entry_point_name(entryPoints.front().name, entryPoints.front().execution_model);
+                result.mEntryPoint = compiler.get_cleansed_entry_point_name(
+                    entryPoints.front().name, entryPoints.front().execution_model);
         }
     }
 
@@ -215,8 +215,8 @@ namespace ShaderCross
                 SpirvResult& result = results.emplace_back();
                 spv::SpvBuildLogger logger;
                 glslang::SpvOptions options;
-                glslang::GlslangToSpv(*program.getIntermediate(toGlslang(source.mStage)), result.mSpirv, &logger,
-                    &options);
+                glslang::GlslangToSpv(
+                    *program.getIntermediate(toGlslang(source.mStage)), result.mSpirv, &logger, &options);
                 result.mLog = logger.getAllMessages();
                 result.mSuccess = !result.mSpirv.empty();
             }
@@ -226,8 +226,8 @@ namespace ShaderCross
 
     SpirvResult compileGlslToSpirv(std::string_view source, Stage stage, std::string_view name)
     {
-        std::vector<SpirvResult> results = compileStages(
-            { { stage, source, std::string(name.empty() ? std::string_view("<source>") : name) } });
+        std::vector<SpirvResult> results
+            = compileStages({ { stage, source, std::string(name.empty() ? std::string_view("<source>") : name) } });
         return std::move(results.front());
     }
 
@@ -285,8 +285,8 @@ namespace ShaderCross
         return translate(spirv, options, nullptr, nullptr);
     }
 
-    MslProgram compileGlslProgramToMsl(
-        std::string_view vertexSource, std::string_view fragmentSource, std::string_view name, const MslOptions& options)
+    MslProgram compileGlslProgramToMsl(std::string_view vertexSource, std::string_view fragmentSource,
+        std::string_view name, const MslOptions& options)
     {
         const std::string baseName(name.empty() ? std::string_view("<source>") : name);
         std::vector<SpirvResult> spirv = compileStages({ { Stage::Vertex, vertexSource, baseName + ".vert" },

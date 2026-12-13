@@ -1,57 +1,57 @@
 #include "portal.hpp"
-#include "vismask.hpp"
-#include "sky.hpp"
-#include "fogmanager.hpp"
-#include "camera.hpp"
-#include "animation.hpp"
-#include "renderingmanager.hpp"
-#include "../mwworld/weather.hpp"
-#include "../mwworld/timestamp.hpp"
-#include <components/esm3/loadligh.hpp>
-#include <components/esm4/loadligh.hpp>
-#include <components/sceneutil/lightmanager.hpp>
-#include <components/sceneutil/lightcommon.hpp>
-#include <components/sceneutil/lightutil.hpp>
-#include <components/settings/values.hpp>
-#include <components/shader/shadermanager.hpp>
-#include <components/sceneutil/stateupdater.hpp>
-#include <osgUtil/UpdateVisitor>
 #include "../mwbase/environment.hpp"
 #include "../mwbase/world.hpp"
 #include "../mwworld/cellstore.hpp"
 #include "../mwworld/class.hpp"
+#include "../mwworld/timestamp.hpp"
+#include "../mwworld/weather.hpp"
 #include "../mwworld/worldmodel.hpp"
+#include "animation.hpp"
+#include "camera.hpp"
+#include "fogmanager.hpp"
+#include "renderingmanager.hpp"
+#include "sky.hpp"
+#include "vismask.hpp"
+#include <algorithm>
 #include <components/debug/debuglog.hpp>
+#include <components/esm3/loadligh.hpp>
+#include <components/esm4/loadligh.hpp>
 #include <components/misc/resourcehelpers.hpp>
 #include <components/resource/resourcesystem.hpp>
 #include <components/resource/scenemanager.hpp>
-#include <components/sceneutil/positionattitudetransform.hpp>
 #include <components/sceneutil/cullsafeboundsvisitor.hpp>
+#include <components/sceneutil/lightcommon.hpp>
+#include <components/sceneutil/lightmanager.hpp>
+#include <components/sceneutil/lightutil.hpp>
+#include <components/sceneutil/positionattitudetransform.hpp>
+#include <components/sceneutil/stateupdater.hpp>
+#include <components/settings/values.hpp>
+#include <components/shader/shadermanager.hpp>
 #include <components/terrain/terraingrid.hpp>
 #include <memory>
-#include <algorithm>
+#include <osgUtil/UpdateVisitor>
 
 #include <components/sceneutil/depth.hpp>
-#include <components/sceneutil/rtt.hpp>
 #include <components/sceneutil/portalmath.hpp>
 #include <components/sceneutil/portalobjectview.hpp>
+#include <components/sceneutil/rtt.hpp>
 #include <components/sceneutil/shadow.hpp>
 #include <components/sceneutil/skeleton.hpp>
 #include <components/sceneutil/statesetupdater.hpp>
 #include <components/stereo/multiview.hpp>
 
+#include <cmath>
 #include <osg/Camera>
 #include <osg/ClipNode>
 #include <osg/Geode>
 #include <osg/Geometry>
+#include <osg/MatrixTransform>
 #include <osg/Program>
 #include <osg/Shader>
 #include <osg/Texture>
 #include <osg/TriangleFunctor>
-#include <osg/MatrixTransform>
 #include <osg/observer_ptr>
 #include <osgUtil/CullVisitor>
-#include <cmath>
 #include <stdexcept>
 
 namespace MWRender
@@ -95,6 +95,7 @@ namespace MWRender
                     }
                 }
             }
+
         private:
             osg::observer_ptr<osg::Group> mScene;
             bool mIsolateLighting;
@@ -106,7 +107,10 @@ namespace MWRender
         class PortalClipPlane : public osg::ClipPlane
         {
         public:
-            explicit PortalClipPlane(const osg::Plane& plane) : osg::ClipPlane(2, plane) {}
+            explicit PortalClipPlane(const osg::Plane& plane)
+                : osg::ClipPlane(2, plane)
+            {
+            }
             void apply(osg::State& state) const override
             {
                 const osg::Matrix modelView = state.getModelViewMatrix();
@@ -119,7 +123,10 @@ namespace MWRender
         class PortalBodyClip : public osg::NodeCallback
         {
         public:
-            explicit PortalBodyClip(const osg::Plane& plane) : mPlane(plane) {}
+            explicit PortalBodyClip(const osg::Plane& plane)
+                : mPlane(plane)
+            {
+            }
             void operator()(osg::Node* node, osg::NodeVisitor* visitor) override
             {
                 auto* cull = dynamic_cast<osgUtil::CullVisitor*>(visitor);
@@ -131,13 +138,14 @@ namespace MWRender
                 osg::Plane eyePlane = mPlane;
                 eyePlane.transform(*cull->getModelViewMatrix());
                 osg::ref_ptr<osg::StateSet> state = new osg::StateSet;
-                state->setAttributeAndModes(new PortalClipPlane(eyePlane),
-                    osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
+                state->setAttributeAndModes(
+                    new PortalClipPlane(eyePlane), osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
                 state->addUniform(new osg::Uniform("metalPortalBodyPlane", osg::Vec4f(eyePlane.asVec4())));
                 cull->pushStateSet(state);
                 traverse(node, visitor);
                 cull->popStateSet();
             }
+
         private:
             osg::Plane mPlane;
         };
@@ -157,7 +165,10 @@ namespace MWRender
         {
         public:
             explicit FaceVisitor(const osg::Matrix& transform)
-                : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN), mTransform(transform) {}
+                : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN)
+                , mTransform(transform)
+            {
+            }
             void apply(osg::Drawable& drawable) override
             {
                 osg::TriangleFunctor<FaceTriangles> triangles;
@@ -171,16 +182,15 @@ namespace MWRender
 
         osg::Vec4f cellColor(unsigned int color)
         {
-            return osg::Vec4f((color & 255) / 255.f, ((color >> 8) & 255) / 255.f,
-                ((color >> 16) & 255) / 255.f, 1);
+            return osg::Vec4f((color & 255) / 255.f, ((color >> 8) & 255) / 255.f, ((color >> 16) & 255) / 255.f, 1);
         }
 
         template <class T>
         T previewColor(const MWWorld::TimeOfDayInterpolator<T>& palette, float hour)
         {
             // Smooth day/night preview independent of whether the player's own sky is enabled.
-            const T values[] = { palette.getNightValue(), palette.getSunriseValue(),
-                palette.getDayValue(), palette.getSunsetValue(), palette.getNightValue() };
+            const T values[] = { palette.getNightValue(), palette.getSunriseValue(), palette.getDayValue(),
+                palette.getSunsetValue(), palette.getNightValue() };
             const float phase = std::clamp(hour / 6.f, 0.f, 3.99999f);
             const int index = static_cast<int>(phase);
             const float fraction = phase - index;
@@ -191,11 +201,12 @@ namespace MWRender
         class PortalSkyTexture : public SceneUtil::StateSetUpdater
         {
         public:
-            PortalSkyTexture(SceneUtil::RTTNode* sky, int unit) : mSky(sky), mUnit(unit) {}
-            void setDefaults(osg::StateSet* state) override
+            PortalSkyTexture(SceneUtil::RTTNode* sky, int unit)
+                : mSky(sky)
+                , mUnit(unit)
             {
-                state->addUniform(new osg::Uniform("sky", mUnit));
             }
+            void setDefaults(osg::StateSet* state) override { state->addUniform(new osg::Uniform("sky", mUnit)); }
             void apply(osg::StateSet* state, osg::NodeVisitor* visitor) override
             {
                 auto* cv = static_cast<osgUtil::CullVisitor*>(visitor);
@@ -204,6 +215,7 @@ namespace MWRender
                 state->setTextureAttributeAndModes(mUnit, mSky->getColorTexture(cv),
                     osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE | osg::StateAttribute::PROTECTED);
             }
+
         private:
             osg::ref_ptr<SceneUtil::RTTNode> mSky;
             int mUnit;
@@ -233,13 +245,15 @@ namespace MWRender
                 osg::Group* liveScene)
                 : mCell(cell.getCell())
             {
-                mRoot = new SceneUtil::LightManager(SceneUtil::LightSettings{
-                    .mClusteredLighting = Settings::shaders().mClusteredLighting,
-                    .mMaxLights = Settings::shaders().mMaxLights,
-                    .mMaximumLightDistance = Settings::shaders().mMaximumLightDistance,
-                    .mLightFadeStart = Settings::shaders().mLightFadeStart,
-                    .mLightRadiusMultiplier = Settings::shaders().mLightRadiusMultiplier,
-                }, resources);
+                mRoot = new SceneUtil::LightManager(
+                    SceneUtil::LightSettings{
+                        .mClusteredLighting = Settings::shaders().mClusteredLighting,
+                        .mMaxLights = Settings::shaders().mMaxLights,
+                        .mMaximumLightDistance = Settings::shaders().mMaximumLightDistance,
+                        .mLightFadeStart = Settings::shaders().mLightFadeStart,
+                        .mLightRadiusMultiplier = Settings::shaders().mLightRadiusMultiplier,
+                    },
+                    resources);
                 mRoot->setLightingMask(Mask_Lighting);
                 mRoot->setSunlight(mSun);
                 // Cull-only views deliberately have no update-time child bounds.
@@ -259,8 +273,8 @@ namespace MWRender
                     skyRoot->getOrCreateStateSet()->setMode(GL_CLIP_PLANE0,
                         osg::StateAttribute::OFF | osg::StateAttribute::OVERRIDE | osg::StateAttribute::PROTECTED);
                     mRoot->addChild(skyRoot);
-                    mSky = std::make_unique<SkyManager>(skyRoot, skyRoot, mSkyCamera,
-                        resources->getSceneManager(), Settings::fog().mSkyBlending);
+                    mSky = std::make_unique<SkyManager>(
+                        skyRoot, skyRoot, mSkyCamera, resources->getSceneManager(), Settings::fog().mSkyBlending);
                     if (auto* sky = mSky->getSkyRTT())
                     {
                         const int skyUnit = resources->getSceneManager()->getShaderManager().reserveGlobalTextureUnits(
@@ -279,8 +293,8 @@ namespace MWRender
                             || ptr.getClass().isActor())
                             return true;
                         const auto model = ptr.getClass().getModel(ptr);
-                        const bool isLight = ptr.getType() == ESM::Light::sRecordId
-                            || ptr.getType() == ESM4::Light::sRecordId;
+                        const bool isLight
+                            = ptr.getType() == ESM::Light::sRecordId || ptr.getType() == ESM4::Light::sRecordId;
                         if (model.empty() && !isLight)
                             return true;
                         try
@@ -316,8 +330,8 @@ namespace MWRender
                 if (cell.isExterior())
                 {
                     const auto location = cell.getCell()->getExteriorCellLocation();
-                    mTerrain = std::make_unique<Terrain::TerrainGrid>(mRoot, mRoot, resources, storage,
-                        Mask_Terrain, location.mWorldspace, 0, Mask_PreCompile, 0);
+                    mTerrain = std::make_unique<Terrain::TerrainGrid>(
+                        mRoot, mRoot, resources, storage, Mask_Terrain, location.mWorldspace, 0, Mask_PreCompile, 0);
                     for (int y = location.mY - 1; y <= location.mY + 1; ++y)
                         for (int x = location.mX - 1; x <= location.mX + 1; ++x)
                         {
@@ -337,7 +351,8 @@ namespace MWRender
                 mActors->removeChildren(0, mActors->getNumChildren());
                 for (const auto* store : mStores)
                     store->forEachConst([&](const MWWorld::ConstPtr& ptr) {
-                        if (!ptr.getClass().isActor() || !ptr.getRefData().isEnabled() || ptr.getCellRef().getCount() == 0)
+                        if (!ptr.getClass().isActor() || !ptr.getRefData().isEnabled()
+                            || ptr.getCellRef().getCount() == 0)
                             return true;
                         auto* node = const_cast<SceneUtil::PositionAttitudeTransform*>(ptr.getRefData().getBaseNode());
                         if (node)
@@ -358,8 +373,9 @@ namespace MWRender
                     const float transition = next ? world->getWeatherTransition() : 0;
                     auto sample = [&](auto member) {
                         auto value = previewColor(weather.*member, time.getHour());
-                        return next ? value * (1 - transition)
-                            + previewColor(next->*member, time.getHour()) * transition : value;
+                        return next
+                            ? value * (1 - transition) + previewColor(next->*member, time.getHour()) * transition
+                            : value;
                     };
                     WeatherResult result{};
                     result.mSkyColor = sample(&MWWorld::Weather::mSkyColor);
@@ -393,8 +409,8 @@ namespace MWRender
                     mSun->setAmbient(result.mAmbientColor);
                     mSun->setDiffuse(result.mSunColor);
                     mSun->setPosition(osg::Vec4f(sunDirection, 0));
-                    fog.configure(Settings::camera().mViewingDistance, result.mFogDepth, 0,
-                        weather.mDL.FogFactor, weather.mDL.FogOffset / 100.f, result.mFogColor);
+                    fog.configure(Settings::camera().mViewingDistance, result.mFogDepth, 0, weather.mDL.FogFactor,
+                        weather.mDL.FogOffset / 100.f, result.mFogColor);
                 }
                 else
                 {
@@ -418,8 +434,8 @@ namespace MWRender
                     fog.configure(Settings::camera().mViewingDistance, *mCell);
                 }
                 // Night Eye affects the viewer, so it applies through portals as in the live scene.
-                const osg::Vec4f ambient = mSun->getAmbient()
-                    + osg::Vec4f(0.7f, 0.7f, 0.7f, 0.f) * std::max(0.f, nightEyeFactor);
+                const osg::Vec4f ambient
+                    = mSun->getAmbient() + osg::Vec4f(0.7f, 0.7f, 0.7f, 0.f) * std::max(0.f, nightEyeFactor);
                 mState->setAmbientColor(ambient);
                 mSun->setAmbient(ambient);
                 mSun->setSpecular(mSun->getDiffuse());
@@ -435,14 +451,16 @@ namespace MWRender
                 visitor.setTraversalNumber(frameStamp->getFrameNumber());
                 mRoot->accept(visitor);
             }
-
         };
 
         class PortalExitClip : public osg::NodeCallback
         {
         public:
             PortalExitClip(const osg::Plane& plane, std::shared_ptr<DestinationScene> destination)
-                : mPlane(plane), mDestination(std::move(destination)) {}
+                : mPlane(plane)
+                , mDestination(std::move(destination))
+            {
+            }
             void operator()(osg::Node* node, osg::NodeVisitor* visitor) override
             {
                 auto* cull = dynamic_cast<osgUtil::CullVisitor*>(visitor);
@@ -472,6 +490,7 @@ namespace MWRender
                 traverse(node, visitor);
                 cull->popStateSet();
             }
+
         private:
             osg::Plane mPlane;
             std::shared_ptr<DestinationScene> mDestination;
@@ -487,7 +506,8 @@ namespace MWRender
                 , mDestinationScene(std::move(destinationScene))
             {
                 const osg::Matrix source = SceneUtil::portalFrame(definition.mPosition, definition.mYaw);
-                const osg::Matrix destination = SceneUtil::portalFrame(definition.mDestination, definition.mDestinationYaw);
+                const osg::Matrix destination
+                    = SceneUtil::portalFrame(definition.mDestination, definition.mDestinationYaw);
                 mView = SceneUtil::portalViewTransform(source, destination);
                 mPlane = SceneUtil::portalExitPlane(destination);
             }
@@ -497,9 +517,9 @@ namespace MWRender
                 camera->setName("Portal camera");
                 camera->setReferenceFrame(osg::Camera::RELATIVE_RF);
                 camera->setComputeNearFarMode(osg::CullSettings::DO_NOT_COMPUTE_NEAR_FAR);
-                camera->setCullMask(Mask_Scene | Mask_Object | Mask_Static | Mask_Terrain | Mask_Actor
-                    | Mask_Player | Mask_Effect | Mask_ParticleSystem | Mask_Sky | Mask_Sun | Mask_Lighting
-                    | Mask_Groundcover | Mask_Billboard | Mask_SimpleWater);
+                camera->setCullMask(Mask_Scene | Mask_Object | Mask_Static | Mask_Terrain | Mask_Actor | Mask_Player
+                    | Mask_Effect | Mask_ParticleSystem | Mask_Sky | Mask_Sun | Mask_Lighting | Mask_Groundcover
+                    | Mask_Billboard | Mask_SimpleWater);
                 osg::ref_ptr<osg::ClipNode> clip = new osg::ClipNode;
                 clip->addClipPlane(new osg::ClipPlane(0, mPlane));
                 clip->addChild(new PortalScene(mScene, mDestinationScene != nullptr));
@@ -529,7 +549,10 @@ namespace MWRender
         class PortalTexture : public SceneUtil::StateSetUpdater
         {
         public:
-            explicit PortalTexture(PortalView* view) : mView(view) {}
+            explicit PortalTexture(PortalView* view)
+                : mView(view)
+            {
+            }
             void apply(osg::StateSet* state, osg::NodeVisitor* nv) override
             {
                 auto* cv = static_cast<osgUtil::CullVisitor*>(nv);
@@ -537,12 +560,13 @@ namespace MWRender
                 mView->cull(cv);
                 state->setTextureAttributeAndModes(0, mView->getColorTexture(cv), osg::StateAttribute::ON);
             }
+
         private:
             osg::ref_ptr<PortalView> mView;
         };
 
-        osg::ref_ptr<osg::Group> makeSurface(osg::Group* scene, const PortalDefinition& definition,
-            std::shared_ptr<DestinationScene> destinationScene)
+        osg::ref_ptr<osg::Group> makeSurface(
+            osg::Group* scene, const PortalDefinition& definition, std::shared_ptr<DestinationScene> destinationScene)
         {
             const float w = definition.mSize.x() * 0.5f;
             const float h = definition.mSize.y() * 0.5f;
@@ -550,8 +574,8 @@ namespace MWRender
             osg::ref_ptr<osg::Vec3Array> vertices = new osg::Vec3Array;
             if (definition.mTriangles.empty())
             {
-                for (const osg::Vec3f& v : { osg::Vec3f(-w, 0, -h), osg::Vec3f(-w, 0, h),
-                         osg::Vec3f(w, 0, h), osg::Vec3f(w, 0, -h) })
+                for (const osg::Vec3f& v :
+                    { osg::Vec3f(-w, 0, -h), osg::Vec3f(-w, 0, h), osg::Vec3f(w, 0, h), osg::Vec3f(w, 0, -h) })
                     vertices->push_back(v * transform);
             }
             else
@@ -637,7 +661,10 @@ namespace MWRender
         , mTerrainStorage(terrainStorage)
     {
     }
-    Portals::~Portals() { clear(); }
+    Portals::~Portals()
+    {
+        clear();
+    }
 
     void Portals::set(const std::string& id, const PortalDefinition& definition, MWWorld::CellStore* cell,
         MWWorld::CellStore* destinationCell)
@@ -655,8 +682,10 @@ namespace MWRender
             throw std::runtime_error("At most 16 world portals may be active");
         std::shared_ptr<DestinationScene> destinationScene;
         if (destinationCell != cell)
-            destinationScene = std::make_shared<DestinationScene>(*destinationCell, mResources, mTerrainStorage, mScene);
-        auto surface = makeSurface(destinationScene ? destinationScene->mView.get() : mScene, definition, destinationScene);
+            destinationScene
+                = std::make_shared<DestinationScene>(*destinationCell, mResources, mTerrainStorage, mScene);
+        auto surface
+            = makeSurface(destinationScene ? destinationScene->mView.get() : mScene, definition, destinationScene);
         const auto* playerCell = MWBase::Environment::get().getWorld()->getPlayerPtr().getCell();
         surface->setNodeMask(isVisible(cell, playerCell) ? Mask_Portal : 0);
         if (destinationScene)
@@ -687,8 +716,8 @@ namespace MWRender
         const float scale = object.getCellRef().getScale();
         if (!std::isfinite(scale) || scale <= 0 || !std::isfinite(yawOffset))
             throw std::invalid_argument("Portal surface scale must be positive and its yaw finite");
-        FaceVisitor visitor(osg::Matrix::scale(scale, scale, scale)
-            * osg::Matrix::rotate(yawOffset, osg::Vec3f(0, 0, 1)));
+        FaceVisitor visitor(
+            osg::Matrix::scale(scale, scale, scale) * osg::Matrix::rotate(yawOffset, osg::Vec3f(0, 0, 1)));
         auto node = mResources->getSceneManager()->getInstance(
             Misc::ResourceHelpers::correctMeshPath(VFS::Path::Normalized(model)));
         node->accept(visitor);
@@ -743,14 +772,18 @@ namespace MWRender
             if (maxX - minX <= 1e-4f || maxZ - minZ <= 1e-4f)
                 throw std::invalid_argument("Portal surface mesh has no usable face");
             definition.mTriangles = {
-                { minX, minZ }, { minX, maxZ }, { maxX, maxZ },
-                { minX, minZ }, { maxX, maxZ }, { maxX, minZ },
+                { minX, minZ },
+                { minX, maxZ },
+                { maxX, maxZ },
+                { minX, minZ },
+                { maxX, maxZ },
+                { maxX, minZ },
             };
             definition.mSize.set(maxX - minX, maxZ - minZ);
         }
         // Lift the portal slightly off the mesh to avoid depth fighting.
-        definition.mPosition = osg::Vec3f(0, front + 0.1f, 0)
-            * SceneUtil::portalFrame(definition.mPosition, definition.mYaw);
+        definition.mPosition
+            = osg::Vec3f(0, front + 0.1f, 0) * SceneUtil::portalFrame(definition.mPosition, definition.mYaw);
     }
 
     void Portals::remove(const std::string& id)
@@ -770,9 +803,10 @@ namespace MWRender
 
     bool Portals::isVisible(const MWWorld::CellStore* cell, const MWWorld::CellStore* playerCell) const
     {
-        return cell == playerCell || (playerCell && cell->isExterior() && playerCell->isExterior()
-            && cell->getCell()->getWorldSpace() == playerCell->getCell()->getWorldSpace()
-            && mActiveCells.contains(cell));
+        return cell == playerCell
+            || (playerCell && cell->isExterior() && playerCell->isExterior()
+                && cell->getCell()->getWorldSpace() == playerCell->getCell()->getWorldSpace()
+                && mActiveCells.contains(cell));
     }
 
     void Portals::removeCell(const MWWorld::CellStore* cell)
@@ -785,8 +819,8 @@ namespace MWRender
                 entry.mSurface->setNodeMask(0);
     }
 
-    void Portals::updateVisibility(const MWWorld::CellStore* playerCell, float duration, osg::FrameStamp* frameStamp,
-        float nightEyeFactor)
+    void Portals::updateVisibility(
+        const MWWorld::CellStore* playerCell, float duration, osg::FrameStamp* frameStamp, float nightEyeFactor)
     {
         updateStraddlers(playerCell);
         // Retained cells suspend mechanics; advance their existing animation
@@ -801,7 +835,8 @@ namespace MWRender
                         {
                             // Mechanics normally hides distant actors in the player's
                             // coordinate space. A remote portal has a different eye.
-                            auto* node = const_cast<SceneUtil::PositionAttitudeTransform*>(ptr.getRefData().getBaseNode());
+                            auto* node
+                                = const_cast<SceneUtil::PositionAttitudeTransform*>(ptr.getRefData().getBaseNode());
                             node->setNodeMask(Mask_Actor);
                             animation->setActive(SceneUtil::Skeleton::Active);
                             animation->runAnimation(duration);
@@ -825,8 +860,8 @@ namespace MWRender
         }
     }
 
-    std::optional<Portals::Crossing> Portals::cross(const MWWorld::CellStore* cell,
-        const osg::Vec3f& from, const osg::Vec3f& to, float height) const
+    std::optional<Portals::Crossing> Portals::cross(
+        const MWWorld::CellStore* cell, const osg::Vec3f& from, const osg::Vec3f& to, float height) const
     {
         const Entry* selected = nullptr;
         float earliest = 2;
@@ -836,8 +871,8 @@ namespace MWRender
             const auto& p = entry.mDefinition;
             if (!isVisible(entry.mCell, cell) || !p.mWalkThrough || p.mContinuous)
                 continue;
-            const auto hit = SceneUtil::portalCrossing(from + offset, to + offset,
-                SceneUtil::portalFrame(p.mPosition, p.mYaw), p.mSize, p.mTriangles);
+            const auto hit = SceneUtil::portalCrossing(
+                from + offset, to + offset, SceneUtil::portalFrame(p.mPosition, p.mYaw), p.mSize, p.mTriangles);
             if (hit && *hit < earliest)
             {
                 earliest = *hit;
@@ -864,9 +899,8 @@ namespace MWRender
 
     bool Portals::hasContinuousPortals() const
     {
-        return std::any_of(mEntries.begin(), mEntries.end(), [](const auto& item) {
-            return item.second.mDefinition.mWalkThrough;
-        });
+        return std::any_of(
+            mEntries.begin(), mEntries.end(), [](const auto& item) { return item.second.mDefinition.mWalkThrough; });
     }
 
     const Portals::Entry* Portals::continuousExit(const Entry& entry) const
@@ -876,10 +910,8 @@ namespace MWRender
         {
             const auto& q = other.mDefinition;
             if (&other != &entry && q.mWalkThrough && other.mCell == entry.mDestinationCell
-                && other.mDestinationCell == entry.mCell
-                && (q.mPosition - p.mDestination).length2() < 0.0001f
-                && (q.mDestination - p.mPosition).length2() < 0.0001f
-                && std::cos(q.mYaw - p.mDestinationYaw) > 0.99999f
+                && other.mDestinationCell == entry.mCell && (q.mPosition - p.mDestination).length2() < 0.0001f
+                && (q.mDestination - p.mPosition).length2() < 0.0001f && std::cos(q.mYaw - p.mDestinationYaw) > 0.99999f
                 && std::cos(q.mDestinationYaw - p.mYaw) > 0.99999f)
                 return &other;
         }
@@ -887,8 +919,8 @@ namespace MWRender
     }
 
     std::optional<Portals::ContinuousMovement> Portals::crossContinuous(const MWWorld::CellStore* cell,
-        const osg::Vec3f& from, const osg::Vec3f& to, const osg::Vec3f& centerOffset,
-        const osg::Vec3f& halfExtents, bool cylindrical, float boundsYaw) const
+        const osg::Vec3f& from, const osg::Vec3f& to, const osg::Vec3f& centerOffset, const osg::Vec3f& halfExtents,
+        bool cylindrical, float boundsYaw) const
     {
         const Entry* selected = nullptr;
         const Entry* destination = nullptr;
@@ -945,8 +977,8 @@ namespace MWRender
             crossed ? warp : osg::Matrix::identity(), crossed, false, std::move(vertices), std::move(startVertices) };
     }
 
-    std::optional<osg::Matrixd> Portals::cameraTransform(const MWWorld::CellStore* cell,
-        const osg::Vec3f& owner, const osg::Vec3f& eye, MWWorld::CellStore** eyeCell, float* crossing) const
+    std::optional<osg::Matrixd> Portals::cameraTransform(const MWWorld::CellStore* cell, const osg::Vec3f& owner,
+        const osg::Vec3f& eye, MWWorld::CellStore** eyeCell, float* crossing) const
     {
         if (eyeCell)
             *eyeCell = const_cast<MWWorld::CellStore*>(cell);
@@ -973,8 +1005,8 @@ namespace MWRender
         return result;
     }
 
-    double Portals::cameraHeightBlend(const MWWorld::CellStore* cell, const osg::Vec3f& owner,
-        const osg::Vec3f& eye, double approachDistance) const
+    double Portals::cameraHeightBlend(
+        const MWWorld::CellStore* cell, const osg::Vec3f& owner, const osg::Vec3f& eye, double approachDistance) const
     {
         double blend = 1;
         for (const auto& [id, entry] : mEntries)
@@ -986,8 +1018,8 @@ namespace MWRender
             const auto body = owner * inverse;
             const auto camera = eye * inverse;
             // Ignore openings beside the camera path or behind both body and eye.
-            if (std::abs(body.x()) > p.mSize.x() * .5f || std::abs(camera.x()) > p.mSize.x() * .5f
-                || body.y() < 0 || (camera.y() > approachDistance && body.y() > approachDistance))
+            if (std::abs(body.x()) > p.mSize.x() * .5f || std::abs(camera.x()) > p.mSize.x() * .5f || body.y() < 0
+                || (camera.y() > approachDistance && body.y() > approachDistance))
                 continue;
             blend = std::min(blend, SceneUtil::portalCameraHeightBlend(camera.y(), approachDistance));
         }
@@ -1038,8 +1070,8 @@ namespace MWRender
                 && world->getRenderingManager()->getCamera()->getMode() == Camera::Mode::FirstPerson)
                 return true;
             auto* node = const_cast<SceneUtil::PositionAttitudeTransform*>(ptr.getRefData().getBaseNode());
-            if (!node || !ptr.getRefData().isEnabled() || ptr.getCellRef().getCount() == 0
-                || node->getNumParents() != 1 || !visited.insert(node).second)
+            if (!node || !ptr.getRefData().isEnabled() || ptr.getCellRef().getCount() == 0 || node->getNumParents() != 1
+                || !visited.insert(node).second)
                 return true;
             for (const auto& [id, entry] : mEntries)
             {
@@ -1051,8 +1083,7 @@ namespace MWRender
                 const auto inverse = osg::Matrix::inverse(entrance);
                 const auto& sphere = node->getBound();
                 const osg::Vec3f local = sphere.center() * inverse;
-                if (std::abs(local.y()) > sphere.radius()
-                    || std::abs(local.x()) > p.mSize.x() * 0.5f + sphere.radius()
+                if (std::abs(local.y()) > sphere.radius() || std::abs(local.x()) > p.mSize.x() * 0.5f + sphere.radius()
                     || std::abs(local.z()) > p.mSize.y() * 0.5f + sphere.radius())
                     continue;
                 SceneUtil::CullSafeBoundsVisitor bounds;
@@ -1066,8 +1097,8 @@ namespace MWRender
                 if (ptr.getClass().isActor())
                 {
                     const auto collisionHalf = MWBase::Environment::get().getWorld()->getHalfExtents(ptr);
-                    bodyCenter = (ptr.getRefData().getPosition().asVec3()
-                        + osg::Vec3f(0, 0, collisionHalf.z())) * inverse;
+                    bodyCenter
+                        = (ptr.getRefData().getPosition().asVec3() + osg::Vec3f(0, 0, collisionHalf.z())) * inverse;
                 }
                 // Ownership follows the collision body, not the animated bounds:
                 // leaning forward must not make both halves disappear early.
@@ -1100,7 +1131,8 @@ namespace MWRender
                 clipped->addChild(new SceneUtil::PortalObjectView(node));
                 item->mCopy->addChild(clipped);
                 item->mCopyParent = entry.mDestinationBodies && !isVisible(entry.mDestinationCell, cell)
-                    ? entry.mDestinationBodies.get() : mScene;
+                    ? entry.mDestinationBodies.get()
+                    : mScene;
                 item->mCopyParent->addChild(item->mCopy);
                 mStraddlers.push_back(std::move(item));
                 break;

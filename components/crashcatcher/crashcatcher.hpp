@@ -7,8 +7,8 @@
 #include <TargetConditionals.h>
 #endif
 
-#if !(defined(__APPLE__) && TARGET_OS_IPHONE)                                                                         \
-    && (defined(__APPLE__) || (defined(__linux) && !defined(ANDROID)) || (defined(__unix) && !defined(ANDROID))          \
+#if !(defined(__APPLE__) && TARGET_OS_IPHONE)                                                                          \
+    && (defined(__APPLE__) || (defined(__linux) && !defined(ANDROID)) || (defined(__unix) && !defined(ANDROID))        \
         || defined(__posix))
 void crashCatcherInstall(int argc, char** argv, const std::filesystem::path& crashLogPath);
 #else

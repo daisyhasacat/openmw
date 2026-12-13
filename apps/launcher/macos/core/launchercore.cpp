@@ -309,8 +309,7 @@ extern "C"
     char* lc_setting_get_string(const char* category, const char* name)
     {
         char* result = nullptr;
-        trySetting(
-            category, name, [&] { result = copyString(Settings::get<std::string>(category, name).get()); });
+        trySetting(category, name, [&] { result = copyString(Settings::get<std::string>(category, name).get()); });
         return result;
     }
 
@@ -329,8 +328,7 @@ extern "C"
                     *value = static_cast<int>(Settings::get<SDLUtil::VSyncMode>(category, name).get());
                     return;
                 case LCSettingEnumCollisionShapeType:
-                    *value = static_cast<int>(
-                        Settings::get<DetourNavigator::CollisionShapeType>(category, name).get());
+                    *value = static_cast<int>(Settings::get<DetourNavigator::CollisionShapeType>(category, name).get());
                     return;
             }
             throw std::invalid_argument("unknown enumeration");

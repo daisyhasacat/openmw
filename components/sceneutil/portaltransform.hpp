@@ -28,17 +28,14 @@ namespace SceneUtil
         }
 
         PortalTransform(const osg::Matrixd& source, const osg::Matrixd& destination)
-            : mMovement(osg::Matrixd::inverse(source) * osg::Matrixd::rotate(osg::PI, osg::Vec3d(0, 0, 1))
-                  * destination)
+            : mMovement(
+                osg::Matrixd::inverse(source) * osg::Matrixd::rotate(osg::PI, osg::Vec3d(0, 0, 1)) * destination)
             , mView(osg::Matrixd::inverse(mMovement))
         {
         }
 
         osg::Vec3d point(const osg::Vec3d& value) const { return value * mMovement; }
-        osg::Vec3d direction(const osg::Vec3d& value) const
-        {
-            return osg::Matrixd::transform3x3(value, mMovement);
-        }
+        osg::Vec3d direction(const osg::Vec3d& value) const { return osg::Matrixd::transform3x3(value, mMovement); }
         osg::Matrixd pose(const osg::Matrixd& value) const { return value * mMovement; }
         const osg::Matrixd& movement() const { return mMovement; }
         const osg::Matrixd& view() const { return mView; }

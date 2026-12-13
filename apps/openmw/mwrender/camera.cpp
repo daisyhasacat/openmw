@@ -4,15 +4,15 @@
 
 #include <components/misc/mathutil.hpp>
 #include <components/sceneutil/nodecallback.hpp>
-#include <components/sceneutil/positionattitudetransform.hpp>
 #include <components/sceneutil/portalmath.hpp>
+#include <components/sceneutil/positionattitudetransform.hpp>
 
 #include "../mwbase/environment.hpp"
 #include "../mwbase/windowmanager.hpp"
 #include "../mwbase/world.hpp"
 
-#include "../mwworld/class.hpp"
 #include "../mwworld/cellstore.hpp"
+#include "../mwworld/class.hpp"
 #include "../mwworld/ptr.hpp"
 #include "../mwworld/refdata.hpp"
 
@@ -213,8 +213,7 @@ namespace MWRender
         const auto* cell = mTrackingPtr.isInCell() ? mTrackingPtr.getCell() : nullptr;
         const auto castCamera = [&](const osg::Vec3f& from, const osg::Vec3f& to, float radius) {
             float crossing = 0;
-            const auto transform
-                = cell ? portals.cameraTransform(cell, from, to, nullptr, &crossing) : std::nullopt;
+            const auto transform = cell ? portals.cameraTransform(cell, from, to, nullptr, &crossing) : std::nullopt;
             if (!transform)
                 return rayCasting->castSphere(from, to, radius, mCollisionType);
 
@@ -241,9 +240,8 @@ namespace MWRender
         osg::Vec3d focalOffset = getFocalPointOffset();
         if (mMode == Mode::ThirdPerson && cell)
         {
-            const double blend = portals.cameraHeightBlend(cell,
-                mTrackingPtr.getRefData().getPosition().asVec3(), mTrackedPosition + focalOffset + offset,
-                std::max(96.f, mPreferredCameraDistance));
+            const double blend = portals.cameraHeightBlend(cell, mTrackingPtr.getRefData().getPosition().asVec3(),
+                mTrackedPosition + focalOffset + offset, std::max(96.f, mPreferredCameraDistance));
             // Keep the horizontal trailing distance. Lower the shoulder and pitched
             // orbit to head level before collision checks, then restore them as the
             // eye (rather than the actor) clears the opening.

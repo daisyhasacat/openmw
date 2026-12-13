@@ -68,8 +68,8 @@ namespace MWGui
 
         /// Writes the next frame to path, with or without the GUI, and then calls done with an empty string or an
         /// error. done may be called on any thread.
-        using ExternalCapture = std::function<void(const std::filesystem::path& path, bool includeGui,
-            std::function<void(const std::string& error)> done)>;
+        using ExternalCapture = std::function<void(
+            const std::filesystem::path& path, bool includeGui, std::function<void(const std::string& error)> done)>;
 
         /// Enables screenshot requests in the command directory.
         void setExternalCapture(ExternalCapture capture) { mExternalCapture = std::move(capture); }

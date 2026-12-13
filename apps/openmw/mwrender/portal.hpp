@@ -1,19 +1,19 @@
 #ifndef OPENMW_MWRENDER_PORTAL_H
 #define OPENMW_MWRENDER_PORTAL_H
 
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <osg/FrameStamp>
 #include <osg/Group>
 #include <osg/Matrix>
 #include <osg/Switch>
 #include <osg/Vec2>
 #include <osg/Vec3>
-#include <map>
-#include <string>
-#include <optional>
 #include <set>
-#include <functional>
+#include <string>
 #include <vector>
-#include <memory>
-#include <osg/FrameStamp>
 
 namespace MWWorld
 {
@@ -60,8 +60,8 @@ namespace MWRender
         void addCell(const MWWorld::CellStore* cell);
         void removeCell(const MWWorld::CellStore* cell);
         void clear();
-        void updateVisibility(const MWWorld::CellStore* playerCell, float duration, osg::FrameStamp* frameStamp,
-            float nightEyeFactor);
+        void updateVisibility(
+            const MWWorld::CellStore* playerCell, float duration, osg::FrameStamp* frameStamp, float nightEyeFactor);
         struct Crossing
         {
             MWWorld::CellStore* mCell;
@@ -69,8 +69,8 @@ namespace MWRender
             float mYaw;
             osg::Matrix mTransform;
         };
-        std::optional<Crossing> cross(const MWWorld::CellStore* cell, const osg::Vec3f& from,
-            const osg::Vec3f& to, float height) const;
+        std::optional<Crossing> cross(
+            const MWWorld::CellStore* cell, const osg::Vec3f& from, const osg::Vec3f& to, float height) const;
         // Same-cell movement, without an exit push, cooldown, or teleport event.
         // A rejected body fit returns the original position and an identity transform.
         struct ContinuousMovement
@@ -94,11 +94,10 @@ namespace MWRender
         };
         std::vector<Destination> destinations() const;
         bool hasContinuousPortals() const;
-        std::optional<osg::Matrixd> cameraTransform(const MWWorld::CellStore* cell,
-            const osg::Vec3f& owner, const osg::Vec3f& eye, MWWorld::CellStore** eyeCell = nullptr,
-            float* crossing = nullptr) const;
-        double cameraHeightBlend(const MWWorld::CellStore* cell, const osg::Vec3f& owner,
-            const osg::Vec3f& eye, double approachDistance) const;
+        std::optional<osg::Matrixd> cameraTransform(const MWWorld::CellStore* cell, const osg::Vec3f& owner,
+            const osg::Vec3f& eye, MWWorld::CellStore** eyeCell = nullptr, float* crossing = nullptr) const;
+        double cameraHeightBlend(const MWWorld::CellStore* cell, const osg::Vec3f& owner, const osg::Vec3f& eye,
+            double approachDistance) const;
         void setCameraCell(const MWWorld::CellStore* cell);
 
     private:

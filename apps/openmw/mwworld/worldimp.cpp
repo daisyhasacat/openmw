@@ -74,12 +74,12 @@
 #include "../mwmechanics/spellutil.hpp"
 #include "../mwmechanics/summoning.hpp"
 
-#include "../mwrender/portal.hpp"
 #include "../mwrender/animation.hpp"
 #include "../mwrender/bulletdebugdraw.hpp"
 #include "../mwrender/camera.hpp"
 #include "../mwrender/esm4npcanimation.hpp"
 #include "../mwrender/npcanimation.hpp"
+#include "../mwrender/portal.hpp"
 #include "../mwrender/postprocessor.hpp"
 #include "../mwrender/renderingmanager.hpp"
 #include "../mwrender/sky.hpp"
@@ -326,8 +326,8 @@ namespace MWWorld
                 || mPortalContexts.contains(targetSpace))
                 continue;
             auto context = std::make_unique<PortalContext>();
-            context->mPhysics = std::make_unique<MWPhysics::PhysicsSystem>(mResourceSystem,
-                std::make_unique<MWRender::DebugDrawer>(mRendering->getLightRoot()));
+            context->mPhysics = std::make_unique<MWPhysics::PhysicsSystem>(
+                mResourceSystem, std::make_unique<MWRender::DebugDrawer>(mRendering->getLightRoot()));
             if (Settings::navigator().mEnable)
             {
                 auto settings = DetourNavigator::makeSettingsFromSettingsManager(Debug::Warning);
@@ -336,11 +336,12 @@ namespace MWWorld
             }
             else
                 context->mNavigator = DetourNavigator::makeNavigatorStub();
-            context->mScene = std::make_unique<Scene>(*this, *mRendering, context->mPhysics.get(), *context->mNavigator);
+            context->mScene
+                = std::make_unique<Scene>(*this, *mRendering, context->mPhysics.get(), *context->mNavigator);
             context->mProjectileRoot = new osg::Group;
             mRendering->getLightRoot()->addChild(context->mProjectileRoot);
-            context->mProjectiles = std::make_unique<ProjectileManager>(context->mProjectileRoot,
-                mResourceSystem, mRendering.get(), context->mPhysics.get());
+            context->mProjectiles = std::make_unique<ProjectileManager>(
+                context->mProjectileRoot, mResourceSystem, mRendering.get(), context->mPhysics.get());
             swapPortalContext(*context);
             try
             {
@@ -419,8 +420,8 @@ namespace MWWorld
             viewer, rootNode, mResourceSystem, workQueue, *mNavigator, mGroundcoverStore, unrefQueue);
         mProjectileRoot = new osg::Group;
         mRendering->getLightRoot()->addChild(mProjectileRoot);
-        mProjectileManager = std::make_unique<ProjectileManager>(
-            mProjectileRoot, mResourceSystem, mRendering.get(), mPhysics.get());
+        mProjectileManager
+            = std::make_unique<ProjectileManager>(mProjectileRoot, mResourceSystem, mRendering.get(), mPhysics.get());
 
         mWeatherManager = std::make_unique<MWWorld::WeatherManager>(*mRendering, mStore, *mWeatherStore);
         mRendering->preloadCommonAssets(*mWeatherStore.get());
@@ -1194,8 +1195,9 @@ namespace MWWorld
                     newCell, previous, candidate, centerOffset, halfExtents, cylindrical, boundsYaw);
             };
             const auto permitted = [&](const auto& crossing) {
-                return !crossing || (!crossing->mBlocked
-                    && mPhysics->portalVolumeClear(ptr, crossing->mExitSweep, crossing->mExitStart));
+                return !crossing
+                    || (!crossing->mBlocked
+                        && mPhysics->portalVolumeClear(ptr, crossing->mExitSweep, crossing->mExitStart));
             };
             auto crossing = crossingAt(position);
             if (!permitted(crossing))
@@ -1222,7 +1224,8 @@ namespace MWWorld
                 auto rotation = ptr.getRefData().getPosition().asRotationVec3();
                 rotation.z() += crossing->mYaw;
                 auto* camera = mRendering->getCamera();
-                const bool tracking = camera->getTrackingPtr() == ptr && camera->getMode() != MWRender::Camera::Mode::Static;
+                const bool tracking
+                    = camera->getTrackingPtr() == ptr && camera->getMode() != MWRender::Camera::Mode::Static;
                 const float cameraYaw = camera->getYaw();
                 const float cameraPitch = camera->getPitch();
                 rotateObject(ptr, rotation);
@@ -1643,16 +1646,16 @@ namespace MWWorld
                 && sourceCell->getCell()->getWorldSpace() == currentCell->getCell()->getWorldSpace());
         if (actor && sameSpace)
         {
-            auto crossing = mRendering->getPortals().cross(sourceCell, previous,
-                currentPlayer.getRefData().getPosition().asVec3(), actor->getHalfExtents().z());
+            auto crossing = mRendering->getPortals().cross(
+                sourceCell, previous, currentPlayer.getRefData().getPosition().asVec3(), actor->getHalfExtents().z());
             if (crossing)
             {
                 const osg::Vec3f inertia = osg::Matrix::transform3x3(actor->getInertialForce(), crossing->mTransform);
                 auto* camera = mRendering->getCamera();
                 const float cameraYaw = camera->getYaw();
                 const float cameraPitch = camera->getPitch();
-                const bool tracking = camera->getTrackingPtr() == currentPlayer
-                    && camera->getMode() != MWRender::Camera::Mode::Static;
+                const bool tracking
+                    = camera->getTrackingPtr() == currentPlayer && camera->getMode() != MWRender::Camera::Mode::Static;
                 ESM::Position position = currentPlayer.getRefData().getPosition();
                 for (int i = 0; i < 3; ++i)
                     position.pos[i] = crossing->mPosition[i];

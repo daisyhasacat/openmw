@@ -75,9 +75,9 @@ namespace
 
     TEST(MetalLightClustersTest, packs_each_clusters_lights_contiguously)
     {
-        const auto data = binLightClusters(
-            { makeLight(osg::Vec3f(0, 0, -1000), 50), makeLight(osg::Vec3f(0, 0, -1010), 50) }, sProjection,
-            sProjection, 8192);
+        const auto data
+            = binLightClusters({ makeLight(osg::Vec3f(0, 0, -1000), 50), makeLight(osg::Vec3f(0, 0, -1010), 50) },
+                sProjection, sProjection, 8192);
         ASSERT_TRUE(data);
         const std::size_t cluster = clusterIndex(sClusterGridX / 2, sClusterGridY / 2, slice(*data, 1005));
         ASSERT_EQ(data->mGrid[cluster * 2 + 1], 2u);

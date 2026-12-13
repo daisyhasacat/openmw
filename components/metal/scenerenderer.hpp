@@ -111,8 +111,8 @@ namespace Metal
 
         /// Ends the scene's render pass, copies its color and depth into color and depth, and returns an encoder that
         /// continues the pass. Shader water samples the copies before the surface and near-side transparency are drawn.
-        using OpaqueCapture
-            = std::function<id<MTLRenderCommandEncoder>(__strong id<MTLTexture>& color, __strong id<MTLTexture>& depth)>;
+        using OpaqueCapture = std::function<id<MTLRenderCommandEncoder>(
+            __strong id<MTLTexture>& color, __strong id<MTLTexture>& depth)>;
 
         /// Draws the culled scene. Returns the number of draw calls issued. The scene's pass is split with
         /// captureOpaque, if given, before the first shader water draw; encoder is then the continuing encoder.

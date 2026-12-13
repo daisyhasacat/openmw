@@ -31,8 +31,8 @@ namespace SceneUtil
                 bone.setTrans(0, 0, 0);
                 osg::Matrix inverseBone;
                 if (inverseBone.invert(bone))
-                    correction = bone * osg::Matrix::scale(1.0 / scale.x(), 1.0 / scale.y(), 1.0 / scale.z())
-                        * inverseBone;
+                    correction
+                        = bone * osg::Matrix::scale(1.0 / scale.x(), 1.0 / scale.y(), 1.0 / scale.z()) * inverseBone;
             }
         }
         node->setMatrix(correction);

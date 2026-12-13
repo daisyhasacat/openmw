@@ -289,7 +289,8 @@ namespace MWPhysics
             const btCollisionObject* mIgnored;
             const btCollisionObject* mProbe = nullptr;
             std::map<const btCollisionObject*, btScalar> mPenetration;
-            explicit Contact(const btCollisionObject* ignored) : mIgnored(ignored)
+            explicit Contact(const btCollisionObject* ignored)
+                : mIgnored(ignored)
             {
                 m_collisionFilterMask = CollisionType_Default;
                 m_collisionFilterGroup = CollisionType_Actor;
@@ -301,7 +302,8 @@ namespace MWPhysics
             btScalar addSingleResult(btManifoldPoint& contact, const btCollisionObjectWrapper* a, int, int,
                 const btCollisionObjectWrapper* b, int, int) override
             {
-                const auto* other = a->getCollisionObject() == mProbe ? b->getCollisionObject() : a->getCollisionObject();
+                const auto* other
+                    = a->getCollisionObject() == mProbe ? b->getCollisionObject() : a->getCollisionObject();
                 auto& depth = mPenetration[other];
                 depth = std::max(depth, -contact.getDistance());
                 return 0;

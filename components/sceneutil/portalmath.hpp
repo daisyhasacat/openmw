@@ -3,13 +3,13 @@
 
 #include "portaltransform.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <optional>
 #include <osg/Matrix>
 #include <osg/Plane>
 #include <osg/Vec2>
-#include <optional>
-#include <cmath>
 #include <vector>
-#include <algorithm>
 
 namespace SceneUtil
 {
@@ -45,8 +45,7 @@ namespace SceneUtil
 
     // Return the first front-to-back intersection, in segment coordinates.
     inline std::optional<float> portalCrossing(const osg::Vec3f& from, const osg::Vec3f& to,
-        const osg::Matrix& entrance, const osg::Vec2f& size,
-        const std::vector<osg::Vec2f>& triangles = {})
+        const osg::Matrix& entrance, const osg::Vec2f& size, const std::vector<osg::Vec2f>& triangles = {})
     {
         const osg::Matrix inverse = osg::Matrix::inverse(entrance);
         const osg::Vec3f a = from * inverse;
@@ -74,8 +73,8 @@ namespace SceneUtil
 
     // The eye can cross before (or remain behind after) the owning body. Render
     // from the eye's space without moving the gameplay entity a second time.
-    inline std::optional<osg::Matrixd> portalCameraTransform(const osg::Vec3f& owner,
-        const osg::Vec3f& eye, const osg::Matrix& entrance, const osg::Matrix& exit, const osg::Vec2f& size)
+    inline std::optional<osg::Matrixd> portalCameraTransform(const osg::Vec3f& owner, const osg::Vec3f& eye,
+        const osg::Matrix& entrance, const osg::Matrix& exit, const osg::Vec2f& size)
     {
         if (!portalCrossing(owner, eye, entrance, size))
             return std::nullopt;
@@ -102,8 +101,8 @@ namespace SceneUtil
     {
         const float c = std::abs(std::cos(yaw));
         const float s = std::abs(std::sin(yaw));
-        return { c * halfExtents.x() + s * halfExtents.y(),
-            s * halfExtents.x() + c * halfExtents.y(), halfExtents.z() };
+        return { c * halfExtents.x() + s * halfExtents.y(), s * halfExtents.x() + c * halfExtents.y(),
+            halfExtents.z() };
     }
 
     inline bool portalFits(const osg::Vec3f& center, const osg::Vec3f& halfExtents, const osg::Vec2f& size)
@@ -128,8 +127,8 @@ namespace SceneUtil
 
     // Check both ends of the interval during which the body overlaps the plane.
     // Checking only the center crossing misses fast diagonal frame collisions.
-    inline bool portalSweepFits(const osg::Vec3f& from, const osg::Vec3f& to,
-        const osg::Vec3f& halfExtents, const osg::Vec2f& size)
+    inline bool portalSweepFits(
+        const osg::Vec3f& from, const osg::Vec3f& to, const osg::Vec3f& halfExtents, const osg::Vec2f& size)
     {
         float first = 0, last = 1;
         const float dy = to.y() - from.y();
@@ -160,8 +159,9 @@ namespace SceneUtil
         std::vector<osg::Vec3f> corners;
         for (const auto& center : { from, to })
             for (int i = 0; i < 8; ++i)
-                corners.push_back(center + osg::Vec3f((i & 1) ? halfExtents.x() : -halfExtents.x(),
-                    (i & 2) ? halfExtents.y() : -halfExtents.y(), (i & 4) ? halfExtents.z() : -halfExtents.z()));
+                corners.push_back(center
+                    + osg::Vec3f((i & 1) ? halfExtents.x() : -halfExtents.x(),
+                        (i & 2) ? halfExtents.y() : -halfExtents.y(), (i & 4) ? halfExtents.z() : -halfExtents.z()));
         std::vector<osg::Vec3f> result;
         for (const auto& point : corners)
             if (point.y() <= 0)

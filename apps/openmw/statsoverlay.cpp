@@ -137,7 +137,8 @@ namespace OMW
         const double frameRate = getAverage(stats, "Frame rate");
 
         std::string text = std::format("FPS {:.1f} ({:.2f} ms)\n", frameRate, frameRate > 0 ? 1000 / frameRate : 0.0);
-        text += std::format("Draws {}  Textures {}  Pipelines {}\n", frame.mDrawCalls, frame.mTextures, frame.mPipelines);
+        text += std::format(
+            "Draws {}  Textures {}  Pipelines {}\n", frame.mDrawCalls, frame.mTextures, frame.mPipelines);
 
         if (mPage == Page::Detailed)
         {

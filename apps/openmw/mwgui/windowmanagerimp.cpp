@@ -2685,8 +2685,8 @@ namespace MWGui
         mMap->asyncPrepareSaveMap();
     }
 
-    void WindowManager::setExternalCapture(std::function<void(const std::filesystem::path& path, bool includeGui,
-            std::function<void(const std::string& error)> done)>
+    void WindowManager::setExternalCapture(std::function<void(
+            const std::filesystem::path& path, bool includeGui, std::function<void(const std::string& error)> done)>
             capture)
     {
         // The console is created later, in initUI().

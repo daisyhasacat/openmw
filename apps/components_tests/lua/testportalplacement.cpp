@@ -51,12 +51,12 @@ namespace
         // heights, pitched views, a raised destination floor, and no floor hit.
         for (const auto& setup : { "cameraHeight = 128; cameraPitch = 0; floorHeight = 0",
                  "cameraHeight = 220; cameraPitch = 0.7; floorHeight = 12",
-                 "cameraHeight = 50; cameraPitch = -0.7; floorHeight = -16",
-                 "groundHit = false; floorHeight = 0" })
+                 "cameraHeight = 50; cameraPitch = -0.7; floorHeight = -16", "groundHit = false; floorHeight = 0" })
         {
             lua.safe_script(setup);
-            lua.safe_script("cameraX = 0; portalScript.engineHandlers.onKeyPress({code = 8}); "
-                            "cameraX = 400; portalScript.engineHandlers.onKeyPress({code = 9})");
+            lua.safe_script(
+                "cameraX = 0; portalScript.engineHandlers.onKeyPress({code = 8}); "
+                "cameraX = 400; portalScript.engineHandlers.onKeyPress({code = 9})");
             const sol::table definitions = lua["definitions"];
             const sol::table portal = definitions["example.world_portals.default.1"];
             const osg::Vec3f center = portal["position"];
@@ -67,8 +67,7 @@ namespace
             EXPECT_FLOAT_EQ(destination.z() - size.y() / 2, floor);
             const osg::Vec3f bodyCenter(0, 0, floor + 65);
             const osg::Vec3f halfExtents(16, 16, 64);
-            EXPECT_TRUE(SceneUtil::portalSweepFits(
-                bodyCenter - center + osg::Vec3f(0, 220, 0),
+            EXPECT_TRUE(SceneUtil::portalSweepFits(bodyCenter - center + osg::Vec3f(0, 220, 0),
                 bodyCenter - center + osg::Vec3f(0, 140, 0), halfExtents, size));
         }
     }

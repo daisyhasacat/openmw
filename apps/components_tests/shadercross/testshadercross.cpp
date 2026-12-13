@@ -79,7 +79,8 @@ void main()
     gl_Position = position;
 }
 )";
-        const MslResult result = compileGlslToMsl(source, Stage::Vertex, "native-depth.vert", { .mRemapClipSpace = false });
+        const MslResult result
+            = compileGlslToMsl(source, Stage::Vertex, "native-depth.vert", { .mRemapClipSpace = false });
         ASSERT_TRUE(result.mSuccess) << result.mLog;
         EXPECT_THAT(result.mSource, Not(HasSubstr("out.gl_Position.z =")));
     }

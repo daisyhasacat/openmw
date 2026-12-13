@@ -1,9 +1,9 @@
 #include <components/sceneutil/portalmath.hpp>
 #include <components/sceneutil/portalobjectview.hpp>
-#include <osg/Group>
-#include <osg/BoundingBox>
-#include <limits>
 #include <gtest/gtest.h>
+#include <limits>
+#include <osg/BoundingBox>
+#include <osg/Group>
 
 namespace
 {
@@ -47,8 +47,7 @@ namespace
         const auto entrance = SceneUtil::portalFrame({ 100, 70, 40 }, 0.4f);
         const auto exit = SceneUtil::portalFrame({ -500, 240, 80 }, -1.1f);
         const auto warp = SceneUtil::portalViewTransform(exit, entrance);
-        const auto view = osg::Matrix::lookAt(osg::Vec3d(100, 300, 150),
-            osg::Vec3d(100, 70, 40), osg::Vec3d(0, 0, 1));
+        const auto view = osg::Matrix::lookAt(osg::Vec3d(100, 300, 150), osg::Vec3d(100, 70, 40), osg::Vec3d(0, 0, 1));
         auto sourcePlane = SceneUtil::portalExitPlane(entrance);
         osg::Plane copyPlane(-sourcePlane.asVec4());
         sourcePlane.transform(view);
@@ -69,13 +68,12 @@ namespace
         const auto exit = SceneUtil::portalFrame({ -500, 240, 80 }, exitYaw);
         const auto warp = SceneUtil::portalViewTransform(exit, entrance);
         const float crossingYaw = exitYaw + osg::PIf - entranceYaw;
-        const osg::Quat before = osg::Quat(cameraPitch, osg::Vec3d(1, 0, 0))
-            * osg::Quat(cameraYaw, osg::Vec3d(0, 0, 1));
-        const osg::Quat after = osg::Quat(cameraPitch, osg::Vec3d(1, 0, 0))
-            * osg::Quat(cameraYaw - crossingYaw, osg::Vec3d(0, 0, 1));
+        const osg::Quat before
+            = osg::Quat(cameraPitch, osg::Vec3d(1, 0, 0)) * osg::Quat(cameraYaw, osg::Vec3d(0, 0, 1));
+        const osg::Quat after
+            = osg::Quat(cameraPitch, osg::Vec3d(1, 0, 0)) * osg::Quat(cameraYaw - crossingYaw, osg::Vec3d(0, 0, 1));
         const auto offset = before * osg::Vec3d(0, -192, 0);
-        EXPECT_NEAR((osg::Matrix::transform3x3(offset, warp)
-            - after * osg::Vec3d(0, -192, 0)).length(), 0, 1e-4);
+        EXPECT_NEAR((osg::Matrix::transform3x3(offset, warp) - after * osg::Vec3d(0, -192, 0)).length(), 0, 1e-4);
     }
     TEST(PortalMath, CrossingIsOneSidedAndInsideOpening)
     {
@@ -119,13 +117,11 @@ namespace
     TEST(PortalMath, MeshApertureRejectsBoundingRectangleCorners)
     {
         // A diamond is a minimal nonrectangular mesh aperture.
-        const std::vector<osg::Vec2f> triangles{
-            { -2, 0 }, { 0, 3 }, { 2, 0 }, { -2, 0 }, { 2, 0 }, { 0, -3 }
-        };
+        const std::vector<osg::Vec2f> triangles{ { -2, 0 }, { 0, 3 }, { 2, 0 }, { -2, 0 }, { 2, 0 }, { 0, -3 } };
         const auto entrance = SceneUtil::portalFrame(osg::Vec3f(15, 20, 30), 0.7f);
         auto cross = [&](float x, float z) {
-            return SceneUtil::portalCrossing(osg::Vec3f(x, 10, z) * entrance,
-                osg::Vec3f(x, -10, z) * entrance, entrance, osg::Vec2f(4, 6), triangles);
+            return SceneUtil::portalCrossing(osg::Vec3f(x, 10, z) * entrance, osg::Vec3f(x, -10, z) * entrance,
+                entrance, osg::Vec2f(4, 6), triangles);
         };
         EXPECT_TRUE(cross(0, 0));
         EXPECT_TRUE(cross(0.5f, 1));
@@ -135,9 +131,7 @@ namespace
 
     TEST(PortalMath, MeshAperturePreservesGapsAndIgnoresWinding)
     {
-        const std::vector<osg::Vec2f> triangles{
-            { -3, -1 }, { -3, 1 }, { -1, 0 }, { 3, -1 }, { 3, 1 }, { 1, 0 }
-        };
+        const std::vector<osg::Vec2f> triangles{ { -3, -1 }, { -3, 1 }, { -1, 0 }, { 3, -1 }, { 3, 1 }, { 1, 0 } };
         EXPECT_TRUE(SceneUtil::portalContains(osg::Vec2f(-2, 0), triangles));
         EXPECT_TRUE(SceneUtil::portalContains(osg::Vec2f(2, 0), triangles));
         EXPECT_FALSE(SceneUtil::portalContains(osg::Vec2f(0, 0), triangles));
@@ -232,8 +226,8 @@ namespace
     {
         const auto source = SceneUtil::PortalTransform::frame(osg::Vec3d(10000, -20000, 300),
             osg::Quat(0.6, osg::Vec3d(1, 0, 0), -0.8, osg::Vec3d(0, 0, 1), 0.2, osg::Vec3d(0, 1, 0)));
-        const auto destination = SceneUtil::PortalTransform::frame(osg::Vec3d(-700, 400, 900),
-            osg::Quat(osg::PI / 2, osg::Vec3d(1, 0, 0)));
+        const auto destination = SceneUtil::PortalTransform::frame(
+            osg::Vec3d(-700, 400, 900), osg::Quat(osg::PI / 2, osg::Vec3d(1, 0, 0)));
         const SceneUtil::PortalTransform transform(source, destination);
         const SceneUtil::PortalTransform reverse(destination, source);
         const osg::Vec3d point = osg::Vec3d(12, -3, 40) * source;
@@ -262,8 +256,9 @@ namespace
     TEST(PortalTransform, RejectsInvalidOrientation)
     {
         EXPECT_THROW(SceneUtil::PortalTransform::frame({}, osg::Quat(0, 0, 0, 0)), std::invalid_argument);
-        EXPECT_THROW(SceneUtil::PortalTransform::frame(
-            osg::Vec3d(std::numeric_limits<double>::infinity(), 0, 0), osg::Quat()), std::invalid_argument);
+        EXPECT_THROW(
+            SceneUtil::PortalTransform::frame(osg::Vec3d(std::numeric_limits<double>::infinity(), 0, 0), osg::Quat()),
+            std::invalid_argument);
     }
 
     TEST(PortalMath, ExactPlaneStopAndImmediateReverseNeedNoCooldown)
@@ -285,8 +280,8 @@ namespace
     TEST(PortalMath, ManyRapidRoundTripsDoNotDrift)
     {
         const auto source = SceneUtil::PortalTransform::frame(osg::Vec3d(12, 30, 7), osg::Quat());
-        const auto destination = SceneUtil::PortalTransform::frame(
-            osg::Vec3d(3000, 40, -700), osg::Quat(0.7, osg::Vec3d(0, 0, 1)));
+        const auto destination
+            = SceneUtil::PortalTransform::frame(osg::Vec3d(3000, 40, -700), osg::Quat(0.7, osg::Vec3d(0, 0, 1)));
         const SceneUtil::PortalTransform forward(source, destination), reverse(destination, source);
         const osg::Vec3d original(18, -0.1, 13);
         auto point = original;
@@ -327,18 +322,15 @@ namespace
         ASSERT_TRUE(mapped);
         EXPECT_NEAR((eye * *mapped - osg::Vec3d(0, 3, 130)).length(), 0, 1e-4);
         // Once both eye and body are on the destination side, use its ordinary view.
-        EXPECT_FALSE(SceneUtil::portalCameraTransform(owner,
-            movement.point({ 0, -3, 130 }), exit, entrance, size));
+        EXPECT_FALSE(SceneUtil::portalCameraTransform(owner, movement.point({ 0, -3, 130 }), exit, entrance, size));
     }
 
     TEST(PortalMath, EyeMappingRequiresIntersectionInsideOpening)
     {
         const auto entrance = SceneUtil::portalFrame({}, 0);
         const auto exit = SceneUtil::portalFrame({ 1000, 0, 0 }, 0);
-        EXPECT_FALSE(SceneUtil::portalCameraTransform({ 100, 1, 0 }, { 100, -1, 0 },
-            entrance, exit, { 128, 180 }));
-        EXPECT_FALSE(SceneUtil::portalCameraTransform({ 0, 1, 100 }, { 0, -1, 100 },
-            entrance, exit, { 128, 180 }));
+        EXPECT_FALSE(SceneUtil::portalCameraTransform({ 100, 1, 0 }, { 100, -1, 0 }, entrance, exit, { 128, 180 }));
+        EXPECT_FALSE(SceneUtil::portalCameraTransform({ 0, 1, 100 }, { 0, -1, 100 }, entrance, exit, { 128, 180 }));
     }
 
     TEST(PortalMath, EyeMappingPreservesPerspectiveAndFirstPersonEquipmentPose)
@@ -349,13 +341,12 @@ namespace
         const osg::Vec3d eye(0, -3, 130), forward(0.2, -1, 0.3), up(0, 0, 1);
         const auto sourceView = osg::Matrixd::lookAt(eye, eye + forward, up);
         const auto mappedEye = movement.point(eye);
-        const auto destinationView = osg::Matrixd::lookAt(mappedEye,
-            mappedEye + movement.direction(forward), movement.direction(up));
+        const auto destinationView
+            = osg::Matrixd::lookAt(mappedEye, mappedEye + movement.direction(forward), movement.direction(up));
         const osg::Vec3d worldPoint(12, -80, 110);
         EXPECT_NEAR((movement.point(worldPoint) * destinationView - worldPoint * sourceView).length(), 0, 1e-8);
         const auto correction = osg::Matrixd::inverse(destinationView) * sourceView;
-        const auto handPose = osg::Matrixd::rotate(0.2, osg::Vec3d(1, 0, 0))
-            * osg::Matrixd::translate(8, -15, 110);
+        const auto handPose = osg::Matrixd::rotate(0.2, osg::Vec3d(1, 0, 0)) * osg::Matrixd::translate(8, -15, 110);
         const auto expected = handPose * sourceView;
         const auto actual = handPose * destinationView * correction;
         for (unsigned row = 0; row < 4; ++row)
@@ -421,8 +412,8 @@ namespace
         const auto entrance = SceneUtil::portalFrame({ 102400, 110732, 884 }, osg::PIf);
         const auto exit = SceneUtil::portalFrame({ -253, 88, 91 }, 0.7f);
         const SceneUtil::PortalTransform mapping(entrance, exit);
-        const auto ownerView = osg::Matrixd::lookAt(osg::Vec3d(102500, 110500, 990),
-            osg::Vec3d(102400, 110732, 884), osg::Vec3d(0, 0, 1));
+        const auto ownerView = osg::Matrixd::lookAt(
+            osg::Vec3d(102500, 110500, 990), osg::Vec3d(102400, 110732, 884), osg::Vec3d(0, 0, 1));
         const auto destinationView = mapping.view() * ownerView;
         const auto sourcePlane = SceneUtil::portalExitPlane(entrance);
         const auto destinationPlane = SceneUtil::portalExitPlane(exit);
@@ -446,8 +437,8 @@ namespace
         // side. After transfer the reciprocal portal sees its negative distance.
         // Changing owner cell must not change camera height.
         for (const double distance : { 192.0, 96.0, 24.0, 0.01, 0.0 })
-            EXPECT_DOUBLE_EQ(SceneUtil::portalCameraHeightBlend(distance, 192),
-                SceneUtil::portalCameraHeightBlend(-distance, 192));
+            EXPECT_DOUBLE_EQ(
+                SceneUtil::portalCameraHeightBlend(distance, 192), SceneUtil::portalCameraHeightBlend(-distance, 192));
         EXPECT_DOUBLE_EQ(SceneUtil::portalCameraHeightBlend(0, 192), 0);
         EXPECT_DOUBLE_EQ(SceneUtil::portalCameraHeightBlend(192, 192), 1);
         EXPECT_DOUBLE_EQ(SceneUtil::portalCameraHeightBlend(384, 192), 1);
@@ -472,8 +463,9 @@ namespace
         const auto anchor = SceneUtil::portalCameraOwnerAtEyeHeight(feet, eye);
         const auto mapped = SceneUtil::portalCameraTransform(anchor, eye, entrance, exit, size);
         ASSERT_TRUE(mapped);
-        EXPECT_NEAR((osg::Vec3d(eye) * *mapped
-            - SceneUtil::PortalTransform(entrance, exit).point(osg::Vec3d(eye))).length(), 0, 1e-8);
+        EXPECT_NEAR(
+            (osg::Vec3d(eye) * *mapped - SceneUtil::PortalTransform(entrance, exit).point(osg::Vec3d(eye))).length(), 0,
+            1e-8);
         // Reversing before the body transfers restores the entrance view immediately.
         const osg::Vec3f backedOut = osg::Vec3f(0, 1, 30) * entrance;
         EXPECT_FALSE(SceneUtil::portalCameraTransform(

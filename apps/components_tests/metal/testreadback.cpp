@@ -32,9 +32,8 @@ namespace
 
     TEST(MetalReadbackTest, rejects_empty_or_out_of_bounds_viewports)
     {
-        const std::array<std::array<int, 4>, 4> rectangles{
-            { { 0, 0, 0, 24 }, { -1, 0, 24, 24 }, { 500, 0, 24, 24 }, { 0, 250, 24, 24 } }
-        };
+        const std::array<std::array<int, 4>, 4> rectangles{ { { 0, 0, 0, 24 }, { -1, 0, 24, 24 }, { 500, 0, 24, 24 },
+            { 0, 250, 24, 24 } } };
         for (const auto& r : rectangles)
         {
             const osg::ref_ptr<osg::Viewport> viewport = new osg::Viewport(r[0], r[1], r[2], r[3]);

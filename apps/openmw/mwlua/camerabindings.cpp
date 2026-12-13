@@ -1,8 +1,8 @@
 #include "camerabindings.hpp"
 #include "context.hpp"
+#include "luamanagerimp.hpp"
 #include "object.hpp"
 #include <components/esm/util.hpp>
-#include "luamanagerimp.hpp"
 
 #include <components/lua/luastate.hpp>
 #include <components/lua/utilpackage.hpp>
@@ -13,11 +13,11 @@
 #include "../mwbase/environment.hpp"
 #include "../mwbase/world.hpp"
 #include "../mwphysics/raycasting.hpp"
-#include "../mwworld/worldmodel.hpp"
-#include "../mwworld/cellstore.hpp"
 #include "../mwrender/camera.hpp"
 #include "../mwrender/portal.hpp"
 #include "../mwrender/renderingmanager.hpp"
+#include "../mwworld/cellstore.hpp"
+#include "../mwworld/worldmodel.hpp"
 
 namespace MWLua
 {
@@ -159,8 +159,10 @@ namespace MWLua
             MWRender::PortalDefinition definition;
             const sol::optional<LObject> surface = options["surfaceObject"];
             const sol::optional<LObject> destinationSurface = options["destinationSurfaceObject"];
-            definition.mPosition = surface ? osg::Vec3f() : Misc::Convert::toOsg(options["position"].get<LuaUtil::Vec3>());
-            definition.mDestination = destinationSurface ? osg::Vec3f() : Misc::Convert::toOsg(options["destination"].get<LuaUtil::Vec3>());
+            definition.mPosition
+                = surface ? osg::Vec3f() : Misc::Convert::toOsg(options["position"].get<LuaUtil::Vec3>());
+            definition.mDestination
+                = destinationSurface ? osg::Vec3f() : Misc::Convert::toOsg(options["destination"].get<LuaUtil::Vec3>());
             definition.mYaw = options["yaw"].get_or(0.f);
             definition.mDestinationYaw = options["destinationYaw"].get_or(0.f);
             definition.mSize = surface ? osg::Vec2f(1, 1) : Misc::Convert::toOsg(options["size"].get<LuaUtil::Vec2>());
@@ -176,39 +178,41 @@ namespace MWLua
             const sol::optional<LCell> destination = options["destinationCell"];
             auto* cell = source ? source->mStore : playerCell;
             auto* destinationCell = destination ? destination->mStore : cell;
-            context.mLuaManager->addAction([renderingManager, id = std::move(id), definition, cell, destinationCell,
-                                             surface, destinationSurface, defaultDestinationCell = !destination]() mutable {
-                auto& portals = renderingManager->getPortals();
-                if (surface)
-                {
-                    portals.bindSurface(definition, surface->ptr(), definition.mYaw);
-                    cell = surface->ptr().getCell();
-                    if (defaultDestinationCell)
-                        destinationCell = cell;
-                }
-                if (destinationSurface)
-                {
-                    MWRender::PortalDefinition exit;
-                    portals.bindSurface(exit, destinationSurface->ptr(), definition.mDestinationYaw);
-                    definition.mDestination = exit.mPosition;
-                    definition.mDestinationYaw = exit.mYaw;
-                    destinationCell = destinationSurface->ptr().getCell();
-                }
-                auto resolve = [](MWWorld::CellStore* store, const osg::Vec3f& position) {
-                    if (store && store->isExterior())
-                        return &MWBase::Environment::get().getWorldModel()->getExterior(
-                            ESM::positionToExteriorCellLocation(
-                                position.x(), position.y(), store->getCell()->getWorldSpace()));
-                    return store;
-                };
-                renderingManager->getPortals().set(id, definition, resolve(cell, definition.mPosition),
-                    resolve(destinationCell, definition.mDestination));
-            }, "Set world portal");
+            context.mLuaManager->addAction(
+                [renderingManager, id = std::move(id), definition, cell, destinationCell, surface, destinationSurface,
+                    defaultDestinationCell = !destination]() mutable {
+                    auto& portals = renderingManager->getPortals();
+                    if (surface)
+                    {
+                        portals.bindSurface(definition, surface->ptr(), definition.mYaw);
+                        cell = surface->ptr().getCell();
+                        if (defaultDestinationCell)
+                            destinationCell = cell;
+                    }
+                    if (destinationSurface)
+                    {
+                        MWRender::PortalDefinition exit;
+                        portals.bindSurface(exit, destinationSurface->ptr(), definition.mDestinationYaw);
+                        definition.mDestination = exit.mPosition;
+                        definition.mDestinationYaw = exit.mYaw;
+                        destinationCell = destinationSurface->ptr().getCell();
+                    }
+                    auto resolve = [](MWWorld::CellStore* store, const osg::Vec3f& position) {
+                        if (store && store->isExterior())
+                            return &MWBase::Environment::get().getWorldModel()->getExterior(
+                                ESM::positionToExteriorCellLocation(
+                                    position.x(), position.y(), store->getCell()->getWorldSpace()));
+                        return store;
+                    };
+                    renderingManager->getPortals().set(id, definition, resolve(cell, definition.mPosition),
+                        resolve(destinationCell, definition.mDestination));
+                },
+                "Set world portal");
         };
         api["removePortal"] = [context, renderingManager](std::string id) {
-            context.mLuaManager->addAction([renderingManager, id = std::move(id)] {
-                renderingManager->getPortals().remove(id);
-            }, "Remove world portal");
+            context.mLuaManager->addAction(
+                [renderingManager, id = std::move(id)] { renderingManager->getPortals().remove(id); },
+                "Remove world portal");
         };
 
         return LuaUtil::makeReadOnly(api);

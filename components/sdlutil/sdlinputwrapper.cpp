@@ -328,7 +328,8 @@ namespace SDLUtil
             return;
         }
 
-        // SDL reports normalized touch coordinates. Use the drawable size directly, including fractional backing scales.
+        // SDL reports normalized touch coordinates. Use the drawable size directly, including fractional backing
+        // scales.
         MouseMotionEvent motion{};
         motion.type = SDL_MOUSEMOTION;
         motion.which = SDL_TOUCH_MOUSEID;
@@ -433,8 +434,7 @@ namespace SDLUtil
     {
         // Controller GUI navigation can request a warp even while another app owns the pointer.
         // Check SDL's live state as well as the cached focus event before touching the system cursor.
-        if (!mWindowHasFocus
-            || !canControlMouse(SDL_GetWindowFlags(mSDLWindow), SDL_GetKeyboardFocus() == mSDLWindow))
+        if (!mWindowHasFocus || !canControlMouse(SDL_GetWindowFlags(mSDLWindow), SDL_GetKeyboardFocus() == mSDLWindow))
             return;
         SDL_WarpMouseInWindow(mSDLWindow, x, y);
         mWarpCompensate = true;
@@ -465,8 +465,8 @@ namespace SDLUtil
 
     void InputWrapper::updateMouseSettings()
     {
-        const bool active = mWindowHasFocus
-            && canControlMouse(SDL_GetWindowFlags(mSDLWindow), SDL_GetKeyboardFocus() == mSDLWindow);
+        const bool active
+            = mWindowHasFocus && canControlMouse(SDL_GetWindowFlags(mSDLWindow), SDL_GetKeyboardFocus() == mSDLWindow);
         mGrabPointer = mWantGrab && mMouseInWindow && active;
         SDL_SetWindowGrab(mSDLWindow, mGrabPointer && mAllowGrab ? SDL_TRUE : SDL_FALSE);
 

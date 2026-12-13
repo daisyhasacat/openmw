@@ -27,8 +27,8 @@ extern "C" __declspec(dllexport) DWORD AmdPowerXpressRequestHighPerformance = 0x
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 #if TARGET_OS_IPHONE
-#include <SDL_main.h>
 #include "ios/contentsetup.hpp"
+#include <SDL_main.h>
 #endif
 #endif
 

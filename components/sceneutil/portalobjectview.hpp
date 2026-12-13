@@ -12,7 +12,11 @@ namespace SceneUtil
     class PortalObjectView : public osg::Node
     {
     public:
-        explicit PortalObjectView(osg::Node* object) : mObject(object) { setCullingActive(false); }
+        explicit PortalObjectView(osg::Node* object)
+            : mObject(object)
+        {
+            setCullingActive(false);
+        }
         void traverse(osg::NodeVisitor& visitor) override
         {
             if (visitor.getVisitorType() != osg::NodeVisitor::CULL_VISITOR)

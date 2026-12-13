@@ -388,8 +388,8 @@ namespace MWRender
             const auto& correction = mRenderingManager->getCamera()->getFirstPersonViewCorrection();
             const bool mappedEye = !correction.isIdentity();
             if (mappedEye)
-                cv->pushModelViewMatrix(new osg::RefMatrix(*cv->getModelViewMatrix() * correction),
-                    osg::Transform::ABSOLUTE_RF);
+                cv->pushModelViewMatrix(
+                    new osg::RefMatrix(*cv->getModelViewMatrix() * correction), osg::Transform::ABSOLUTE_RF);
             float fov, aspect, zNear, zFar;
             if (cv->getProjectionMatrix()->getPerspective(fov, aspect, zNear, zFar) && std::abs(fov - mFov) > 0.001)
             {
@@ -822,7 +822,8 @@ namespace MWRender
             // attachment bone
             const std::string_view bonefilter = (type == ESM::PRT_Hair) ? std::string_view{ "hair" } : bonename;
             const bool unscaled = type == ESM::PRT_Weapon && mPtr == MWMechanics::getPlayer();
-            mObjectParts[type] = insertBoundedPart(mesh, bonename, bonefilter, enchantedGlow, glowColor, isLight, unscaled);
+            mObjectParts[type]
+                = insertBoundedPart(mesh, bonename, bonefilter, enchantedGlow, glowColor, isLight, unscaled);
         }
         catch (std::exception& e)
         {

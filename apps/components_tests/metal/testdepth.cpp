@@ -23,8 +23,7 @@ namespace
 
     TEST(MetalDepthTest, preserves_distant_surface_separation_in_float)
     {
-        const osg::Matrixf projection
-            = Metal::reverseDepthProjection(osg::Matrixd::perspective(60, 1.6, 1, 81920));
+        const osg::Matrixf projection = Metal::reverseDepthProjection(osg::Matrixd::perspective(60, 1.6, 1, 81920));
         const osg::Vec4f nearer = osg::Vec4f(0, 0, -40000, 1) * projection;
         const osg::Vec4f farther = osg::Vec4f(0, 0, -40001, 1) * projection;
         EXPECT_GT(nearer.z() / nearer.w(), farther.z() / farther.w());

@@ -673,8 +673,8 @@ namespace MWWorld
         });
 
         Loading::Listener silent;
-        Loading::Listener* loadingListener = mPreparingPortal ? &silent
-            : MWBase::Environment::get().getWindowManager()->getLoadingScreen();
+        Loading::Listener* loadingListener
+            = mPreparingPortal ? &silent : MWBase::Environment::get().getWindowManager()->getLoadingScreen();
         Loading::ScopedLoad load(loadingListener);
         loadingListener->setLabel("#{OMWEngine:LoadingExterior}");
         loadingListener->setProgressRange(refsToLoad);
@@ -1373,8 +1373,8 @@ namespace MWWorld
             return;
 
         Loading::Listener silent;
-        Loading::Listener* loadingListener = mPreparingPortal ? &silent
-            : MWBase::Environment::get().getWindowManager()->getLoadingScreen();
+        Loading::Listener* loadingListener
+            = mPreparingPortal ? &silent : MWBase::Environment::get().getWindowManager()->getLoadingScreen();
         Loading::ScopedLoad load(loadingListener);
 
         loadingListener->setLabel("#{OMWEngine:InitializingData}");
