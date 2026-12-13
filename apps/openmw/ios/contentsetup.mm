@@ -404,6 +404,7 @@ namespace
 @property(nonatomic) int64_t completedBytes;
 @property(nonatomic) int64_t totalBytes;
 @property(nonatomic) BOOL busy;
+@property(nonatomic) BOOL keepingScreenAwake;
 @property(nonatomic, strong) OMWBundleReader* reader;
 /// The manifest as downloaded, kept with the installed revision so a later sync knows its files without hashing.
 @property(nonatomic, strong) NSData* manifestData;
@@ -597,8 +598,30 @@ namespace
         self.status.text = [NSString stringWithFormat:@"%@ — %@ files, %@. %@", selected[@"name"], selected[@"files"], size, state];
     }
 }
+// SwiftUI can recreate this controller while a transfer is still running.
+- (void)keepScreenAwake:(BOOL)keepAwake
+{
+    static NSUInteger activeTransfers = 0;
+    static BOOL previousIdleTimerDisabled = NO;
+    if (self.keepingScreenAwake == keepAwake) return;
+
+    self.keepingScreenAwake = keepAwake;
+    UIApplication* application = UIApplication.sharedApplication;
+    if (keepAwake)
+    {
+        if (activeTransfers++ == 0)
+        {
+            previousIdleTimerDisabled = application.idleTimerDisabled;
+            application.idleTimerDisabled = YES;
+        }
+    }
+    else if (--activeTransfers == 0)
+        application.idleTimerDisabled = previousIdleTimerDisabled;
+}
 - (void)setWorking:(BOOL)working
 {
+    if (!working)
+        [self keepScreenAwake:NO];
     self.busy = working;
     self.cancelButton.enabled = working;
     self.profile.enabled = !working;
@@ -617,6 +640,7 @@ namespace
     [self setWorking:YES];
     const NSUInteger generation = ++self.generation;
     self.progress.progress = 0;
+    [self keepScreenAwake:YES];
     self.status.text = @"Reading download manifest…";
     self.profileID = [self selectedProfile][@"id"];
     self.profileURL = [self.baseURL URLByAppendingPathComponent:[@"profiles/" stringByAppendingString:self.profileID]];
@@ -957,6 +981,8 @@ namespace
 /// Stops discovery and transfers before the game starts; the session would otherwise keep this controller alive.
 - (void)shutDown
 {
+    ++self.generation;
+    [self keepScreenAwake:NO];
     [self.browser stop];
     [self.reader cancel];
     self.reader = nil;
