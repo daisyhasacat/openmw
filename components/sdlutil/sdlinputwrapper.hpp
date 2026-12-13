@@ -1,6 +1,8 @@
 #ifndef OPENMW_COMPONENTS_SDLUTIL_SDLINPUTWRAPPER_H
 #define OPENMW_COMPONENTS_SDLUTIL_SDLINPUTWRAPPER_H
 
+#include <optional>
+
 #include <osg/ref_ptr>
 
 #include <SDL_events.h>
@@ -43,6 +45,8 @@ namespace SDLUtil
 
     private:
         void handleWindowEvent(const SDL_Event& evt);
+        void handleMenuTouch(const SDL_TouchFingerEvent& event);
+        void releaseMenuTouch();
 
         bool _handleWarpMotion(const SDL_MouseMotionEvent& evt);
         void _wrapMousePointer(const SDL_MouseMotionEvent& evt);
@@ -51,6 +55,7 @@ namespace SDLUtil
         void syncDrawableSize();
 
         SDL_Window* mSDLWindow;
+        std::optional<SDL_TouchFingerEvent> mMenuTouch;
         osg::ref_ptr<osgViewer::Viewer> mViewer;
 
         MouseListener* mMouseListener;

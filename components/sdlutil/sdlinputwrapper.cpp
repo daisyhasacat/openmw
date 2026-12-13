@@ -1,5 +1,7 @@
 #include "sdlinputwrapper.hpp"
 
+#include <algorithm>
+
 #ifdef __APPLE__
 #include <TargetConditionals.h>
 #endif
@@ -107,6 +109,7 @@ namespace SDLUtil
 
         if (windowEventsOnly)
         {
+            releaseMenuTouch();
             // During loading, handle window events, discard button presses and mouse movement and keep others for later
             while (SDL_PeepEvents(&evt, 1, SDL_GETEVENT, SDL_WINDOWEVENT, SDL_WINDOWEVENT) > 0)
                 handleWindowEvent(evt);
@@ -116,6 +119,9 @@ namespace SDLUtil
             SDL_FlushEvent(SDL_MOUSEBUTTONDOWN);
             SDL_FlushEvent(SDL_MOUSEMOTION);
             SDL_FlushEvent(SDL_MOUSEWHEEL);
+#if OPENMW_IOS_POINTER_ALWAYS_IN_WINDOW
+            SDL_FlushEvents(SDL_FINGERDOWN, SDL_FINGERMOTION);
+#endif
 
             return;
         }
@@ -258,6 +264,10 @@ namespace SDLUtil
                 case SDL_FINGERDOWN:
                 case SDL_FINGERUP:
                 case SDL_FINGERMOTION:
+#if OPENMW_IOS_POINTER_ALWAYS_IN_WINDOW
+                    handleMenuTouch(evt.tfinger);
+#endif
+                    break;
                 case SDL_DOLLARGESTURE:
                 case SDL_DOLLARRECORD:
                 case SDL_MULTIGESTURE:
@@ -265,6 +275,8 @@ namespace SDLUtil
                     break;
 
                 case SDL_APP_WILLENTERBACKGROUND:
+                    releaseMenuTouch();
+                    break;
                 case SDL_APP_WILLENTERFOREGROUND:
                 case SDL_APP_DIDENTERBACKGROUND:
                 case SDL_APP_DIDENTERFOREGROUND:
@@ -285,6 +297,76 @@ namespace SDLUtil
                     break;
             }
         }
+    }
+
+    void InputWrapper::handleMenuTouch(const SDL_TouchFingerEvent& event)
+    {
+        const bool pressed = event.type == SDL_FINGERDOWN;
+        const bool released = event.type == SDL_FINGERUP;
+        if (!mMouseListener || event.windowID != SDL_GetWindowID(mSDLWindow))
+            return;
+        if (pressed)
+        {
+            if (mWantRelative || mMenuTouch || SDL_GetTouchDeviceType(event.touchId) != SDL_TOUCH_DEVICE_DIRECT)
+                return;
+        }
+        else if (!mMenuTouch || event.touchId != mMenuTouch->touchId || event.fingerId != mMenuTouch->fingerId)
+            return;
+
+        int width, height;
+        SDLUtil::getDrawableSize(mSDLWindow, &width, &height);
+        if (width <= 0 || height <= 0)
+        {
+            if (released)
+            {
+                mMenuTouch.reset();
+                SDL_MouseButtonEvent button{};
+                button.type = SDL_MOUSEBUTTONUP;
+                button.button = SDL_BUTTON_LEFT;
+                mMouseListener->mouseReleased(button, button.button);
+            }
+            return;
+        }
+
+        // SDL reports normalized touch coordinates. Use the drawable size directly, including fractional backing scales.
+        MouseMotionEvent motion{};
+        motion.type = SDL_MOUSEMOTION;
+        motion.which = SDL_TOUCH_MOUSEID;
+        motion.windowID = event.windowID;
+        motion.x = static_cast<int>(std::clamp(event.x, 0.f, 1.f) * (width - 1));
+        motion.y = static_cast<int>(std::clamp(event.y, 0.f, 1.f) * (height - 1));
+        motion.z = mMouseZ;
+        mMouseListener->mouseMoved(motion);
+
+        mMenuTouch = event;
+        if (pressed || released)
+        {
+            SDL_MouseButtonEvent button{};
+            button.type = pressed ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
+            button.windowID = event.windowID;
+            button.which = SDL_TOUCH_MOUSEID;
+            button.button = SDL_BUTTON_LEFT;
+            button.state = pressed ? SDL_PRESSED : SDL_RELEASED;
+            button.clicks = 1;
+            button.x = motion.x;
+            button.y = motion.y;
+            if (pressed)
+                mMouseListener->mousePressed(button, button.button);
+            else
+            {
+                mMenuTouch.reset();
+                mMouseListener->mouseReleased(button, button.button);
+            }
+        }
+    }
+
+    void InputWrapper::releaseMenuTouch()
+    {
+        if (!mMenuTouch)
+            return;
+        SDL_TouchFingerEvent event = *mMenuTouch;
+        event.type = SDL_FINGERUP;
+        handleMenuTouch(event);
     }
 
     void InputWrapper::handleWindowEvent(const SDL_Event& evt)

@@ -40,17 +40,6 @@ namespace
     };
 }
 
-@interface OMWTouchWindow : UIWindow
-@end
-
-@implementation OMWTouchWindow
-- (UIView*)hitTest:(CGPoint)point withEvent:(UIEvent*)event
-{
-    UIView* hit = [super hitTest:point withEvent:event];
-    return hit == self || hit == self.rootViewController.view ? nil : hit;
-}
-@end
-
 @interface OMWTouchControl : UIView
 @property(nonatomic, copy) void (^changed)(CGPoint, BOOL);
 @property(nonatomic) BOOL editing;
@@ -590,7 +579,6 @@ namespace Ios
     namespace
     {
         OMWTouchGamepad* sOverlay;
-        OMWTouchWindow* sOverlayWindow;
     }
 
     void attachTouchGamepad(SDL_Window* window, std::function<void()> toggleFrameRate)
@@ -606,18 +594,7 @@ namespace Ios
             return;
 
         sOverlay = [[OMWTouchGamepad alloc] initWithWindow:window toggleFrameRate:std::move(toggleFrameRate)];
-        if (UIWindowScene* scene = gameWindow.windowScene)
-        {
-            sOverlayWindow = [[OMWTouchWindow alloc] initWithWindowScene:scene];
-            sOverlayWindow.windowLevel = gameWindow.windowLevel + 1;
-            sOverlayWindow.backgroundColor = UIColor.clearColor;
-            UIViewController* controller = [UIViewController new];
-            controller.view.backgroundColor = UIColor.clearColor;
-            sOverlayWindow.rootViewController = controller;
-            host = controller.view;
-            // Keep SDL's window key so keyboard, controller, and pass-through touches keep working.
-            sOverlayWindow.hidden = NO;
-        }
+        // Leave empty overlay areas in the SDL window's normal UIKit hit-test path.
         sOverlay.frame = host.bounds;
         sOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [host addSubview:sOverlay];
@@ -632,9 +609,6 @@ namespace Ios
     {
         [sOverlay resetControls];
         [sOverlay removeFromSuperview];
-        sOverlayWindow.hidden = YES;
-        sOverlayWindow.rootViewController = nil;
-        sOverlayWindow = nil;
         sOverlay = nil;
     }
 }
