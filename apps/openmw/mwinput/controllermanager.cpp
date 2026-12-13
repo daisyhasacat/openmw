@@ -5,6 +5,13 @@
 
 #include <SDL.h>
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#include "../ios/touchgamepad.hpp"
+#endif
+#endif
+
 #include <components/debug/debuglog.hpp>
 #include <components/esm/refid.hpp>
 #include <components/files/conversion.hpp>
@@ -24,6 +31,21 @@
 
 namespace MWInput
 {
+    namespace
+    {
+        bool controllerInputEnabled(SDL_JoystickID instance)
+        {
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+            // The on-screen controls are the phone's built-in input.
+            if (Ios::isTouchGamepad(instance))
+                return true;
+#else
+            (void)instance;
+#endif
+            return Settings::input().mEnableController;
+        }
+    }
+
     ControllerManager::ControllerManager(BindingsManager* bindingsManager, MouseManager* mouseManager,
         const std::filesystem::path& userControllerBindingsFile, const std::filesystem::path& controllerBindingsFile)
         : mBindingsManager(bindingsManager)
@@ -127,7 +149,7 @@ namespace MWInput
 
     void ControllerManager::buttonPressed(int deviceID, const SDL_ControllerButtonEvent& arg)
     {
-        if (!Settings::input().mEnableController || mBindingsManager->isDetectingBindingState())
+        if (!controllerInputEnabled(arg.which) || mBindingsManager->isDetectingBindingState())
             return;
 
         MWBase::Environment::get().getLuaManager()->inputEvent(
@@ -178,13 +200,14 @@ namespace MWInput
             return;
         }
 
-        if (Settings::input().mEnableController)
+        const bool enabled = controllerInputEnabled(arg.which);
+        if (enabled)
         {
             MWBase::Environment::get().getLuaManager()->inputEvent(
                 { MWBase::LuaManager::InputEvent::ControllerReleased, arg.button });
         }
 
-        if (!Settings::input().mEnableController || MWBase::Environment::get().getInputManager()->controlsDisabled())
+        if (!enabled || MWBase::Environment::get().getInputManager()->controlsDisabled())
             return;
 
         mJoystickLastUsed = true;
@@ -223,7 +246,7 @@ namespace MWInput
             return;
         }
 
-        if (!Settings::input().mEnableController || MWBase::Environment::get().getInputManager()->controlsDisabled())
+        if (!controllerInputEnabled(arg.which) || MWBase::Environment::get().getInputManager()->controlsDisabled())
             return;
 
         mJoystickLastUsed = true;

@@ -154,6 +154,7 @@ namespace
 {
     OMWTouchControl* control = [[OMWTouchControl alloc] initWithTitle:title];
     UIView* thumb = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 30, 30)];
+    thumb.center = CGPointMake(CGRectGetMidX(control.bounds), CGRectGetMidY(control.bounds));
     thumb.backgroundColor = [UIColor colorWithWhite:1 alpha:0.27];
     thumb.layer.cornerRadius = 15;
     thumb.userInteractionEnabled = NO;
@@ -238,13 +239,13 @@ namespace
     constexpr CGFloat button = 44;
     constexpr CGFloat gap = 4;
     constexpr CGFloat step = button + gap;
-    const CGFloat stick = std::clamp(CGRectGetHeight(area) * 0.30, 88.0, 120.0);
+    // Leave space for the shoulder buttons and both three-row button clusters, even on short displays.
+    const CGFloat availableHeight = CGRectGetHeight(area) - 4 * step;
+    const CGFloat stick = std::clamp(availableHeight, 64.0, 120.0);
     const CGFloat leftStick = left + (3 * step - gap - stick) / 2;
     const CGFloat rightStick = right - (3 * step - gap + stick) / 2;
     _move.frame = CGRectMake(leftStick, bottom - stick, stick, stick);
     _look.frame = CGRectMake(rightStick, bottom - stick, stick, stick);
-    [_move reset];
-    [_look reset];
 
     for (NSUInteger index = 0; index < _leftButtons.count; ++index)
     {
@@ -338,6 +339,11 @@ namespace Ios
         sOverlay.frame = host.bounds;
         sOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [host addSubview:sOverlay];
+    }
+
+    bool isTouchGamepad(SDL_JoystickID instance)
+    {
+        return sJoystick && SDL_JoystickInstanceID(sJoystick) == instance;
     }
 
     void detachTouchGamepad()
