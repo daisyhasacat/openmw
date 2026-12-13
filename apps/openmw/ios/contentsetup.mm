@@ -1034,21 +1034,29 @@ namespace
     // Set by showContentSetup; the launcher's play callback is a plain C function.
     std::function<void()> sStartGame;
     UIWindow* sLauncherWindow = nil;
+    bool sStartingGame = false;
 
     void playGame()
     {
+        if (sStartingGame)
+            return;
+        sStartingGame = true;
         for (OMWContentSetup* setup in contentSetups())
             [setup shutDown];
         [contentSetups() removeAllObjects];
         sLauncherWindow.hidden = YES;
         sLauncherWindow.rootViewController = nil;
         sLauncherWindow = nil;
-        dispatch_async(dispatch_get_main_queue(), ^{
+        // SDL pumps UIKit from the synchronous game loop. Starting it in a main-queue block
+        // would keep that queue occupied and prevent UIKit's queued input callbacks from running.
+        CFRunLoopRef runLoop = CFRunLoopGetMain();
+        CFRunLoopPerformBlock(runLoop, kCFRunLoopDefaultMode, ^{
             SDL_iPhoneSetEventPump(SDL_TRUE);
             if (sStartGame)
                 sStartGame();
             SDL_iPhoneSetEventPump(SDL_FALSE);
         });
+        CFRunLoopWakeUp(runLoop);
     }
 }
 
