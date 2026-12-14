@@ -9,7 +9,9 @@ namespace Ios
 {
     void attachTouchGamepad(SDL_Window* window, std::function<void()> toggleFrameRate);
     void detachTouchGamepad();
-    void updateTouchGamepad(float seconds);
+    /// Sends the sticks' mouse motion for this frame. gameplay: a game is running with no menu open, so the move
+    /// stick's left/right turns the player.
+    void updateTouchGamepad(float seconds, bool gameplay);
 }
 
 #endif

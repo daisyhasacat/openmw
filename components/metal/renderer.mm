@@ -7,6 +7,7 @@
 
 #include <dispatch/dispatch.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <stdexcept>
@@ -95,6 +96,12 @@ namespace Metal
         std::unique_ptr<SceneRenderer> mScene;
         std::unique_ptr<PostProcessRenderer> mPostProcessing;
         double mLastReferenceTime = 0;
+        float mResolutionScale = 1.0f;
+        // With a resolution scale below 1, the scene is drawn here and stretched over the drawable.
+        id<MTLTexture> mScaledColor = nil;
+        // The GUI's depth at the drawable's size while the scene's depth is smaller.
+        id<MTLTexture> mGuiDepth = nil;
+        id<MTLRenderPipelineState> mPresentScaled = nil;
         SceneEnvironment mEnvironment;
         id<MTLTexture> mDepthTexture = nil;
         // With shader water the depth is kept past the first part of the pass; otherwise it is memoryless.
@@ -159,6 +166,18 @@ namespace Metal
         impl.mGui = std::make_unique<GuiRenderer>(impl.mDevice, impl.mLayer.pixelFormat, sDepthFormat, library);
         impl.mScene = std::make_unique<SceneRenderer>(impl.mDevice, impl.mLayer.pixelFormat, sDepthFormat, library);
         impl.mPostProcessing = std::make_unique<PostProcessRenderer>(impl.mDevice, library, impl.mLayer.pixelFormat);
+
+        MTLRenderPipelineDescriptor* present = [MTLRenderPipelineDescriptor new];
+        present.label = @"Present scaled scene";
+        present.vertexFunction = getShaderFunction(library, "postVertex", nil);
+        present.fragmentFunction = getShaderFunction(library, "presentScaled", nil);
+        present.colorAttachments[0].pixelFormat = impl.mLayer.pixelFormat;
+        present.depthAttachmentPixelFormat = sDepthFormat;
+        NSError* error = nil;
+        impl.mPresentScaled = [impl.mDevice newRenderPipelineStateWithDescriptor:present error:&error];
+        if (impl.mPresentScaled == nil)
+            throw std::runtime_error(
+                std::string("Failed to create scaled present pipeline: ") + error.localizedDescription.UTF8String);
     }
 
     Renderer::~Renderer() = default;
@@ -172,7 +191,12 @@ namespace Metal
     {
         int width = 0;
         int height = 0;
+#if TARGET_OS_IPHONE
+        // SDL reports the layer's drawable size here, which renderFrame lowers when rendering at reduced resolution.
+        SDL_GetWindowSizeInPixels(mImpl->mWindow, &width, &height);
+#else
         SDL_Metal_GetDrawableSize(mImpl->mWindow, &width, &height);
+#endif
         return osg::Vec2i(width, height);
     }
 
@@ -181,6 +205,11 @@ namespace Metal
 #if TARGET_OS_OSX
         mImpl->mLayer.displaySyncEnabled = vsync;
 #endif
+    }
+
+    void Renderer::setResolutionScale(float scale)
+    {
+        mImpl->mResolutionScale = std::clamp(scale, 0.25f, 1.0f);
     }
 
     void Renderer::setSceneEnvironment(const SceneEnvironment& environment)
@@ -209,11 +238,18 @@ namespace Metal
 
         @autoreleasepool
         {
-            const osg::Vec2i size = getDrawableSize();
-            if (size.x() <= 0 || size.y() <= 0)
+            const osg::Vec2i screenSize = getDrawableSize();
+            if (screenSize.x() <= 0 || screenSize.y() <= 0)
                 return;
+            // The scene's size, which is smaller than the screen when rendering at a reduced resolution. The GUI is
+            // always drawn at the screen's size.
+            osg::Vec2i size = screenSize;
+            if (impl.mResolutionScale < 1.0f)
+                size = osg::Vec2i(std::max(1, static_cast<int>(size.x() * impl.mResolutionScale)),
+                    std::max(1, static_cast<int>(size.y() * impl.mResolutionScale)));
+            const bool scaled = size != screenSize;
 
-            const CGSize drawableSize = CGSizeMake(size.x(), size.y());
+            const CGSize drawableSize = CGSizeMake(screenSize.x(), screenSize.y());
             if (!CGSizeEqualToSize(impl.mLayer.drawableSize, drawableSize))
                 impl.mLayer.drawableSize = drawableSize;
 
@@ -274,12 +310,41 @@ namespace Metal
 
             const unsigned width = static_cast<unsigned>(size.x());
             const unsigned height = static_cast<unsigned>(size.y());
+            const auto makeScreenTarget = [&](__strong id<MTLTexture>& target, MTLPixelFormat format,
+                                              unsigned targetWidth, unsigned targetHeight, MTLTextureUsage usage,
+                                              MTLStorageMode storage, NSString* label) {
+                if (target != nil && target.width == targetWidth && target.height == targetHeight)
+                    return;
+                MTLTextureDescriptor* descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
+                                                                                                      width:targetWidth
+                                                                                                     height:targetHeight
+                                                                                                  mipmapped:NO];
+                descriptor.usage = usage;
+                descriptor.storageMode = storage;
+                target = [impl.mDevice newTextureWithDescriptor:descriptor];
+                target.label = label;
+            };
+            // Where the finished scene goes before the GUI is drawn over it.
+            id<MTLTexture> sceneTarget = drawable.texture;
+            if (scaled)
+            {
+                makeScreenTarget(impl.mScaledColor, impl.mLayer.pixelFormat, width, height,
+                    MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead, MTLStorageModePrivate, @"Scaled scene");
+                makeScreenTarget(impl.mGuiDepth, sDepthFormat, static_cast<unsigned>(screenSize.x()),
+                    static_cast<unsigned>(screenSize.y()), MTLTextureUsageRenderTarget, MTLStorageModeMemoryless,
+                    @"GUI depth");
+                sceneTarget = impl.mScaledColor;
+            }
+            else
+            {
+                impl.mScaledColor = nil;
+                impl.mGuiDepth = nil;
+            }
             const bool normals = postProcessing && canvas->getNormals();
-            id<MTLTexture> sceneColor
-                = postProcessing ? impl.mPostProcessing->getSceneColor(width, height) : drawable.texture;
+            id<MTLTexture> sceneColor = postProcessing ? impl.mPostProcessing->getSceneColor(width, height) : sceneTarget;
             // Drawables vended before framebufferOnly was cleared cannot be read; those requests wait a frame.
             const bool readable = !drawable.texture.framebufferOnly;
-            const bool captureWater = shaderWater && (readable || postProcessing);
+            const bool captureWater = shaderWater && (readable || postProcessing || scaled);
 
             osg::Camera* camera = viewer.getCamera();
             const osg::Vec4 clearColor = camera->getClearColor();
@@ -357,19 +422,35 @@ namespace Metal
             guiPass.colorAttachments[0].texture = drawable.texture;
             guiPass.colorAttachments[0].loadAction = MTLLoadActionLoad;
             guiPass.colorAttachments[0].storeAction = MTLStoreActionStore;
-            guiPass.depthAttachment.texture = impl.mDepthTexture;
+            guiPass.depthAttachment.texture = scaled ? impl.mGuiDepth : impl.mDepthTexture;
             guiPass.depthAttachment.loadAction = MTLLoadActionClear;
             guiPass.depthAttachment.storeAction = MTLStoreActionDontCare;
+            const MTLViewport screenViewport{ 0, 0, static_cast<double>(screenSize.x()),
+                static_cast<double>(screenSize.y()), 0, 1 };
             const auto beginGuiPass = [&] {
                 encoder = [commandBuffer renderCommandEncoderWithDescriptor:guiPass];
-                [encoder setViewport:viewport];
+                [encoder setViewport:screenViewport];
+                guiPass.colorAttachments[0].loadAction = MTLLoadActionLoad;
             };
-            if (postProcessing)
+            if (postProcessing || scaled)
             {
                 [encoder endEncoding];
-                impl.mPostProcessing->render(
-                    *canvas, commandBuffer, impl.mDepthTexture, drawable.texture, frameDuration, *impl.mTextures);
+                if (postProcessing)
+                    impl.mPostProcessing->render(
+                        *canvas, commandBuffer, impl.mDepthTexture, sceneTarget, frameDuration, *impl.mTextures);
+                if (scaled)
+                    guiPass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
                 beginGuiPass();
+                if (scaled)
+                {
+                    const float inverseScreenSize[2] = { 1.0f / screenSize.x(), 1.0f / screenSize.y() };
+                    [encoder pushDebugGroup:@"Present scaled scene"];
+                    [encoder setRenderPipelineState:impl.mPresentScaled];
+                    [encoder setFragmentTexture:sceneTarget atIndex:0];
+                    [encoder setFragmentBytes:&inverseScreenSize length:sizeof(inverseScreenSize) atIndex:0];
+                    [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                    [encoder popDebugGroup];
+                }
             }
             if (readable && !impl.mSceneCaptureRequests.empty())
             {
@@ -379,8 +460,8 @@ namespace Metal
                 impl.mSceneCaptureRequests.clear();
                 beginGuiPass();
             }
-            impl.mGui->draw(encoder, *impl.mAllocator, *impl.mTextures, static_cast<unsigned>(size.x()),
-                static_cast<unsigned>(size.y()));
+            impl.mGui->draw(encoder, *impl.mAllocator, *impl.mTextures, static_cast<unsigned>(screenSize.x()),
+                static_cast<unsigned>(screenSize.y()));
             [encoder endEncoding];
 
             if (readable && !impl.mCaptureRequests.empty())

@@ -274,6 +274,8 @@ final class SettingsModel: ObservableObject {
     @Published var controllerTooltips = false
     @Published var showOwned = 1
     @Published var scalingFactor: Double = 1
+    /// Video's resolution scale, in percent
+    @Published var resolutionScale: Double = 100
     @Published var fontSize = 16
 
     // Miscellaneous
@@ -360,6 +362,7 @@ final class SettingsModel: ObservableObject {
         controllerTooltips = Setting<Bool>(category: "GUI", name: "controller tooltips").value
         showOwned = Setting<Int>(category: "Game", name: "show owned").value
         scalingFactor = Double(Setting<Float>(category: "GUI", name: "scaling factor").value)
+        resolutionScale = (Double(Setting<Float>(category: "Video", name: "resolution scale").value) * 100).rounded()
         fontSize = Setting<Int>(category: "GUI", name: "font size").value
 
         maxQuicksaves = Setting<Int>(category: "Saves", name: "max quicksaves").value
@@ -422,6 +425,7 @@ final class SettingsModel: ObservableObject {
         Setting<Bool>(category: "GUI", name: "controller tooltips").value = controllerTooltips
         Setting<Int>(category: "Game", name: "show owned").value = showOwned
         Setting<Float>(category: "GUI", name: "scaling factor").value = Float(scalingFactor)
+        Setting<Float>(category: "Video", name: "resolution scale").value = Float(resolutionScale / 100)
         Setting<Int>(category: "GUI", name: "font size").value = fontSize
 
         Setting<Int>(category: "Saves", name: "max quicksaves").value = maxQuicksaves

@@ -18,6 +18,12 @@ namespace Misc
         {
         }
 
+        template <class Rep, class Ratio>
+        void setMaxFrameDuration(std::chrono::duration<Rep, Ratio> maxFrameDuration)
+        {
+            mMaxFrameDuration = std::chrono::duration_cast<std::chrono::steady_clock::duration>(maxFrameDuration);
+        }
+
         std::chrono::steady_clock::duration getLastFrameDuration() const { return mLastFrameDuration; }
 
         void limit(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now())
@@ -43,12 +49,17 @@ namespace Misc
         std::chrono::steady_clock::duration mLastFrameDuration;
     };
 
-    inline Misc::FrameRateLimiter makeFrameRateLimiter(float frameRateLimit)
+    inline std::chrono::steady_clock::duration toMaxFrameDuration(float frameRateLimit)
     {
         if (frameRateLimit > 0.0f)
-            return Misc::FrameRateLimiter(std::chrono::duration<float>(1.0f / frameRateLimit));
-        else
-            return Misc::FrameRateLimiter(std::chrono::steady_clock::duration::zero());
+            return std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::duration<float>(1.0f / frameRateLimit));
+        return std::chrono::steady_clock::duration::zero();
+    }
+
+    inline Misc::FrameRateLimiter makeFrameRateLimiter(float frameRateLimit)
+    {
+        return Misc::FrameRateLimiter(toMaxFrameDuration(frameRateLimit));
     }
 }
 

@@ -1,5 +1,6 @@
 #include "charactermanager.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <filesystem>
 #include <sstream>
@@ -117,4 +118,34 @@ std::list<MWState::Character>::const_iterator MWState::CharacterManager::begin()
 std::list<MWState::Character>::const_iterator MWState::CharacterManager::end() const
 {
     return mCharacters.end();
+}
+
+void MWState::CharacterManager::rescan()
+{
+    // Reload in place, so that pointers to characters that still exist (mCurrent among them) stay valid.
+    for (auto it = mCharacters.begin(); it != mCharacters.end();)
+    {
+        it->reload(mGame);
+        if (it->begin() == it->end() && &*it != mCurrent)
+            it = mCharacters.erase(it);
+        else
+            ++it;
+    }
+
+    if (std::filesystem::is_directory(mPath))
+    {
+        for (const std::filesystem::path& characterDir : std::filesystem::directory_iterator(mPath))
+        {
+            if (!std::filesystem::is_directory(characterDir)
+                || std::ranges::any_of(
+                    mCharacters, [&](const Character& character) { return character.getPath() == characterDir; }))
+                continue;
+
+            Character character(characterDir, mGame);
+            if (character.begin() != character.end())
+                mCharacters.push_back(std::move(character));
+        }
+    }
+
+    mCharacters.sort();
 }

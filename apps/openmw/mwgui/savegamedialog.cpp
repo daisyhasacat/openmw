@@ -137,12 +137,18 @@ namespace MWGui
     {
         mSaveList->setIndexSelected(MyGUI::ITEM_NONE);
 
+        // The saved games may be rescanned again (cloud saves); the next onOpen fills the lists anew.
+        MWBase::Environment::get().getStateManager()->setSaveListInUse(false);
+
         WindowModal::onClose();
     }
 
     void SaveGameDialog::onOpen()
     {
         WindowModal::onOpen();
+
+        // The lists below hold pointers to characters and slots: keep them from being rescanned while open.
+        MWBase::Environment::get().getStateManager()->setSaveListInUse(true);
 
         mSaveNameEdit->setCaption({});
         if (Settings::gui().mControllerMenus && mSaving)

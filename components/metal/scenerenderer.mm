@@ -1007,6 +1007,9 @@ namespace Metal
             std::vector<const osgUtil::RenderLeaf*> solid;
             std::vector<const osgUtil::RenderLeaf*> tested;
             std::vector<const osgUtil::RenderLeaf*> rest;
+            // Geometry that ignores the depth test, such as NIFs whose NiZBufferProperty disables it, is hidden or
+            // shown only by what draws after it, so the bin keeps the order OpenGL would draw it in.
+            bool keepOrder = false;
             for (const osgUtil::RenderLeaf* leaf : leaves)
             {
                 if (leaf->_parent == nullptr || leaf->getDrawable() == nullptr
@@ -1017,6 +1020,12 @@ namespace Metal
                 }
                 const ResolvedState& state = resolve(*leaf->_parent);
                 const ShaderKind kind = getShaderKind(state.mProgram.mValue);
+                if (!state.mDepthTest.mEnabled
+                    || (state.mDepth.mValue != nullptr && state.mDepth.mValue->getFunction() == osg::Depth::ALWAYS))
+                {
+                    keepOrder = true;
+                    break;
+                }
                 const bool writesDepth = state.mDepthTest.mEnabled
                     && (state.mDepth.mValue == nullptr || state.mDepth.mValue->getWriteMask());
                 if (!writesDepth || state.mBlend.mEnabled || kind == ShaderKind::Water || kind == ShaderKind::Sky)
@@ -1030,9 +1039,13 @@ namespace Metal
                 [](const osgUtil::RenderLeaf* left, const osgUtil::RenderLeaf* right) {
                     return left->_depth < right->_depth;
                 });
-            for (const auto* group : { &solid, &tested, &rest })
-                for (const osgUtil::RenderLeaf* leaf : *group)
+            if (keepOrder)
+                for (const osgUtil::RenderLeaf* leaf : leaves)
                     drawLeaf(*leaf, context);
+            else
+                for (const auto* group : { &solid, &tested, &rest })
+                    for (const osgUtil::RenderLeaf* leaf : *group)
+                        drawLeaf(*leaf, context);
         }
 
         for (const auto& [number, child] : bin.getRenderBinList())

@@ -6,6 +6,11 @@
 
 #include "../../launcher/macos/core/launchercore.h"
 
+#ifdef OPENMW_USE_SAVESPACE
+// Cloud saves: the launcher's Cloud Saves page logs in to a SaveSpace server.
+#include <savespace.h>
+#endif
+
 #ifdef __cplusplus
 extern "C"
 {

@@ -26,6 +26,9 @@
                             case .settings:
                                 SettingsView(model: launcher.settings, dataFiles: launcher.dataFiles)
                                     .padding()
+                            #if OPENMW_USE_SAVESPACE
+                                case .cloudSaves: CloudSavesView()
+                            #endif
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)

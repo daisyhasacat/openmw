@@ -4,6 +4,7 @@
 #include <TargetConditionals.h>
 #endif
 #if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+#include "ios/thermal.hpp"
 #include "ios/touchgamepad.hpp"
 #define OPENMW_IOS_WINDOW 1
 #else
@@ -567,7 +568,8 @@ bool OMW::Engine::frame(unsigned frameNumber, float frametime)
         {
             ScopedProfile<UserStatsType::Input> profile(statsEpoch, frameNumber, frameStats);
 #if OPENMW_IOS_WINDOW
-            Ios::updateTouchGamepad(frametime);
+            Ios::updateTouchGamepad(frametime,
+                mStateManager->getState() == MWBase::StateManager::State_Running && !mWindowManager->isGuiMode());
 #endif
             mInputManager->update(frametime, false);
         }
@@ -1108,6 +1110,11 @@ void OMW::Engine::createMetalWindow(int posX, int posY, int width, int height, U
     // recorded window size, making every points-to-pixels ratio (GUI scale, input coordinates) wrong.
     Log(Debug::Info) << "Window " << w << "x" << h << " points, drawable " << drawableSize.x() << "x"
                      << drawableSize.y() << " pixels";
+    // The camera's aspect ratio and the GUI's size come from the resolution settings, which are only updated when
+    // the window is resized. An iOS window has the screen's size from the start, so match them to it now, or a
+    // resolution from another screen (such as a settings file copied from a Mac) stretches the picture.
+    Settings::video().mResolutionX.set(drawableSize.x());
+    Settings::video().mResolutionY.set(drawableSize.y());
     Ios::attachTouchGamepad(mWindow, [this] {
         if (mStatsOverlay != nullptr)
             mStatsOverlay->toggleFrameRate();
@@ -1134,6 +1141,7 @@ void OMW::Engine::createMetalWindow(int posX, int posY, int width, int height, U
     camera->setGraphicsContext(graphicsWindow);
     camera->setViewport(0, 0, traits->width, traits->height);
 
+    renderer->setResolutionScale(Settings::video().mResolutionScale);
     static_cast<Metal::Viewer&>(*mViewer).setRenderer(std::move(renderer));
     mViewer->realize();
 
@@ -1538,8 +1546,27 @@ void OMW::Engine::go()
     MWWorld::DateTimeManager& timeManager = *mWorld->getTimeManager();
     Misc::FrameRateLimiter frameRateLimiter = Misc::makeFrameRateLimiter(mEnvironment.getFrameRateLimit());
     const std::chrono::steady_clock::duration maxSimulationInterval(std::chrono::milliseconds(200));
+#if OPENMW_IOS_WINDOW
+    int thermalState = 0;
+#endif
     while (!mViewer->done() && !mStateManager->hasQuitRequest())
     {
+#if OPENMW_IOS_WINDOW
+        // Ease off as the device heats up, so iOS does not have to slow everything down itself.
+        const Ios::ThermalLimits thermal = Ios::getThermalLimits();
+        if (thermal.mState != thermalState)
+        {
+            thermalState = thermal.mState;
+            float limit = mEnvironment.getFrameRateLimit();
+            if (thermal.mFrameRateLimit > 0.0f && (limit <= 0.0f || thermal.mFrameRateLimit < limit))
+                limit = thermal.mFrameRateLimit;
+            frameRateLimiter.setMaxFrameDuration(Misc::toMaxFrameDuration(limit));
+            const float resolutionScale = Settings::video().mResolutionScale * thermal.mResolutionScale;
+            static_cast<Metal::Viewer&>(*mViewer).getRenderer()->setResolutionScale(resolutionScale);
+            Log(Debug::Info) << "Thermal state " << Ios::getThermalStateName(thermal.mState) << ": frame rate limit "
+                             << limit << ", resolution scale " << resolutionScale;
+        }
+#endif
         const double dt = std::chrono::duration_cast<std::chrono::duration<double>>(
                               std::min(frameRateLimiter.getLastFrameDuration(), maxSimulationInterval))
                               .count()

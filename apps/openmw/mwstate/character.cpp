@@ -99,34 +99,41 @@ void MWState::Character::addSlot(const ESM::SavedGame& profile)
     mSlots.push_back(std::move(slot));
 }
 
+void MWState::Character::scan(const std::string& game)
+{
+    for (const auto& iter : std::filesystem::directory_iterator(mPath))
+    {
+        // Skip files that aren't saves, e.g. a temporary file left by an interrupted save.
+        if (!Misc::StringUtils::ciEndsWith(Files::pathToUnicodeString(iter.path().filename()), saveExtension))
+            continue;
+
+        try
+        {
+            addSlot(iter, game);
+        }
+        catch (const std::exception& e)
+        {
+            Log(Debug::Warning) << "Failed to add slot for game \"" << game << "\" save " << iter << ": " << e.what();
+        }
+    }
+
+    std::sort(mSlots.begin(), mSlots.end());
+}
+
 MWState::Character::Character(const std::filesystem::path& saves, const std::string& game)
     : mPath(saves)
 {
     if (!std::filesystem::is_directory(mPath))
-    {
         std::filesystem::create_directories(mPath);
-    }
     else
-    {
-        for (const auto& iter : std::filesystem::directory_iterator(mPath))
-        {
-            // Skip files that aren't saves, e.g. a temporary file left by an interrupted save.
-            if (!Misc::StringUtils::ciEndsWith(Files::pathToUnicodeString(iter.path().filename()), saveExtension))
-                continue;
+        scan(game);
+}
 
-            try
-            {
-                addSlot(iter, game);
-            }
-            catch (const std::exception& e)
-            {
-                Log(Debug::Warning) << "Failed to add slot for game \"" << game << "\" save " << iter << ": "
-                                    << e.what();
-            }
-        }
-
-        std::sort(mSlots.begin(), mSlots.end());
-    }
+void MWState::Character::reload(const std::string& game)
+{
+    mSlots.clear();
+    if (std::filesystem::is_directory(mPath))
+        scan(game);
 }
 
 void MWState::Character::cleanup()

@@ -87,6 +87,10 @@ namespace MWBase
         /// iterator.
 
         virtual CharacterIterator characterEnd() = 0;
+
+        /// Tell the state manager whether a window holds pointers to characters and slots (the save/load dialog).
+        /// While one does, saved games changed on disk by another program (cloud saves) are not rescanned.
+        virtual void setSaveListInUse(bool inUse) = 0;
     };
 }
 

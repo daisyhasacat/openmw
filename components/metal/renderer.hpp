@@ -57,6 +57,10 @@ namespace Metal
 
         void setVSync(bool vsync);
 
+        /// Fraction of the backbuffer's width and height to render, stretched to fill the window. 1 renders every
+        /// pixel; lower values trade sharpness for less GPU work.
+        void setResolutionScale(float scale);
+
         /// Lighting and fog for the next frames.
         void setSceneEnvironment(const SceneEnvironment& environment);
 

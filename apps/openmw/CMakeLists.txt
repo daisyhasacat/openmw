@@ -156,8 +156,8 @@ if(BUILD_OPENMW)
         else()
             set(OPENMW_IOS_BUNDLE_PLATFORM "iPhoneOS")
         endif()
-        add_executable(openmw MACOSX_BUNDLE main.cpp ios/contentsetup.mm ios/touchgamepad.mm)
-        set_source_files_properties(ios/contentsetup.mm ios/touchgamepad.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+        add_executable(openmw MACOSX_BUNDLE main.cpp ios/contentsetup.mm ios/thermal.mm ios/touchgamepad.mm)
+        set_source_files_properties(ios/contentsetup.mm ios/thermal.mm ios/touchgamepad.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
         set_target_properties(openmw PROPERTIES
             MACOSX_BUNDLE_INFO_PLIST "${OpenMW_SOURCE_DIR}/files/ios/Info.plist.in"
             MACOSX_BUNDLE_GUI_IDENTIFIER "${OPENMW_IOS_BUNDLE_ID}"
@@ -166,7 +166,7 @@ if(BUILD_OPENMW)
             XCODE_ATTRIBUTE_SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD "YES"
             XCODE_ATTRIBUTE_CODE_SIGN_ENTITLEMENTS "${OpenMW_SOURCE_DIR}/files/ios/openmw.entitlements"
         )
-        target_link_libraries(openmw SDL2::SDL2main "-framework UIKit" compression)
+        target_link_libraries(openmw SDL2::SDL2main "-framework UIKit" "-framework GameController" compression)
 
         # The SwiftUI launcher (apps/launcher/macos) runs inside the app and starts the engine in-process; the pages
         # that need other executables or desktop windows stay macOS-only.
@@ -281,6 +281,74 @@ target_link_libraries(openmw-lib
     oics
     components
 )
+
+# Cloud saves through SaveSpace (see docs/savespace.md): a Rust static library built with cargo.
+option(OPENMW_USE_SAVESPACE "Sync saved games with a SaveSpace server" OFF)
+if (OPENMW_USE_SAVESPACE)
+    set(SAVESPACE_ROOT "" CACHE PATH "SaveSpace source checkout (the directory with its Cargo.toml)")
+    if (NOT EXISTS "${SAVESPACE_ROOT}/crates/savespace-ffi/include/savespace.h")
+        message(FATAL_ERROR "OPENMW_USE_SAVESPACE needs SAVESPACE_ROOT set to a SaveSpace checkout")
+    endif()
+    if (OPENMW_IOS)
+        # Homebrew's Rust has no iOS standard library; prefer rustup's cargo, which has the target added.
+        find_program(CARGO_EXECUTABLE cargo HINTS "$ENV{CARGO_HOME}/bin" "$ENV{HOME}/.cargo/bin" NO_CMAKE_FIND_ROOT_PATH
+            REQUIRED)
+    else()
+        find_program(CARGO_EXECUTABLE cargo REQUIRED)
+    endif()
+
+    set(SAVESPACE_TARGET_DIR "${CMAKE_BINARY_DIR}/savespace")
+    set(SAVESPACE_CARGO_ARGS build --release --locked -p savespace-ffi
+        --manifest-path "${SAVESPACE_ROOT}/Cargo.toml" --target-dir "${SAVESPACE_TARGET_DIR}")
+    if (OPENMW_IOS)
+        # Needs the iOS standard library: `rustup target add aarch64-apple-ios`.
+        list(APPEND SAVESPACE_CARGO_ARGS --target aarch64-apple-ios)
+        set(SAVESPACE_LIB_DIR "${SAVESPACE_TARGET_DIR}/aarch64-apple-ios/release")
+        set(SAVESPACE_ENV IPHONEOS_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET})
+    else()
+        set(SAVESPACE_LIB_DIR "${SAVESPACE_TARGET_DIR}/release")
+        if (APPLE)
+            # Match the C++ code's deployment target, which without CMAKE_OSX_DEPLOYMENT_TARGET is the running macOS.
+            set(SAVESPACE_MACOS_TARGET "${CMAKE_OSX_DEPLOYMENT_TARGET}")
+            if (NOT SAVESPACE_MACOS_TARGET)
+                execute_process(COMMAND sw_vers -productVersion
+                    OUTPUT_VARIABLE SAVESPACE_MACOS_TARGET OUTPUT_STRIP_TRAILING_WHITESPACE)
+            endif()
+            set(SAVESPACE_ENV MACOSX_DEPLOYMENT_TARGET=${SAVESPACE_MACOS_TARGET})
+        endif()
+    endif()
+    set(SAVESPACE_LIB "${SAVESPACE_LIB_DIR}/${CMAKE_STATIC_LIBRARY_PREFIX}savespace${CMAKE_STATIC_LIBRARY_SUFFIX}")
+
+    # Always runs; cargo itself decides whether anything needs rebuilding.
+    add_custom_target(savespace-cargo
+        COMMAND ${CMAKE_COMMAND} -E env ${SAVESPACE_ENV} "${CARGO_EXECUTABLE}" ${SAVESPACE_CARGO_ARGS}
+        BYPRODUCTS "${SAVESPACE_LIB}"
+        COMMENT "Building SaveSpace with cargo"
+        USES_TERMINAL VERBATIM)
+
+    add_library(savespace STATIC IMPORTED GLOBAL)
+    set_target_properties(savespace PROPERTIES
+        IMPORTED_LOCATION "${SAVESPACE_LIB}"
+        INTERFACE_INCLUDE_DIRECTORIES "${SAVESPACE_ROOT}/crates/savespace-ffi/include")
+    if (APPLE)
+        set_property(TARGET savespace PROPERTY INTERFACE_LINK_LIBRARIES "-framework Security" "-framework CoreFoundation")
+    elseif (WIN32)
+        set_property(TARGET savespace PROPERTY INTERFACE_LINK_LIBRARIES ws2_32 userenv bcrypt ntdll crypt32 secur32 ncrypt)
+    else()
+        set_property(TARGET savespace PROPERTY INTERFACE_LINK_LIBRARIES Threads::Threads ${CMAKE_DL_LIBS} m)
+    endif()
+
+    add_dependencies(openmw-lib savespace-cargo)
+    target_link_libraries(openmw-lib savespace)
+    target_compile_definitions(openmw-lib PUBLIC OPENMW_USE_SAVESPACE)
+
+    # The iOS launcher's Cloud Saves page, where the device logs in (there is no command line on iOS).
+    if (TARGET openmw-ios-launcher)
+        target_sources(openmw-ios-launcher PRIVATE "${OPENMW_LAUNCHER_DIR}/Sources/CloudSavesView.swift")
+        target_compile_options(openmw-ios-launcher PRIVATE -DOPENMW_USE_SAVESPACE
+            "SHELL:-Xcc -DOPENMW_USE_SAVESPACE" "SHELL:-Xcc -I${SAVESPACE_ROOT}/crates/savespace-ffi/include")
+    endif()
+endif()
 
 if (MSVC AND PRECOMPILE_HEADERS_WITH_MSVC)
     target_precompile_headers(openmw-lib PRIVATE

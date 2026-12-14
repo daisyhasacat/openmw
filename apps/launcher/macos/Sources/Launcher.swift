@@ -126,6 +126,9 @@ final class Launcher: ObservableObject {
         #if os(macOS)
             case importer = "Import"
         #endif
+        #if os(iOS) && OPENMW_USE_SAVESPACE
+            case cloudSaves = "Cloud Saves"
+        #endif
 
         var id: String { rawValue }
 
@@ -143,6 +146,9 @@ final class Launcher: ObservableObject {
             #if os(macOS)
                 case .importer: return "square.and.arrow.down"
             #endif
+            #if os(iOS) && OPENMW_USE_SAVESPACE
+                case .cloudSaves: return "icloud.and.arrow.up"
+            #endif
             }
         }
 
@@ -159,6 +165,9 @@ final class Launcher: ObservableObject {
             case .settings: return "Allows to tweak engine settings"
             #if os(macOS)
                 case .importer: return "Allows to import data from original engine"
+            #endif
+            #if os(iOS) && OPENMW_USE_SAVESPACE
+                case .cloudSaves: return "Sync saved games with your other devices through a SaveSpace server"
             #endif
             }
         }

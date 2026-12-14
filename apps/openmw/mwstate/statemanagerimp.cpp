@@ -51,6 +51,10 @@
 
 #include "quicksavemanager.hpp"
 
+#ifdef OPENMW_USE_SAVESPACE
+#include <savespace.h>
+#endif
+
 namespace
 {
     void setUpSaveWriter(ESM::ESMWriter& writer, const std::vector<std::string>& contentFiles, size_t recordCount)
@@ -160,6 +164,8 @@ void MWState::StateManager::finishPendingSave(bool renderFrames)
             << '\'' << pending.mDescription << "' is saved in "
             << std::chrono::duration_cast<std::chrono::duration<float, std::milli>>(finish - pending.mStart).count()
             << "ms";
+
+        notifySavesChanged();
     }
     catch (const std::exception& e)
     {
@@ -244,12 +250,108 @@ MWState::StateManager::StateManager(const std::filesystem::path& saves, const st
     , mCharacterManager(saves, contentFiles)
     , mTimePlayed(0)
 {
+#ifdef OPENMW_USE_SAVESPACE
+    startSaveSpace(saves);
+#endif
 }
 
 MWState::StateManager::~StateManager()
 {
     finishPendingSave(false);
+#ifdef OPENMW_USE_SAVESPACE
+    // Waits for a sync in progress, and uploads a save made just before quitting.
+    savespace_client_free(mSaveSpace);
+#endif
 }
+
+void MWState::StateManager::notifySavesChanged()
+{
+#ifdef OPENMW_USE_SAVESPACE
+    if (mSaveSpace != nullptr)
+        savespace_notify(mSaveSpace);
+#endif
+}
+
+#ifdef OPENMW_USE_SAVESPACE
+void MWState::StateManager::startSaveSpace(const std::filesystem::path& saves)
+{
+    // Saves are <character>/<slot>.omwsave. They are written as <slot>.omwsave.tmp first, which SaveSpace never syncs.
+    const char* include[] = { "*/*.omwsave" };
+    const std::string savesDir = Files::pathToUnicodeString(saves);
+    mSaveSpace = savespace_client_new(nullptr, "openmw", savesDir.c_str(), include, std::size(include));
+    if (mSaveSpace == nullptr)
+    {
+        Log(Debug::Error) << "SaveSpace: cannot sync saves in " << saves;
+        return;
+    }
+
+    if (!savespace_is_logged_in(mSaveSpace))
+        Log(Debug::Info) << "SaveSpace: not logged in, saves are not synced (log in with `savespace login <server>`)";
+    else
+    {
+        // Sync once before the menus list the saves, so the latest saves from other devices are there from the start.
+        savespace_sync_result result{};
+        if (savespace_sync(mSaveSpace, &result) == SAVESPACE_OK)
+        {
+            Log(Debug::Info) << "SaveSpace: saves synced (" << result.downloaded << " downloaded, " << result.uploaded
+                             << " uploaded, " << result.conflicts << " conflicts)";
+            mSaveSpaceConflicts += result.conflicts;
+            if (result.local_changed)
+                mCharacterManager.rescan();
+        }
+        else
+            Log(Debug::Warning) << "SaveSpace: sync failed: " << savespace_last_error(mSaveSpace);
+    }
+
+    // From now on: after every save and delete, when another device saves, and every minute as a fallback.
+    savespace_start(mSaveSpace, &StateManager::onSaveSpaceEvent, this, 60);
+}
+
+void MWState::StateManager::onSaveSpaceEvent(
+    void* userData, const char* /*gameId*/, int status, const savespace_sync_result* result, const char* message)
+{
+    // Runs on SaveSpace's thread: only log and set flags, update() acts on them.
+    auto* self = static_cast<StateManager*>(userData);
+    if (status != SAVESPACE_OK)
+    {
+        Log(Debug::Warning) << "SaveSpace: sync failed: " << message;
+        return;
+    }
+    if (result->uploaded + result->downloaded + result->deleted_local + result->deleted_remote + result->conflicts > 0)
+        Log(Debug::Info) << "SaveSpace: " << result->uploaded << " uploaded, " << result->downloaded << " downloaded, "
+                         << result->deleted_local << " removed (deleted on another device), " << result->deleted_remote
+                         << " deletions sent, " << result->conflicts << " conflicts";
+    self->mSaveSpaceConflicts += result->conflicts;
+    if (result->local_changed)
+        self->mSaveSpaceChanged = true;
+}
+
+void MWState::StateManager::applySaveSpaceChanges()
+{
+    // Pending saves, load requests and the save/load dialog hold pointers into the character list.
+    if (mPendingSave || mLoadRequest || mAskLoadRecent || mSaveListInUse || !mSaveSpaceChanged.exchange(false))
+        return;
+
+    try
+    {
+        mCharacterManager.rescan();
+    }
+    catch (const std::exception& e)
+    {
+        Log(Debug::Error) << "SaveSpace: failed to rescan saves: " << e.what();
+    }
+
+    // Another device may have deleted the last save.
+    if (!mLastSavegame.empty() && !std::filesystem::exists(mLastSavegame))
+        mLastSavegame.clear();
+
+    if (const unsigned conflicts = mSaveSpaceConflicts.exchange(0); conflicts > 0)
+        MWBase::Environment::get().getWindowManager()->messageBox(std::format(
+            "{} saved game(s) changed on another device too. Both versions were kept: look for \"conflict from\" "
+            "in the saved games list.",
+            conflicts));
+}
+#endif
 
 void MWState::StateManager::requestQuit()
 {
@@ -890,6 +992,7 @@ void MWState::StateManager::deleteGame(const MWState::Character* character, cons
         else
             mLastSavegame.clear();
     }
+    notifySavesChanged();
 }
 
 MWState::Character* MWState::StateManager::getCurrentCharacter()
@@ -954,6 +1057,10 @@ void MWState::StateManager::update(float duration)
         loadGame(character, mLoadRequest->second);
         mLoadRequest = std::nullopt;
     }
+
+#ifdef OPENMW_USE_SAVESPACE
+    applySaveSpaceChanges();
+#endif
 }
 
 bool MWState::StateManager::confirmLoading(const std::vector<std::string_view>& missingFiles) const

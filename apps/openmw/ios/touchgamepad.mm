@@ -5,6 +5,7 @@
 #include <cmath>
 #include <utility>
 
+#include <GameController/GameController.h>
 #include <UIKit/UIKit.h>
 
 #include <SDL.h>
@@ -115,8 +116,14 @@ namespace
 @interface OMWTouchGamepad : UIView
 - (instancetype)initWithWindow:(SDL_Window*)window toggleFrameRate:(std::function<void()>)toggleFrameRate;
 - (void)resetControls;
-- (void)updateLook:(float)seconds;
+- (void)updateLook:(float)seconds turning:(BOOL)turning;
 @end
+
+namespace
+{
+    /// How far the move stick must be pushed before it moves or turns the player.
+    constexpr CGFloat moveDeadZone = 0.25;
+}
 
 @implementation OMWTouchGamepad
 {
@@ -133,12 +140,18 @@ namespace
     UIButton* _visibility;
     BOOL _editing;
     BOOL _hiddenControls;
+    /// A menu is open (or no game is running): only the Menu button shows.
+    BOOL _inMenus;
+    // A hardware keyboard, such as a Magic Keyboard, is attached: it does the controls' work, so none show.
+    BOOL _keyboardAttached;
     CGPoint _lookDirection;
+    /// The move stick's position; its left/right turns the player during gameplay.
+    CGPoint _moveDirection;
     CGPoint _mousePosition;
     CGPoint _physicalMousePosition;
     BOOL _hasMousePosition;
     CGPoint _mouseRemainder;
-    std::array<bool, 4> _directionPressed;
+    std::array<bool, 2> _directionPressed;
 }
 
 - (void)sendKey:(SDL_Scancode)key pressed:(BOOL)pressed
@@ -167,25 +180,60 @@ namespace
 
 - (void)updateMove:(CGPoint)direction
 {
-    constexpr std::array<SDL_Scancode, 4> keys{ SDL_SCANCODE_W, SDL_SCANCODE_A, SDL_SCANCODE_S, SDL_SCANCODE_D };
-    constexpr CGFloat deadZone = 0.25;
-    const std::array<bool, 4> pressed{
-        direction.y < -deadZone, direction.x < -deadZone, direction.y > deadZone, direction.x > deadZone,
-    };
+    // Forward and back use the movement keys; left and right turn instead of strafing (see updateLook).
+    _moveDirection = direction;
+    constexpr std::array<SDL_Scancode, 2> keys{ SDL_SCANCODE_W, SDL_SCANCODE_S };
+    const std::array<bool, 2> pressed{ direction.y < -moveDeadZone, direction.y > moveDeadZone };
     for (std::size_t i = 0; i < keys.size(); ++i)
         if (pressed[i] != _directionPressed[i])
             [self sendKey:keys[i] pressed:pressed[i]];
     _directionPressed = pressed;
 }
 
-- (void)updateLook:(float)seconds
+/// Shows what should show: nothing with a hardware keyboard attached, nothing but the toolbar's eye while the
+/// player hid the controls, only the Menu button in menus, everything otherwise. Releases the controls it hides, so
+/// no key or stick stays held.
+- (void)applyVisibility
 {
-    if (std::hypot(_lookDirection.x, _lookDirection.y) < 0.09)
+    OMWTouchControl* menu = _buttons[@"Menu"];
+    for (OMWTouchControl* control in self.controls)
+    {
+        const BOOL hidden = _keyboardAttached || _hiddenControls || (_inMenus && control != menu);
+        if (hidden && !control.hidden)
+            [control reset];
+        control.hidden = hidden;
+    }
+    _toolbar.hidden = _inMenus || _keyboardAttached;
+    _add.hidden = _hiddenControls;
+    _lock.hidden = _hiddenControls;
+    if ((_inMenus || _keyboardAttached) && _palette)
+    {
+        [_palette removeFromSuperview];
+        _palette = nil;
+    }
+}
+
+- (void)updateLook:(float)seconds turning:(BOOL)turning
+{
+    if (_inMenus == turning)
+    {
+        _inMenus = !turning;
+        [self applyVisibility];
+    }
+
+    // During gameplay the move stick's left/right turns the player like the look stick, scaled from its dead zone.
+    CGPoint direction = _lookDirection;
+    const CGFloat turn = std::abs(_moveDirection.x);
+    if (turning && turn > moveDeadZone)
+        direction.x = std::clamp<CGFloat>(direction.x + std::copysign((turn - moveDeadZone) / (1 - moveDeadZone),
+                                              _moveDirection.x), -1, 1);
+
+    if (std::hypot(direction.x, direction.y) < 0.09)
         return;
 
     const CGFloat speed = 640 * std::min(seconds, 0.05f);
-    const CGFloat dx = _lookDirection.x * speed + _mouseRemainder.x;
-    const CGFloat dy = _lookDirection.y * speed + _mouseRemainder.y;
+    const CGFloat dx = direction.x * speed + _mouseRemainder.x;
+    const CGFloat dy = direction.y * speed + _mouseRemainder.y;
     const int xrel = static_cast<int>(dx);
     const int yrel = static_cast<int>(dy);
     _mouseRemainder = CGPointMake(dx - xrel, dy - yrel);
@@ -349,8 +397,29 @@ namespace
 
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applicationWillResignActive:)
             name:UIApplicationWillResignActiveNotification object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardsChanged:)
+            name:GCKeyboardDidConnectNotification object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardsChanged:)
+            name:GCKeyboardDidDisconnectNotification object:nil];
+        _keyboardAttached = GCKeyboard.coalescedKeyboard != nil;
+        if (_keyboardAttached)
+            [self applyVisibility];
     }
     return self;
+}
+
+- (void)keyboardsChanged:(NSNotification*)notification
+{
+    // The notifications can arrive off the main thread, and the disconnecting keyboard may still be listed.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        const BOOL attached = GCKeyboard.coalescedKeyboard != nil;
+        if (attached == _keyboardAttached)
+            return;
+        _keyboardAttached = attached;
+        if (attached && _editing)
+            [self toggleEditing];
+        [self applyVisibility];
+    });
 }
 
 - (CGRect)safeArea
@@ -552,10 +621,7 @@ namespace
         [self toggleEditing];
     _hiddenControls = !_hiddenControls;
     [self resetControls];
-    for (OMWTouchControl* control in self.controls)
-        control.hidden = _hiddenControls;
-    _add.hidden = _hiddenControls;
-    _lock.hidden = _hiddenControls;
+    [self applyVisibility];
     [_visibility setImage:[UIImage systemImageNamed:_hiddenControls ? @"eye.slash" : @"eye"]
         forState:UIControlStateNormal];
     _visibility.accessibilityLabel = _hiddenControls ? @"Show controls" : @"Hide controls";
@@ -600,9 +666,9 @@ namespace Ios
         [host addSubview:sOverlay];
     }
 
-    void updateTouchGamepad(float seconds)
+    void updateTouchGamepad(float seconds, bool gameplay)
     {
-        [sOverlay updateLook:seconds];
+        [sOverlay updateLook:seconds turning:gameplay];
     }
 
     void detachTouchGamepad()

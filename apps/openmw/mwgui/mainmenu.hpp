@@ -10,6 +10,7 @@
 
 namespace Gui
 {
+    class AutoSizedButton;
     class ImageButton;
 }
 
@@ -69,6 +70,8 @@ namespace MWGui
         std::optional<MenuVideo> mVideo; // For animated main menus
 
         std::map<std::string, Gui::ImageButton*, std::less<>> mButtons;
+        // Opens the console on iOS, where there may be no keyboard, or one whose ` key is Escape.
+        Gui::AutoSizedButton* mConsoleButton = nullptr;
 
         void onButtonClicked(MyGUI::Widget* sender);
         void onNewGameConfirmed();

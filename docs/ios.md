@@ -85,13 +85,33 @@ installation wizard, Display, Import and navigation mesh pages need separate exe
 or desktop windows and stay macOS-only. For development, launching with the environment variable
 `OPENMW_IOS_AUTOPLAY=1` (for example `xcrun devicectl device process launch
 --environment-variables '{"OPENMW_IOS_AUTOPLAY":"1"}' …`) skips the launcher and
-starts the installed profile directly. The left touch stick uses the default WASD
-movement keys, and the right stick sends mouse motion for looking and pointing.
+starts the installed profile directly. The left touch stick moves forward and
+back with the default W and S keys, and its left and right turn the player (during gameplay; not in menus). The
+right stick sends mouse motion for looking and pointing.
 Tap **+** to add a keyboard or mouse action, then drag it into place while the
 toolbar padlock is open. Long-press an action in this mode to remove it. The
-layout is saved automatically. Use the eye icon to hide or show the controls
+layout is saved automatically. While a menu is open (or no game is running), only the **Menu** button shows; the other controls and the toolbar return with the game. Use the eye icon to hide or show the controls
 and **FPS** to show or hide the frame rate. **Cheats** opens DaisyUtils Quick Cheats
 when its DebugMode addon and scripts are enabled.
+
+With a hardware keyboard, the ` key works as Escape, since iPad keyboards have
+none. Shift+` still opens the console, and the in-game Escape menu has a
+**Console** button below the main buttons.
+While a hardware keyboard such as a Magic Keyboard is attached, the touch controls
+and their toolbar are hidden; they return when it is detached.
+
+The game follows the thermal state iOS reports (`apps/openmw/ios/thermal.mm`). At
+*fair*, it caps the frame rate at 60. At *serious*, it caps it at 30 and renders at
+80% resolution. At *critical*, it caps it at 30 and renders at 60% resolution. Once
+the device cools down, the limits are lifted again. The video settings' frame rate
+limit still applies whenever it is lower than these caps. Each change is written to
+the log as `Thermal state …`.
+
+**Render Resolution** on the launcher's Settings → Visuals → Shaders tab sets the
+`[Video] resolution scale` setting. It renders the 3D scene at a lower resolution and
+stretches it to fill the screen, while menus stay at full resolution. The thermal
+steps above multiply this value.
+
 Simulator compilation and runtime testing are separate from testing on an actual iPhone or iPad.
 
 ## Mac (Designed for iPad)

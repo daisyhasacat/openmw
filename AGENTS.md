@@ -12,6 +12,7 @@ Fork-specific code:
 - World portals: `apps/openmw/mwrender/portal.*`, `components/sceneutil/portal*.hpp`, `apps/openmw/mwworld/worldimp.cpp` (portal contexts), `files/lua_examples/world_portals`. See `docs/seamless-portals.md`.
 - The external console: `apps/openmw/mwgui/console.cpp`, `scripts/openmw-console.py`, `docs/openmw-external-console.md`.
 - Agent testing: `scripts/openmw_agent` (isolated instances, the MCP server registered in `.mcp.json` and `.codex/config.toml`, and `scripts/openmw-agent.py`). See `docs/agent-testing.md`.
+- Cloud saves: SaveSpace, built in with `-DOPENMW_USE_SAVESPACE=ON` (`apps/openmw/CMakeLists.txt`); the hooks are in `apps/openmw/mwstate/statemanagerimp.cpp`, `CharacterManager::rescan()` and `SaveGameDialog` (`setSaveListInUse`); on iOS the launcher's Cloud Saves page (`apps/launcher/macos/Sources/CloudSavesView.swift`) logs in. See `docs/savespace.md`.
 - Benchmarks: `scripts/benchmark` (a Lua mod and `openmw-benchmark.py`), which run on this build and on vanilla upstream. See `docs/benchmarks.md`.
 
 ## Building

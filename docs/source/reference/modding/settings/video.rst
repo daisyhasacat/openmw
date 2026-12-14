@@ -148,6 +148,19 @@ Video Settings
    Choosing to limit the frame rate using this setting instead of vsync may reduce input lag
    due to the game not having to wait for the vertical blanking interval.
 
+.. omw-setting::
+   :title: resolution scale
+   :type: float32
+   :range: 0.25 to 1.0
+   :default: 1.0
+
+   The fraction of the screen's width and height to render the 3D scene at.
+   The scene is then stretched to fill the screen, while menus and other GUI are still drawn at the full resolution.
+   Lower values make the scene less sharp but reduce the work the GPU does each frame,
+   which can raise the frame rate and reduce heat and power use.
+   Only the Metal renderer supports this setting.
+   On iOS, the game lowers the resolution further while the device is very hot.
+
 
 .. omw-setting::
    :title: contrast

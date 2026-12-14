@@ -1,5 +1,9 @@
 #include "mainmenu.hpp"
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+
 #include <MyGUI_Gui.h>
 #include <MyGUI_InputManager.h>
 #include <MyGUI_RenderManager.h>
@@ -9,6 +13,7 @@
 #include <components/settings/values.hpp>
 #include <components/vfs/manager.hpp>
 #include <components/vfs/pathutil.hpp>
+#include <components/widgets/box.hpp>
 #include <components/widgets/imagebutton.hpp>
 
 #include "../mwbase/environment.hpp"
@@ -172,6 +177,11 @@ namespace MWGui
         winMgr->playSound(ESM::RefId::stringRefId("Menu Click"));
         if (name == "return")
             winMgr->removeGuiMode(GM_MainMenu);
+        else if (name == "console")
+        {
+            winMgr->removeGuiMode(GM_MainMenu);
+            winMgr->toggleConsole();
+        }
         else if (name == "credits")
             winMgr->playVideo("mw_credits.bik", true);
         else if (name == "exitgame")
@@ -390,5 +400,21 @@ namespace MWGui
         }
         else
             mButtonBox->setCoord(mWidth / 2 - maxwidth / 2, mHeight / 2 - curH / 2, maxwidth, curH);
+
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+        if (mConsoleButton == nullptr)
+        {
+            mConsoleButton
+                = mMainWidget->createWidget<Gui::AutoSizedButton>("MW_Button", {}, MyGUI::Align::Default);
+            mConsoleButton->setCaption("Console");
+            mConsoleButton->setUserData(std::string("console"));
+            mConsoleButton->eventMouseButtonClick += MyGUI::newDelegate(this, &MainMenu::onButtonClicked);
+        }
+        mConsoleButton->setVisible(state == MWBase::StateManager::State_Running);
+        const MyGUI::IntSize consoleSize = mConsoleButton->getRequestedSize();
+        const MyGUI::IntCoord box = mButtonBox->getCoord();
+        mConsoleButton->setCoord(
+            mWidth / 2 - consoleSize.width / 2, box.top + box.height + 8, consoleSize.width, consoleSize.height);
+#endif
     }
 }

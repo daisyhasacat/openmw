@@ -1,6 +1,7 @@
 #include "sdlinputwrapper.hpp"
 
 #include <algorithm>
+#include <cstring>
 
 #ifdef __APPLE__
 #include <TargetConditionals.h>
@@ -138,6 +139,18 @@ namespace SDLUtil
 
             // Silence 0x202 to 0x2FF range
             if (evt.type > SDL_SYSWMEVENT && evt.type < SDL_KEYDOWN)
+                continue;
+#endif
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+            // iPad keyboards have no Escape key, and ` sits where it would be, so it stands in for Escape. Shift+`
+            // still types ~ and opens the console; the menu's Console button opens it too.
+            if ((evt.type == SDL_KEYDOWN || evt.type == SDL_KEYUP) && evt.key.keysym.scancode == SDL_SCANCODE_GRAVE
+                && (evt.key.keysym.mod & KMOD_SHIFT) == 0)
+            {
+                evt.key.keysym.scancode = SDL_SCANCODE_ESCAPE;
+                evt.key.keysym.sym = SDLK_ESCAPE;
+            }
+            if (evt.type == SDL_TEXTINPUT && std::strcmp(evt.text.text, "`") == 0)
                 continue;
 #endif
             switch (evt.type)

@@ -120,6 +120,13 @@ struct SettingsView: View {
             .tabItem { Text("Animations") }
 
             Form {
+                NumberField(
+                    title: "Render Resolution", value: $model.resolutionScale, range: 25...100, step: 5, decimals: 0,
+                    suffix: "%"
+                )
+                .help(
+                    "Renders the 3D scene at this share of the screen's resolution and stretches it to fill the screen. Menus stay at full resolution. Lower values are less sharp but faster and cooler."
+                )
                 toggles(SettingsModel.shaderToggles)
             }
             .formStyle(.grouped)

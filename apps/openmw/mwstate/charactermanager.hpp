@@ -41,6 +41,13 @@ namespace MWState
 
         void setCurrentCharacter(const Character* character);
 
+        /// Re-read the characters and their slots from the saves directory, e.g. after saves were added, replaced
+        /// or deleted by another program. Characters that still exist keep their address, and the current
+        /// character is kept even if it has no slots left.
+        ///
+        /// \attention Invalidates all slot pointers and iterators, and pointers to characters that are gone.
+        void rescan();
+
         std::list<Character>::const_iterator begin() const;
 
         std::list<Character>::const_iterator end() const;

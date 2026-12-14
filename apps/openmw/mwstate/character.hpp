@@ -30,8 +30,16 @@ namespace MWState
 
         void addSlot(const ESM::SavedGame& profile);
 
+        /// Add a slot for every save of \a game in the directory.
+        void scan(const std::string& game);
+
     public:
         Character(const std::filesystem::path& saves, const std::string& game);
+
+        /// Re-read the slots from the directory, e.g. after saves were changed by another program.
+        ///
+        /// \attention Invalidates all slot pointers and iterators of this character.
+        void reload(const std::string& game);
 
         void cleanup();
         ///< Delete the directory we used, if it is empty

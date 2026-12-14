@@ -1,6 +1,7 @@
 #ifndef GAME_STATE_STATEMANAGER_H
 #define GAME_STATE_STATEMANAGER_H
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <future>
@@ -19,6 +20,11 @@ namespace osg
 {
     class Image;
 }
+
+#ifdef OPENMW_USE_SAVESPACE
+struct savespace_client;
+struct savespace_sync_result;
+#endif
 
 namespace MWState
 {
@@ -51,6 +57,29 @@ namespace MWState
             std::future<std::vector<char>> mResult;
         };
         std::optional<PendingSave> mPendingSave;
+
+        /// A window shows the saved games and holds pointers to them (see setSaveListInUse).
+        bool mSaveListInUse = false;
+
+#ifdef OPENMW_USE_SAVESPACE
+        /// Cloud saves (SaveSpace, see docs/savespace.md). Syncs the saves directory in the background.
+        savespace_client* mSaveSpace = nullptr;
+        /// Set from SaveSpace's thread when saves on disk changed; the character list is rescanned in update().
+        std::atomic<bool> mSaveSpaceChanged{ false };
+        /// Saves changed on two devices at once since the player was last told.
+        std::atomic<unsigned> mSaveSpaceConflicts{ 0 };
+
+        void startSaveSpace(const std::filesystem::path& saves);
+
+        static void onSaveSpaceEvent(
+            void* userData, const char* gameId, int status, const savespace_sync_result* result, const char* message);
+
+        /// Rescan the saves if SaveSpace changed them and nothing holds pointers into the character list.
+        void applySaveSpaceChanges();
+#endif
+
+        /// Let SaveSpace upload or delete saves after the saves directory changed.
+        void notifySavesChanged();
 
         /// Wait for the pending save, if any, to be written. With renderFrames, frames are rendered meanwhile if its
         /// screenshot has yet to arrive, and failures are reported to the player.
@@ -127,6 +156,8 @@ namespace MWState
         /// iterator.
 
         CharacterIterator characterEnd() override;
+
+        void setSaveListInUse(bool inUse) override { mSaveListInUse = inUse; }
 
         void update(float duration);
     };

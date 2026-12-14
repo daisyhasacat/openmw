@@ -76,6 +76,14 @@ fragment float4 postResolveLuminance(PostVertexOut in [[stage_in]], texture2d<fl
 }
 
 // Shows a texture in OpenGL's row order on the screen.
+// Stretches the scene, drawn at a lower resolution, over the screen before the GUI is drawn at full resolution.
+fragment float4 presentScaled(
+    PostVertexOut in [[stage_in]], texture2d<float> source [[texture(0)]], constant float2& inverseTargetSize [[buffer(0)]])
+{
+    constexpr sampler linearSampler(filter::linear, address::clamp_to_edge);
+    return source.sample(linearSampler, in.position.xy * inverseTargetSize);
+}
+
 fragment float4 postPresent(PostVertexOut in [[stage_in]], texture2d<float> source [[texture(0)]])
 {
     const uint2 target = uint2(in.position.xy);
