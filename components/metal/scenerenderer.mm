@@ -731,7 +731,7 @@ namespace Metal
                 ResolvedState state;
                 if (const osg::StateSet* stateSet = geometry->getStateSet())
                     applyStateSet(state, *stateSet);
-                state.mBinding = getMaterialBinding(state, getShaderKind(state.mProgram.mValue));
+                finishState(state);
                 drawGeometry(*geometry, state, modelView, projection, context);
             }
             compositeMap.mDrawables[i] = nullptr;
@@ -1019,7 +1019,7 @@ namespace Metal
                     continue;
                 }
                 const ResolvedState& state = resolve(*leaf->_parent);
-                const ShaderKind kind = getShaderKind(state.mProgram.mValue);
+                const ShaderKind kind = state.mKind;
                 if (!state.mDepthTest.mEnabled
                     || (state.mDepth.mValue != nullptr && state.mDepth.mValue->getFunction() == osg::Depth::ALWAYS))
                 {
@@ -1234,78 +1234,145 @@ namespace Metal
                 state.mPointLights = lights;
 
         for (const auto& [name, value] : stateSet.getUniformList())
+            if (Slot<osg::Uniform>* slot = getUniformSlot(state, getUniformKey(name)))
+                applyAttribute<osg::Uniform>(*slot, value.first.get(), value.second);
+    }
+
+    SceneRenderer::UniformKey SceneRenderer::getUniformKey(const std::string& name)
+    {
+        // Matching names is the costly part of applying a StateSet, so each distinct name is matched once.
+        const auto found = mUniformKeys.find(name);
+        if (found != mUniformKeys.end())
+            return found->second;
+
+        UniformKey key;
+        const auto indexed = [&](std::string_view prefix, std::size_t count, UniformName uniform) {
+            if (const auto index = getUniformIndex(name, prefix, count))
+            {
+                key = { uniform, static_cast<std::uint8_t>(*index) };
+                return true;
+            }
+            return false;
+        };
+        static const std::pair<std::string_view, UniformKey> named[] = {
+            { "metalPortalSunDirection", { UniformName::PortalEnvironment, 0 } },
+            { "metalPortalSunDiffuse", { UniformName::PortalEnvironment, 1 } },
+            { "metalPortalSunAmbient", { UniformName::PortalEnvironment, 2 } },
+            { "metalPortalFogColor", { UniformName::PortalEnvironment, 3 } },
+            { "metalPortalFogRange", { UniformName::PortalEnvironment, 4 } },
+            { "metalPortalExitPlane", { UniformName::PortalExitPlane } },
+            { "metalPortalBodyPlane", { UniformName::PortalBodyPlane } },
+            { "sun.position", { UniformName::SunPosition } },
+            { "sun.diffuse", { UniformName::SunDiffuse } },
+            { "sun.ambient", { UniformName::SunAmbient } },
+            { "sun.specular", { UniformName::SunSpecular } },
+            { "fog.end", { UniformName::FogEnd } },
+            { "maximumShadowMapDistance", { UniformName::MaximumShadowMapDistance } },
+            { "shadowFadeStart", { UniformName::ShadowFadeStart } },
+            { "useDiffuseMapForShadowAlpha", { UniformName::UseDiffuseMapForShadowAlpha } },
+            { "waterSurface", { UniformName::WaterSurface } },
+            { "alphaTestShadows", { UniformName::AlphaTestShadows } },
+            { "envMapColor", { UniformName::EnvMapColor } },
+            { "bumpMapMatrix", { UniformName::BumpMapMatrix } },
+            { "envMapLumaBias", { UniformName::EnvMapLumaBias } },
+            { "alpha", { UniformName::Alpha } },
+            { "actorFade", { UniformName::ActorFade } },
+            { "nodePosition", { UniformName::NodePosition } },
+            { "playerPos", { UniformName::PlayerPosition } },
+            { "rainIntensity", { UniformName::RainIntensity } },
+            { "alphaRef", { UniformName::AlphaRef } },
+            { "pass", { UniformName::SkyPass } },
+            { "diffuseColor", { UniformName::SkyColor } },
+            { "opacity", { UniformName::SkyOpacity } },
+            { "moonBlend", { UniformName::MoonBlend } },
+            { "atmosphereFade", { UniformName::AtmosphereFade } },
+        };
+        if (!indexed("texMat", sNumMaterialUnits, UniformName::TexMatrix)
+            && !indexed("shadowTexture", sMaxShadowMaps, UniformName::ShadowTextureUnit)
+            && !indexed("shadowSpaceMatrix", sMaxShadowMaps, UniformName::ShadowSpaceMatrix)
+            && !indexed("validRegionMatrix", sMaxShadowMaps, UniformName::ValidRegionMatrix))
         {
-            if (name == "metalPortalSunDirection")
-                applyAttribute<osg::Uniform>(state.mPortalEnvironment[0], value.first.get(), value.second);
-            else if (name == "metalPortalSunDiffuse")
-                applyAttribute<osg::Uniform>(state.mPortalEnvironment[1], value.first.get(), value.second);
-            else if (name == "metalPortalSunAmbient")
-                applyAttribute<osg::Uniform>(state.mPortalEnvironment[2], value.first.get(), value.second);
-            else if (name == "metalPortalFogColor")
-                applyAttribute<osg::Uniform>(state.mPortalEnvironment[3], value.first.get(), value.second);
-            else if (name == "metalPortalFogRange")
-                applyAttribute<osg::Uniform>(state.mPortalEnvironment[4], value.first.get(), value.second);
-            else if (name == "metalPortalExitPlane")
-                applyAttribute<osg::Uniform>(state.mPortalExitPlane, value.first.get(), value.second);
-            else if (name == "sun.position")
-                applyAttribute<osg::Uniform>(state.mSunPosition, value.first.get(), value.second);
-            else if (name == "sun.diffuse")
-                applyAttribute<osg::Uniform>(state.mSunDiffuse, value.first.get(), value.second);
-            else if (name == "sun.ambient")
-                applyAttribute<osg::Uniform>(state.mSunAmbient, value.first.get(), value.second);
-            else if (name == "fog.end")
-                applyAttribute<osg::Uniform>(state.mFogEnd, value.first.get(), value.second);
-            else if (name == "metalPortalBodyPlane")
-                applyAttribute<osg::Uniform>(state.mPortalBodyPlane, value.first.get(), value.second);
-            else if (const auto unit = getUniformIndex(name, "texMat", sNumMaterialUnits))
-                applyAttribute<osg::Uniform>(state.mTexMatrices[*unit], value.first.get(), value.second);
-            else if (const auto textureMap = getUniformIndex(name, "shadowTexture", sMaxShadowMaps))
-                applyAttribute<osg::Uniform>(state.mShadowTextureUnits[*textureMap], value.first.get(), value.second);
-            else if (const auto spaceMap = getUniformIndex(name, "shadowSpaceMatrix", sMaxShadowMaps))
-                applyAttribute<osg::Uniform>(state.mShadowSpaceMatrices[*spaceMap], value.first.get(), value.second);
-            else if (const auto regionMap = getUniformIndex(name, "validRegionMatrix", sMaxShadowMaps))
-                applyAttribute<osg::Uniform>(state.mValidRegionMatrices[*regionMap], value.first.get(), value.second);
-            else if (name == "maximumShadowMapDistance")
-                applyAttribute<osg::Uniform>(state.mMaximumShadowMapDistance, value.first.get(), value.second);
-            else if (name == "shadowFadeStart")
-                applyAttribute<osg::Uniform>(state.mShadowFadeStart, value.first.get(), value.second);
-            else if (name == "useDiffuseMapForShadowAlpha")
-                applyAttribute<osg::Uniform>(state.mUseDiffuseMapForShadowAlpha, value.first.get(), value.second);
-            else if (name == "waterSurface")
-                applyAttribute<osg::Uniform>(state.mWaterSurface, value.first.get(), value.second);
-            else if (name == "alphaTestShadows")
-                applyAttribute<osg::Uniform>(state.mAlphaTestShadows, value.first.get(), value.second);
-            else if (name == "sun.specular")
-                applyAttribute<osg::Uniform>(state.mSunSpecular, value.first.get(), value.second);
-            else if (name == "envMapColor")
-                applyAttribute<osg::Uniform>(state.mEnvMapColor, value.first.get(), value.second);
-            else if (name == "bumpMapMatrix")
-                applyAttribute<osg::Uniform>(state.mBumpMapMatrix, value.first.get(), value.second);
-            else if (name == "envMapLumaBias")
-                applyAttribute<osg::Uniform>(state.mEnvMapLumaBias, value.first.get(), value.second);
-            else if (name == "alpha")
-                applyAttribute<osg::Uniform>(state.mAlpha, value.first.get(), value.second);
-            else if (name == "actorFade")
-                applyAttribute<osg::Uniform>(state.mActorFade, value.first.get(), value.second);
-            else if (name == "nodePosition")
-                applyAttribute<osg::Uniform>(state.mNodePosition, value.first.get(), value.second);
-            else if (name == "playerPos")
-                applyAttribute<osg::Uniform>(state.mPlayerPosition, value.first.get(), value.second);
-            else if (name == "rainIntensity")
-                applyAttribute<osg::Uniform>(state.mRainIntensity, value.first.get(), value.second);
-            else if (name == "alphaRef")
-                applyAttribute<osg::Uniform>(state.mAlphaRef, value.first.get(), value.second);
-            else if (name == "pass")
-                applyAttribute<osg::Uniform>(state.mSkyPass, value.first.get(), value.second);
-            else if (name == "diffuseColor")
-                applyAttribute<osg::Uniform>(state.mSkyColor, value.first.get(), value.second);
-            else if (name == "opacity")
-                applyAttribute<osg::Uniform>(state.mSkyOpacity, value.first.get(), value.second);
-            else if (name == "moonBlend")
-                applyAttribute<osg::Uniform>(state.mMoonBlend, value.first.get(), value.second);
-            else if (name == "atmosphereFade")
-                applyAttribute<osg::Uniform>(state.mAtmosphereFade, value.first.get(), value.second);
+            for (const auto& [candidate, candidateKey] : named)
+                if (name == candidate)
+                {
+                    key = candidateKey;
+                    break;
+                }
         }
+        mUniformKeys.emplace(name, key);
+        return key;
+    }
+
+    SceneRenderer::Slot<osg::Uniform>* SceneRenderer::getUniformSlot(ResolvedState& state, UniformKey key)
+    {
+        switch (key.mName)
+        {
+            case UniformName::None:
+                return nullptr;
+            case UniformName::PortalEnvironment:
+                return &state.mPortalEnvironment[key.mIndex];
+            case UniformName::PortalExitPlane:
+                return &state.mPortalExitPlane;
+            case UniformName::PortalBodyPlane:
+                return &state.mPortalBodyPlane;
+            case UniformName::SunPosition:
+                return &state.mSunPosition;
+            case UniformName::SunDiffuse:
+                return &state.mSunDiffuse;
+            case UniformName::SunAmbient:
+                return &state.mSunAmbient;
+            case UniformName::SunSpecular:
+                return &state.mSunSpecular;
+            case UniformName::FogEnd:
+                return &state.mFogEnd;
+            case UniformName::TexMatrix:
+                return &state.mTexMatrices[key.mIndex];
+            case UniformName::ShadowTextureUnit:
+                return &state.mShadowTextureUnits[key.mIndex];
+            case UniformName::ShadowSpaceMatrix:
+                return &state.mShadowSpaceMatrices[key.mIndex];
+            case UniformName::ValidRegionMatrix:
+                return &state.mValidRegionMatrices[key.mIndex];
+            case UniformName::MaximumShadowMapDistance:
+                return &state.mMaximumShadowMapDistance;
+            case UniformName::ShadowFadeStart:
+                return &state.mShadowFadeStart;
+            case UniformName::UseDiffuseMapForShadowAlpha:
+                return &state.mUseDiffuseMapForShadowAlpha;
+            case UniformName::WaterSurface:
+                return &state.mWaterSurface;
+            case UniformName::AlphaTestShadows:
+                return &state.mAlphaTestShadows;
+            case UniformName::EnvMapColor:
+                return &state.mEnvMapColor;
+            case UniformName::BumpMapMatrix:
+                return &state.mBumpMapMatrix;
+            case UniformName::EnvMapLumaBias:
+                return &state.mEnvMapLumaBias;
+            case UniformName::Alpha:
+                return &state.mAlpha;
+            case UniformName::ActorFade:
+                return &state.mActorFade;
+            case UniformName::NodePosition:
+                return &state.mNodePosition;
+            case UniformName::PlayerPosition:
+                return &state.mPlayerPosition;
+            case UniformName::RainIntensity:
+                return &state.mRainIntensity;
+            case UniformName::AlphaRef:
+                return &state.mAlphaRef;
+            case UniformName::SkyPass:
+                return &state.mSkyPass;
+            case UniformName::SkyColor:
+                return &state.mSkyColor;
+            case UniformName::SkyOpacity:
+                return &state.mSkyOpacity;
+            case UniformName::MoonBlend:
+                return &state.mMoonBlend;
+            case UniformName::AtmosphereFade:
+                return &state.mAtmosphereFade;
+        }
+        return nullptr;
     }
 
     const SceneRenderer::ResolvedState& SceneRenderer::resolve(const osgUtil::StateGraph& graph)
@@ -1317,9 +1384,15 @@ namespace Metal
         ResolvedState state = graph._parent != nullptr ? resolve(*graph._parent) : ResolvedState{};
         if (const osg::StateSet* stateSet = graph.getStateSet())
             applyStateSet(state, *stateSet);
-        state.mBinding = getMaterialBinding(state, getShaderKind(state.mProgram.mValue));
+        finishState(state);
 
         return mResolvedStates.emplace(&graph, std::move(state)).first->second;
+    }
+
+    void SceneRenderer::finishState(ResolvedState& state)
+    {
+        state.mKind = getShaderKind(state.mProgram.mValue);
+        state.mBinding = getMaterialBinding(state, state.mKind);
     }
 
     SceneRenderer::MaterialBinding SceneRenderer::getMaterialBinding(const ResolvedState& state, ShaderKind kind)
@@ -1599,7 +1672,7 @@ namespace Metal
 
         const ResolvedState& state = resolve(*leaf._parent);
         if (context.mCaptureOpaque != nullptr && !context.mOpaqueCaptured
-            && getShaderKind(state.mProgram.mValue) == ShaderKind::Water)
+            && state.mKind == ShaderKind::Water)
         {
             // Water refracts the scene drawn so far. Copy it before the first water draw, then continue the pass.
             [context.mEncoder popDebugGroup];
@@ -1621,7 +1694,7 @@ namespace Metal
         const std::array<int, sNumMapSlots>& mapChannels, PipelineKey& pipelineKey, bool hasVertexColors,
         const osg::Matrixd& modelView, const osg::Matrixd& projection, DrawContext& context)
     {
-        const ShaderKind kind = getShaderKind(state.mProgram.mValue);
+        const ShaderKind kind = state.mKind;
 
         int skyPass = 0;
         if (kind == ShaderKind::Sky && state.mSkyPass.mValue != nullptr)
@@ -2165,7 +2238,7 @@ namespace Metal
         const osg::Array* arrays[sNumAttributes] = { vertices, geometry.getNormalArray(), geometry.getColorArray(),
             channels[0], channels[1], channels[2], channels[3],
             tangents ? geometry.getTexCoordArray(sTangentTexCoordSet) : nullptr };
-        const bool shadow = getShaderKind(state.mProgram.mValue) == ShaderKind::ShadowCast;
+        const bool shadow = state.mKind == ShaderKind::ShadowCast;
         bool shadowAlpha = usesAlphaTest(state);
         if (shadow && state.mAlphaTestShadows.mValue != nullptr)
         {

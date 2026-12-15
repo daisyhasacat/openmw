@@ -139,6 +139,50 @@ namespace Metal
             ShadowCast,
         };
 
+        // The uniforms the renderer reads, identified by name once per distinct name
+        enum class UniformName : std::uint8_t
+        {
+            None,
+            PortalEnvironment,
+            PortalExitPlane,
+            PortalBodyPlane,
+            SunPosition,
+            SunDiffuse,
+            SunAmbient,
+            SunSpecular,
+            FogEnd,
+            TexMatrix,
+            ShadowTextureUnit,
+            ShadowSpaceMatrix,
+            ValidRegionMatrix,
+            MaximumShadowMapDistance,
+            ShadowFadeStart,
+            UseDiffuseMapForShadowAlpha,
+            WaterSurface,
+            AlphaTestShadows,
+            EnvMapColor,
+            BumpMapMatrix,
+            EnvMapLumaBias,
+            Alpha,
+            ActorFade,
+            NodePosition,
+            PlayerPosition,
+            RainIntensity,
+            AlphaRef,
+            SkyPass,
+            SkyColor,
+            SkyOpacity,
+            MoonBlend,
+            AtmosphereFade,
+        };
+
+        struct UniformKey
+        {
+            UniformName mName = UniformName::None;
+            // The element of an indexed uniform such as texMat<unit>
+            std::uint8_t mIndex = 0;
+        };
+
         template <class T>
         struct Slot
         {
@@ -237,7 +281,8 @@ namespace Metal
             ModeSlot mClipPlane0;
             ModeSlot mPolygonOffsetFill;
             ModeSlot mDepthClamp;
-            // Derived from the above once the whole path is applied
+            // Derived from the above once the whole path is applied, by finishState
+            ShaderKind mKind = ShaderKind::Lit;
             MaterialBinding mBinding;
         };
 
@@ -301,13 +346,17 @@ namespace Metal
 
         struct DrawContext;
 
-        static void applyStateSet(ResolvedState& state, const osg::StateSet& stateSet);
+        void applyStateSet(ResolvedState& state, const osg::StateSet& stateSet);
         static MaterialBinding getMaterialBinding(const ResolvedState& state, ShaderKind kind);
         // Either makes the draw's fragment shader discard.
         static bool usesAlphaTest(const ResolvedState& state);
         static bool usesClipPlanes(const ResolvedState& state, ShaderKind kind);
         const ResolvedState& resolve(const osgUtil::StateGraph& graph);
         ShaderKind getShaderKind(const osg::Program* program);
+        // Sets the values ResolvedState derives from its slots.
+        void finishState(ResolvedState& state);
+        UniformKey getUniformKey(const std::string& name);
+        static Slot<osg::Uniform>* getUniformSlot(ResolvedState& state, UniformKey key);
         id<MTLFunction> getVertexFunction(const PipelineKey& key);
         id<MTLFunction> getFragmentFunction(const PipelineKey& key);
         id<MTLRenderPipelineState> getPipeline(const PipelineKey& key);
@@ -390,6 +439,7 @@ namespace Metal
         std::map<std::tuple<const SceneUtil::ViewPointLights*, const osg::RefMatrix*, bool>, LightClusters>
             mLightClusters;
         std::unordered_map<const osg::Program*, ShaderKind> mShaderKinds;
+        std::unordered_map<std::string, UniformKey> mUniformKeys;
         std::map<PipelineKey, id<MTLRenderPipelineState>> mPipelines;
         PipelineKey mLastPipelineKey;
         id<MTLRenderPipelineState> mLastPipeline = nil;
