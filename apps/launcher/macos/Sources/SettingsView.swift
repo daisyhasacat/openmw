@@ -54,6 +54,17 @@ struct SettingsView: View {
     @ObservedObject var dataFiles: DataFilesModel
 
     var body: some View {
+        #if os(iOS)
+        List {
+            settingsLink("Gameplay", icon: "gamecontroller", destination: gameplay)
+            settingsLink("Visuals", icon: "display", destination: visuals)
+            settingsLink("Audio", icon: "speaker.wave.2", destination: audio)
+            settingsLink("Interface", icon: "rectangle.on.rectangle", destination: interface)
+            settingsLink("Miscellaneous", icon: "slider.horizontal.3", destination: miscellaneous)
+            settingsLink("Testing", icon: "wrench.and.screwdriver", destination: testing)
+        }
+        .listStyle(.insetGrouped)
+        #else
         TabView {
             gameplay.tabItem { Text("Gameplay") }
             visuals.tabItem { Text("Visuals") }
@@ -62,7 +73,18 @@ struct SettingsView: View {
             miscellaneous.tabItem { Text("Miscellaneous") }
             testing.tabItem { Text("Testing") }
         }
+        #endif
     }
+
+    #if os(iOS)
+    private func settingsLink(_ title: String, icon: String, destination: some View) -> some View {
+        NavigationLink {
+            destination.navigationTitle(title)
+        } label: {
+            Label(title, systemImage: icon)
+        }
+    }
+    #endif
 
     private func toggles(_ settings: [ToggleSetting]) -> some View {
         ForEach(settings) { toggle in
@@ -103,89 +125,111 @@ struct SettingsView: View {
     }
 
     private var visuals: some View {
-        TabView {
-            Form {
-                toggles(Array(SettingsModel.animationToggles.prefix(2)))
-                Toggle("Use Additional Animation Sources", isOn: $model.additionalAnimSources)
-                    .help("Load per-group KF-files and skeleton files from Animations folder")
-                Toggle("Weapon Sheathing", isOn: $model.weaponSheathing)
-                    .disabled(!model.additionalAnimSources)
-                    .help("Render holstered weapons (with quivers and scabbards), requires modded assets.")
-                Toggle("Shield Sheathing", isOn: $model.shieldSheathing)
-                    .disabled(!model.additionalAnimSources)
-                    .help("Render holstered shield, requires modded assets.")
-                toggles(Array(SettingsModel.animationToggles.dropFirst(2)))
-            }
-            .formStyle(.grouped)
-            .tabItem { Text("Animations") }
-
-            Form {
-                NumberField(
-                    title: "Render Resolution", value: $model.resolutionScale, range: 25...100, step: 5, decimals: 0,
-                    suffix: "%"
-                )
-                .help(
-                    "Renders the 3D scene at this share of the screen's resolution and stretches it to fill the screen. Menus stay at full resolution. Lower values are less sharp but faster and cooler."
-                )
-                toggles(SettingsModel.shaderToggles)
-            }
-            .formStyle(.grouped)
-            .tabItem { Text("Shaders") }
-
-            Form {
-                toggles(SettingsModel.fogToggles)
-                Toggle("Sky Blending", isOn: $model.skyBlending)
-                    .help("Reduce visibility of clipping plane by blending objects with the sky.")
-                NumberField(
-                    title: "Sky Blending Start", value: $model.skyBlendingStart, range: 0...1, step: 0.005, decimals: 3
-                )
-                .disabled(!model.skyBlending)
-                .help("The fraction of the maximum distance at which blending with the sky starts.")
-            }
-            .formStyle(.grouped)
-            .tabItem { Text("Fog") }
-
-            Form {
-                Toggle("Distant Land", isOn: $model.distantLand)
-                    .help(
-                        "If true, use paging and LOD algorithms to display the entire terrain. If false, only display terrain of the loaded cells."
-                    )
-                Toggle("Active Grid Object Paging", isOn: $model.activeGridObjectPaging)
-                    .disabled(!model.distantLand)
-                    .help("Use object paging for active cells grid.")
-                NumberField(
-                    title: "Viewing Distance", value: $model.viewingDistanceCells, range: 0.25...99.99, step: 0.125,
-                    decimals: 3, suffix: "cells")
-                NumberField(
-                    title: "Object Paging Min Size", value: $model.objectPagingMinSize, range: 0...0.25, step: 0.005,
-                    decimals: 3
-                )
-                .disabled(!model.distantLand)
-                .help(
-                    "Controls how large an object must be to be visible in the scene. The object’s size is divided by its distance to the camera and the result of the division is compared with this value. The smaller this value is, the more objects you will see in the scene."
-                )
-            }
-            .formStyle(.grouped)
-            .tabItem { Text("Terrain") }
-
-            Form {
-                Toggle("Enable Post Processing", isOn: $model.postProcessing)
-                    .help("If this setting is true, post processing will be enabled.")
-                Toggle("Transparent Postpass", isOn: $model.transparentPostpass)
-                    .disabled(!model.postProcessing)
-                    .help("Re-render transparent objects with forced alpha clipping.")
-                NumberField(
-                    title: "Auto Exposure Speed", value: $model.autoExposureSpeed, range: 0.01...10, step: 0.001,
-                    decimals: 3
-                )
-                .disabled(!model.postProcessing)
-                .help(
-                    "Controls how much eye adaptation can change from frame to frame. Smaller values makes for slower transitions."
-                )
-            }
-            .formStyle(.grouped)
-            .tabItem { Text("Post Processing") }
+        #if os(iOS)
+        List {
+            settingsLink("Animations", icon: "figure.walk", destination: animations)
+            settingsLink("Shaders", icon: "sparkles", destination: shaders)
+            settingsLink("Fog", icon: "cloud.fog", destination: fog)
+            settingsLink("Terrain", icon: "mountain.2", destination: terrain)
+            settingsLink("Post Processing", icon: "camera.filters", destination: postProcessing)
         }
+        .listStyle(.insetGrouped)
+        #else
+        TabView {
+            animations.tabItem { Text("Animations") }
+            shaders.tabItem { Text("Shaders") }
+            fog.tabItem { Text("Fog") }
+            terrain.tabItem { Text("Terrain") }
+            postProcessing.tabItem { Text("Post Processing") }
+        }
+        #endif
+    }
+
+    private var animations: some View {
+        Form {
+            toggles(Array(SettingsModel.animationToggles.prefix(2)))
+            Toggle("Use Additional Animation Sources", isOn: $model.additionalAnimSources)
+                .help("Load per-group KF-files and skeleton files from Animations folder")
+            Toggle("Weapon Sheathing", isOn: $model.weaponSheathing)
+                .disabled(!model.additionalAnimSources)
+                .help("Render holstered weapons (with quivers and scabbards), requires modded assets.")
+            Toggle("Shield Sheathing", isOn: $model.shieldSheathing)
+                .disabled(!model.additionalAnimSources)
+                .help("Render holstered shield, requires modded assets.")
+            toggles(Array(SettingsModel.animationToggles.dropFirst(2)))
+        }
+        .formStyle(.grouped)
+    }
+
+    private var shaders: some View {
+        Form {
+            NumberField(
+                title: "Render Resolution", value: $model.resolutionScale, range: 25...100, step: 5, decimals: 0,
+                suffix: "%"
+            )
+            .help(
+                "Renders the 3D scene at this share of the screen's resolution and stretches it to fill the screen. Menus stay at full resolution. Lower values are less sharp but faster and cooler."
+            )
+            toggles(SettingsModel.shaderToggles)
+        }
+        .formStyle(.grouped)
+    }
+
+    private var fog: some View {
+        Form {
+            toggles(SettingsModel.fogToggles)
+            Toggle("Sky Blending", isOn: $model.skyBlending)
+                .help("Reduce visibility of clipping plane by blending objects with the sky.")
+            NumberField(
+                title: "Sky Blending Start", value: $model.skyBlendingStart, range: 0...1, step: 0.005, decimals: 3
+            )
+            .disabled(!model.skyBlending)
+            .help("The fraction of the maximum distance at which blending with the sky starts.")
+        }
+        .formStyle(.grouped)
+    }
+
+    private var terrain: some View {
+        Form {
+            Toggle("Distant Land", isOn: $model.distantLand)
+                .help(
+                    "If true, use paging and LOD algorithms to display the entire terrain. If false, only display terrain of the loaded cells."
+                )
+            Toggle("Active Grid Object Paging", isOn: $model.activeGridObjectPaging)
+                .disabled(!model.distantLand)
+                .help("Use object paging for active cells grid.")
+            NumberField(
+                title: "Viewing Distance", value: $model.viewingDistanceCells, range: 0.25...99.99, step: 0.125,
+                decimals: 3, suffix: "cells")
+            NumberField(
+                title: "Object Paging Min Size", value: $model.objectPagingMinSize, range: 0...0.25, step: 0.005,
+                decimals: 3
+            )
+            .disabled(!model.distantLand)
+            .help(
+                "Controls how large an object must be to be visible in the scene. The object’s size is divided by its distance to the camera and the result of the division is compared with this value. The smaller this value is, the more objects you will see in the scene."
+            )
+        }
+        .formStyle(.grouped)
+    }
+
+    private var postProcessing: some View {
+        Form {
+            Toggle("Enable Post Processing", isOn: $model.postProcessing)
+                .help("If this setting is true, post processing will be enabled.")
+            Toggle("Transparent Postpass", isOn: $model.transparentPostpass)
+                .disabled(!model.postProcessing)
+                .help("Re-render transparent objects with forced alpha clipping.")
+            NumberField(
+                title: "Auto Exposure Speed", value: $model.autoExposureSpeed, range: 0.01...10, step: 0.001,
+                decimals: 3
+            )
+            .disabled(!model.postProcessing)
+            .help(
+                "Controls how much eye adaptation can change from frame to frame. Smaller values makes for slower transitions."
+            )
+        }
+        .formStyle(.grouped)
         .padding(8)
     }
 

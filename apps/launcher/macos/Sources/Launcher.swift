@@ -298,6 +298,7 @@ final class Launcher: ObservableObject {
     }
 
     func reloadSettings() -> Bool {
+        guard !dataFiles.isNavMeshRunning else { return false }
         guard setupLauncherSettings(), setupGameSettings() else { return false }
         launcherSettings.setContentList(from: gameSettings)
         guard setupGraphicsSettings() else { return false }

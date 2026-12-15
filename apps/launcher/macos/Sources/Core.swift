@@ -233,3 +233,43 @@ struct EnumSetting {
         nonmutating set { _ = lc_setting_set_enum(category, name, kind, Int32(clamping: newValue)) }
     }
 }
+
+
+#if os(iOS)
+/// Owns the native job until its worker and all progress callbacks have finished.
+final class IOSNavMeshJob: @unchecked Sendable {
+    private let job = omw_ios_navmesh_create()!
+    private let progress: (Core.NavMeshMessage) -> Void
+
+    init(progress: @escaping (Core.NavMeshMessage) -> Void) {
+        self.progress = progress
+    }
+
+    deinit { omw_ios_navmesh_destroy(job) }
+
+    func cancel() {
+        omw_ios_navmesh_cancel(job)
+    }
+
+    func run(removeUnused: Bool, completion: @escaping (Int32, String?) -> Void) {
+        DispatchQueue.global(qos: .utility).async { [self] in
+            let context = Unmanaged.passUnretained(self).toOpaque()
+            let status = omw_ios_navmesh_run(job, removeUnused, context) { context, type, count in
+                guard let context else { return }
+                let owner = Unmanaged<IOSNavMeshJob>.fromOpaque(context).takeUnretainedValue()
+                let value = Int(clamping: count)
+                let message: Core.NavMeshMessage
+                switch type {
+                case LCNavMeshExpectedCells: message = .expectedCells(value)
+                case LCNavMeshProcessedCells: message = .processedCells(value)
+                case LCNavMeshExpectedTiles: message = .expectedTiles(value)
+                default: message = .generatedTiles(value)
+                }
+                DispatchQueue.main.async { owner.progress(message) }
+            }
+            let error = omw_ios_navmesh_error(job).map { String(cString: $0) }
+            DispatchQueue.main.async { completion(status, error) }
+        }
+    }
+}
+#endif

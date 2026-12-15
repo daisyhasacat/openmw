@@ -10,59 +10,65 @@
 
         var body: some View {
             if launcher.isReady {
-                NavigationSplitView {
-                    List(Launcher.Page.allCases, selection: pageSelection) { page in
-                        Label(page.rawValue, systemImage: page.symbol)
-                            .tag(page)
-                    }
-                    .navigationTitle("OpenMW")
-                } detail: {
-                    VStack(spacing: 0) {
-                        Group {
-                            switch launcher.page {
-                            case .downloads: DownloadsView()
-                            case .dataFiles:
-                                DataFilesView(model: launcher.dataFiles, content: launcher.dataFiles.content)
-                            case .settings:
-                                SettingsView(model: launcher.settings, dataFiles: launcher.dataFiles)
-                                    .padding()
-                            #if OPENMW_USE_SAVESPACE
-                                case .cloudSaves: CloudSavesView()
-                            #endif
-                            }
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                        Divider()
-
-                        HStack {
-                            Text(launcher.versionText)
-                                .foregroundStyle(.secondary)
-                                .font(.footnote)
-                            Spacer()
-                            Button("Help") { launcher.help() }
-                            if GCController.controllers().contains(where: { $0.extendedGamepad != nil }) {
-                                Label("Start", systemImage: "line.3.horizontal.circle")
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                                    .help("Press the controller's Menu button to launch")
-                            }
-                            Button("Launch OpenMW") { launcher.play() }
-                                .buttonStyle(.borderedProminent)
-                                .keyboardShortcut(.defaultAction)
-                        }
-                        .padding(12)
-                    }
-                    .navigationTitle(launcher.page.rawValue)
-                    .navigationBarTitleDisplayMode(.inline)
-                }
+                IOSLauncherPages(launcher: launcher, dataFiles: launcher.dataFiles)
             } else {
                 ProgressView()
             }
         }
+    }
 
-        private var pageSelection: Binding<Launcher.Page?> {
-            Binding(get: { launcher.page }, set: { if let page = $0 { launcher.page = page } })
+    private struct IOSLauncherPages: View {
+        @ObservedObject var launcher: Launcher
+        @ObservedObject var dataFiles: DataFilesModel
+
+        var body: some View {
+            NavigationStack {
+                pageContent
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(uiColor: .systemGroupedBackground))
+                    .navigationTitle(launcher.page.rawValue)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Menu {
+                                Picker("OpenMW", selection: $launcher.page) {
+                                    ForEach(Launcher.Page.allCases) { page in
+                                        Label(page.rawValue, systemImage: page.symbol).tag(page)
+                                    }
+                                }
+                                Button("Help", systemImage: "questionmark.circle") { launcher.help() }
+                            } label: {
+                                Label("Launcher Pages", systemImage: "line.3.horizontal")
+                            }
+                            .accessibilityLabel("Launcher Pages")
+                        }
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button { launcher.play() } label: {
+                                Label("Play", systemImage: "play.fill")
+                            }
+                            .accessibilityLabel("Launch OpenMW")
+                            .buttonStyle(.borderedProminent)
+                            .keyboardShortcut(.defaultAction)
+                            .disabled(dataFiles.isNavMeshRunning)
+                        }
+                    }
+            }
+        }
+
+        @ViewBuilder
+        private var pageContent: some View {
+            switch launcher.page {
+            case .downloads:
+                DownloadsView().allowsHitTesting(!dataFiles.isNavMeshRunning)
+            case .dataFiles:
+                DataFilesView(model: dataFiles, content: dataFiles.content)
+            case .settings:
+                SettingsView(model: launcher.settings, dataFiles: dataFiles)
+            #if OPENMW_USE_SAVESPACE
+            case .cloudSaves:
+                CloudSavesView()
+            #endif
+            }
         }
     }
 
@@ -128,7 +134,8 @@
         IOSLauncher.backgroundObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
         ) { _ in
-            guard let launcher = IOSLauncher.current, launcher.isReady else { return }
+            guard let launcher = IOSLauncher.current, launcher.isReady, !launcher.dataFiles.isNavMeshRunning
+            else { return }
             _ = launcher.writeSettings()
         }
         // Without game data, start where it can be downloaded.

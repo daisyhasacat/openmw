@@ -385,14 +385,17 @@ namespace NavMeshTool
         return result;
     }
 
-    WorldspaceData gatherWorldspaceData(const DetourNavigator::Settings& settings, ESM::ReadersCache& readers,
-        const VFS::Manager& vfs, Resource::BulletShapeManager& bulletShapeManager, const EsmLoader::EsmData& esmData,
-        bool writeBinaryLog, ESM::RefId worldspace, std::span<const std::size_t> cells)
+    std::optional<WorldspaceData> gatherWorldspaceData(const DetourNavigator::Settings& settings,
+        ESM::ReadersCache& readers, const VFS::Manager& vfs, Resource::BulletShapeManager& bulletShapeManager,
+        const EsmLoader::EsmData& esmData, bool writeBinaryLog, ESM::RefId worldspace,
+        std::span<const std::size_t> cells, const ProgressCallback& progress, std::stop_token stop)
     {
         Log(Debug::Info) << "Processing " << cells.size() << " cells from worldspace " << worldspace << "...";
 
         if (writeBinaryLog)
             serializeToStderr(ExpectedCells{ static_cast<std::uint64_t>(cells.size()) });
+        if (progress)
+            progress(MessageType::ExpectedCells, cells.size());
 
         WorldspaceData data(worldspace, settings.mRecast);
         TileCachedRecastMeshManager& manager = data.mTilesData->mTileCachedRecastMeshManager;
@@ -406,6 +409,8 @@ namespace NavMeshTool
 
         for (std::size_t i = 0; i < cells.size(); ++i)
         {
+            if (stop.stop_requested())
+                return std::nullopt;
             const ESM::Cell& cell = esmData.mCells[cells[i]];
             const bool exterior = cell.isExterior();
 
@@ -476,6 +481,8 @@ namespace NavMeshTool
 
             if (writeBinaryLog)
                 serializeToStderr(ProcessedCells{ static_cast<std::uint64_t>(i + 1) });
+            if (progress && ((i + 1) % 16 == 0 || i + 1 == cells.size()))
+                progress(MessageType::ProcessedCells, i + 1);
 
             Log(Debug::Info) << "Processed " << (exterior ? "exterior" : "interior") << " cell (" << (i + 1) << "/"
                              << cells.size() << ") " << cell.getDescription() << " with "

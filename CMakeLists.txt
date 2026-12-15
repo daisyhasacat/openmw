@@ -804,7 +804,7 @@ if (BUILD_BENCHMARKS)
     add_subdirectory(apps/benchmarks)
 endif()
 
-if (BUILD_NAVMESHTOOL)
+if (BUILD_NAVMESHTOOL OR (OPENMW_IOS AND BUILD_OPENMW))
     add_subdirectory(apps/navmeshtool)
     if (APPLE AND NOT OPENMW_IOS AND TARGET openmw-launcher)
         add_dependencies(openmw-launcher openmw-navmeshtool)

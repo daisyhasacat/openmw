@@ -24,6 +24,15 @@ extern "C"
     /// once the launcher has written the settings and the game should start.
     void* omw_ios_launcher_create(void (*play)(void));
 
+    typedef struct LCNavMeshJob LCNavMeshJob;
+    LCNavMeshJob* omw_ios_navmesh_create(void);
+    void omw_ios_navmesh_cancel(LCNavMeshJob* job);
+    void omw_ios_navmesh_destroy(LCNavMeshJob* job);
+    /// Runs on a worker thread and returns 0 on success, 2 when storage is full, or 1 on cancellation or error.
+    int omw_ios_navmesh_run(LCNavMeshJob* job, bool removeUnused, void* context, LCNavMeshCallback callback);
+    /// The job owns the returned message. Read it after the worker returns and before destroying the job.
+    const char* omw_ios_navmesh_error(const LCNavMeshJob* job);
+
 #ifdef __cplusplus
 }
 #endif

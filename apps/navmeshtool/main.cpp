@@ -1,6 +1,10 @@
 #include "navmesh.hpp"
 #include "worldspacedata.hpp"
 
+#ifdef OPENMW_NAVMESHTOOL_EMBEDDED
+#include "../openmw/ios/launcherbridge.h"
+#endif
+
 #include <components/debug/debugging.hpp>
 #include <components/debug/debuglog.hpp>
 #include <components/detournavigator/agentbounds.hpp>
@@ -148,9 +152,11 @@ namespace NavMeshTool
             }
         }
 
-        int runNavMeshTool(int argc, char* argv[])
+        int runNavMeshTool(
+            int argc, char* argv[], bool embedded, const ProgressCallback& progress = {}, std::stop_token stop = {})
         {
-            Platform::init();
+            if (!embedded)
+                Platform::init();
 
             bpo::options_description desc = makeOptionsDescription();
 
@@ -170,7 +176,8 @@ namespace NavMeshTool
             config.processPaths(variables, std::filesystem::current_path());
             config.readConfiguration(variables, desc);
 
-            Debug::setupLogging(config.getLogPath(), applicationName);
+            if (!embedded)
+                Debug::setupLogging(config.getLogPath(), applicationName);
 
             const std::string encoding(variables["encoding"].as<std::string>());
             Log(Debug::Info) << ToUTF8::encodingUsingMessage(encoding);
@@ -192,7 +199,9 @@ namespace NavMeshTool
             StringsVector contentFiles{ "builtin.omwscripts" };
             const auto& configContentFiles = variables["content"].as<StringsVector>();
             contentFiles.insert(contentFiles.end(), configContentFiles.begin(), configContentFiles.end());
-            const std::size_t threadsNumber = variables["threads"].as<std::size_t>();
+            const std::size_t configuredThreads = variables["threads"].as<std::size_t>();
+            const std::size_t threadsNumber
+                = embedded ? std::min(configuredThreads, std::size_t{ 2 }) : configuredThreads;
 
             if (threadsNumber < 1)
             {
@@ -202,7 +211,7 @@ namespace NavMeshTool
 
             const bool processInteriorCells = variables["process-interior-cells"].as<bool>();
             const bool removeUnusedTiles = variables["remove-unused-tiles"].as<bool>();
-            const bool writeBinaryLog = variables["write-binary-log"].as<bool>();
+            const bool writeBinaryLog = !embedded && variables["write-binary-log"].as<bool>();
             const bool collectStats = variables["collect-stats"].as<bool>();
 
             const std::regex worldspaceFilter(variables["worldspace-filter"].as<std::string>());
@@ -212,11 +221,13 @@ namespace NavMeshTool
                 _setmode(_fileno(stderr), _O_BINARY);
 #endif
 
-            Fallback::Map::init(variables["fallback"].as<Fallback::FallbackMap>().mMap);
+            if (!embedded)
+            {
+                Fallback::Map::init(variables["fallback"].as<Fallback::FallbackMap>().mMap);
+                Settings::Manager::load(config);
+            }
 
             VFS::Manager vfs;
-
-            Settings::Manager::load(config);
 
             VFS::registerArchives(&vfs, fileCollections, archives, true, Settings::general().mIgnoredDataNames,
                 &encoder.getStatelessEncoder());
@@ -231,6 +242,9 @@ namespace NavMeshTool
             Log(Debug::Info) << "Using navmeshdb at " << dbPath;
 
             DetourNavigator::NavMeshDb db = openNavMeshDb(dbPath, maxDbFileSize);
+
+            if (stop.stop_requested())
+                return 1;
 
             ESM::ReadersCache readers;
             EsmLoader::Query query;
@@ -279,17 +293,22 @@ namespace NavMeshTool
                     .mRemoveUnusedTiles = removeUnusedTiles,
                     .mWriteBinaryLog = writeBinaryLog,
                     .mCollectStats = collectStats,
+                    .mProgress = progress,
                 };
 
                 NavMeshTilesGenerator generator(
                     agentBounds, navigatorSettings, generateAllNavMeshTilesOptions, db, workQueue);
 
+                const std::stop_callback cancel(stop, [&generator] { generator.cancel(); });
+
                 for (const auto& [worldspace, cells] : worldspaceCells)
                 {
-                    WorldspaceData worldspaceData = gatherWorldspaceData(navigatorSettings, readers, vfs,
-                        bulletShapeManager, esmData, writeBinaryLog, worldspace, cells);
+                    auto worldspaceData = gatherWorldspaceData(navigatorSettings, readers, vfs, bulletShapeManager,
+                        esmData, writeBinaryLog, worldspace, cells, progress, stop);
+                    if (!worldspaceData)
+                        break;
 
-                    const Status worldspaceStatus = generator.addWorldspace(std::move(worldspaceData));
+                    const Status worldspaceStatus = generator.addWorldspace(std::move(*worldspaceData));
 
                     ++count;
 
@@ -343,16 +362,85 @@ namespace NavMeshTool
                     break;
             }
 
+            if (embedded && status == Status::NotEnoughSpace)
+                return 2;
             return status == Status::Ok ? 0 : 1;
         }
     }
 }
 
+#ifdef OPENMW_NAVMESHTOOL_EMBEDDED
+struct LCNavMeshJob
+{
+    std::stop_source mStop;
+    std::string mError;
+};
+
+LCNavMeshJob* omw_ios_navmesh_create()
+{
+    return new LCNavMeshJob;
+}
+
+void omw_ios_navmesh_cancel(LCNavMeshJob* job)
+{
+    job->mStop.request_stop();
+}
+
+void omw_ios_navmesh_destroy(LCNavMeshJob* job)
+{
+    delete job;
+}
+
+const char* omw_ios_navmesh_error(const LCNavMeshJob* job)
+{
+    return job->mError.empty() ? nullptr : job->mError.c_str();
+}
+
+int omw_ios_navmesh_run(LCNavMeshJob* job, bool removeUnused, void* context, LCNavMeshCallback callback)
+{
+    char name[] = "openmw-navmeshtool";
+    char remove[] = "--remove-unused-tiles";
+    char* args[] = { name, remove, nullptr };
+    try
+    {
+        return NavMeshTool::runNavMeshTool(
+            removeUnused ? 2 : 1, args, true,
+            [context, callback](NavMeshTool::MessageType type, std::uint64_t count) {
+                switch (type)
+                {
+                    case NavMeshTool::MessageType::ExpectedCells:
+                        callback(context, LCNavMeshExpectedCells, count);
+                        break;
+                    case NavMeshTool::MessageType::ProcessedCells:
+                        callback(context, LCNavMeshProcessedCells, count);
+                        break;
+                    case NavMeshTool::MessageType::ExpectedTiles:
+                        callback(context, LCNavMeshExpectedTiles, count);
+                        break;
+                    case NavMeshTool::MessageType::GeneratedTiles:
+                        callback(context, LCNavMeshGeneratedTiles, count);
+                        break;
+                }
+            },
+            job->mStop.get_token());
+    }
+    catch (const std::exception& e)
+    {
+        job->mError = e.what();
+        Log(Debug::Error) << "Navigation mesh cache update failed: " << job->mError;
+        return 1;
+    }
+}
+
+#else
 #ifdef ANDROID
 extern "C" int SDL_main(int argc, char* argv[])
 #else
 int main(int argc, char* argv[])
 #endif
 {
-    return Debug::wrapApplication(NavMeshTool::runNavMeshTool, argc, argv, NavMeshTool::applicationName);
+    return Debug::wrapApplication(
+        [](int count, char** args) { return NavMeshTool::runNavMeshTool(count, args, false); }, argc, argv,
+        NavMeshTool::applicationName);
 }
+#endif

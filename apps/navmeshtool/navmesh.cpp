@@ -421,6 +421,7 @@ namespace NavMeshTool
     public:
         explicit NavMeshTileConsumer(NavMeshDb& db, const GenerateAllNavMeshTilesOptions& options)
             : mWriteBinaryLog(options.mWriteBinaryLog)
+            , mProgressCallback(options.mProgress)
             , mWriter(db, options, *this, mStatus)
         {
         }
@@ -437,6 +438,8 @@ namespace NavMeshTool
             const std::size_t expected = mExpected += tiles;
             if (mWriteBinaryLog)
                 serializeToStderr(ExpectedTiles{ static_cast<std::uint64_t>(expected) });
+            if (mProgressCallback)
+                mProgressCallback(MessageType::ExpectedTiles, expected);
         }
 
         std::int64_t resolveMeshSource(const MeshSource& source) override { return mWriter.resolveMeshSource(source); }
@@ -531,6 +534,7 @@ namespace NavMeshTool
         std::atomic_size_t mExpected{ 0 };
         std::atomic_size_t mProvided{ 0 };
         const bool mWriteBinaryLog;
+        const ProgressCallback mProgressCallback;
         std::mutex mProgressMutex;
         std::unordered_map<ESM::RefId, WorldspaceProgress> mProgress;
         Misc::ProgressReporter<LogGeneratedTiles> mReporter;
@@ -563,6 +567,8 @@ namespace NavMeshTool
             }
             if (mWriteBinaryLog)
                 logGeneratedTilesMessage(provided);
+            if (mProgressCallback && provided % 64 == 0)
+                mProgressCallback(MessageType::GeneratedTiles, provided);
         }
     };
 
@@ -608,6 +614,11 @@ namespace NavMeshTool
                 recastMeshProvider, mAgentBounds, mSettings, mOptions.mCollectStats, mConsumer));
 
         return mConsumer->getStatus();
+    }
+
+    void NavMeshTilesGenerator::cancel()
+    {
+        mConsumer->cancel("Cancelled by user");
     }
 
     GenerateTilesResult NavMeshTilesGenerator::finish()

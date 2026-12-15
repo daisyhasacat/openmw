@@ -65,8 +65,10 @@ final class DataFilesModel: ObservableObject {
     @Published private(set) var isNavMeshRunning = false
     #if os(macOS)
         private var navMeshTool: Process?
-        private var navMeshCancelled = false
+    #else
+        private var navMeshJob: IOSNavMeshJob?
     #endif
+    private var navMeshCancelled = false
     private var navMeshLogData = Data()
     private var navMeshMessageData = Data()
     private var navMeshProgressEnabled = true
@@ -602,7 +604,6 @@ final class DataFilesModel: ObservableObject {
 
     // Navigation mesh cache
 
-    #if os(macOS)
     func startNavMeshTool() {
         guard !isNavMeshRunning, launcher.writeSettings() else { return }
         guard gameSettings.hasMaster else {
@@ -621,6 +622,18 @@ final class DataFilesModel: ObservableObject {
         navMeshCellsCount = 0
         navMeshExpectedMaxProgress = 0
 
+        #if os(iOS)
+        let job = IOSNavMeshJob { [weak self] message in
+            self?.updateNavMeshProgress([message])
+        }
+        navMeshJob = job
+        isNavMeshRunning = true
+        job.run(removeUnused: navMeshRemoveUnusedTiles) { [weak self] status, error in
+            guard let self else { return }
+            self.navMeshJob = nil
+            self.finishNavMeshUpdate(success: status == 0, full: status == 2, error: error)
+        }
+        #else
         var arguments = ["--write-binary-log"]
         if navMeshRemoveUnusedTiles {
             arguments.append("--remove-unused-tiles")
@@ -661,12 +674,21 @@ final class DataFilesModel: ObservableObject {
                 }
             }
         }
+        #endif
     }
 
     func cancelNavMeshTool() {
+        #if os(iOS)
+        if !navMeshCancelled, let job = navMeshJob {
+            navMeshCancelled = true
+            navMeshStatus = "Cancelling…"
+            job.cancel()
+        }
+        #else
         if !navMeshCancelled, let process = navMeshTool, process.isRunning {
             navMeshCancelled = kill(process.processIdentifier, SIGKILL) == 0
         }
+        #endif
     }
 
     private func readNavMeshOutput(_ data: Data) {
@@ -692,37 +714,41 @@ final class DataFilesModel: ObservableObject {
         navMeshMessageData.append(data)
         guard !navMeshMessageData.isEmpty, navMeshMessageData.count >= minimumSize else { return }
 
-        var cellsCount = navMeshCellsCount
-        var expectedMaxProgress = navMeshExpectedMaxProgress
-        var maxProgress = navMeshMaxProgress
-        var progress = navMeshProgress
         do {
             let (messages, consumed) = try Core.parseNavMeshMessages(navMeshMessageData)
-            for message in messages {
-                switch message {
-                case .expectedCells(let count):
-                    cellsCount = count
-                    maxProgress = count * 100
-                case .processedCells(let count):
-                    progress = max(progress, count)
-                case .expectedTiles(let count):
-                    expectedMaxProgress = cellsCount + count
-                    maxProgress = max(maxProgress, expectedMaxProgress)
-                case .generatedTiles(let count):
-                    var value = cellsCount + count
-                    if expectedMaxProgress > 0 && expectedMaxProgress < maxProgress {
-                        value += Int(
-                            (Double(maxProgress - expectedMaxProgress)
-                                * (Double(value) / Double(expectedMaxProgress))).rounded())
-                    }
-                    progress = max(progress, value)
-                }
-            }
+            updateNavMeshProgress(messages)
             navMeshMessageData.removeFirst(consumed)
         } catch {
             NSLog("Failed to deserialize navmeshtool message: %@", String(describing: error))
             navMeshProgressEnabled = false
             navMeshStatus = "Failed to update progress: \(error)"
+        }
+    }
+
+    private func updateNavMeshProgress(_ messages: [Core.NavMeshMessage]) {
+        var cellsCount = navMeshCellsCount
+        var expectedMaxProgress = navMeshExpectedMaxProgress
+        var maxProgress = navMeshMaxProgress
+        var progress = navMeshProgress
+        for message in messages {
+            switch message {
+            case .expectedCells(let count):
+                cellsCount = count
+                maxProgress = count * 100
+            case .processedCells(let count):
+                progress = max(progress, count)
+            case .expectedTiles(let count):
+                expectedMaxProgress = cellsCount + count
+                maxProgress = max(maxProgress, expectedMaxProgress)
+            case .generatedTiles(let count):
+                var value = cellsCount + count
+                if expectedMaxProgress > 0 && expectedMaxProgress < maxProgress {
+                    value += Int(
+                        (Double(maxProgress - expectedMaxProgress)
+                            * (Double(value) / Double(expectedMaxProgress))).rounded())
+                }
+                progress = max(progress, value)
+            }
         }
         navMeshCellsCount = cellsCount
         navMeshExpectedMaxProgress = expectedMaxProgress
@@ -730,20 +756,31 @@ final class DataFilesModel: ObservableObject {
         navMeshProgress = min(progress, navMeshMaxProgress)
     }
 
+    #if os(macOS)
     private func navMeshToolFinished(_ process: Process) {
         readNavMeshMessages(Data(), minimumSize: 0)
         appendNavMeshLog(String(decoding: navMeshLogData, as: UTF8.self))
         navMeshLogData = Data()
-        if navMeshCancelled {
-            navMeshStatus = "Cache update cancelled."
-        } else if process.terminationReason == .exit && process.terminationStatus == 0 {
+        navMeshTool = nil
+        finishNavMeshUpdate(success: process.terminationReason == .exit && process.terminationStatus == 0)
+    }
+    #endif
+
+    private func finishNavMeshUpdate(success: Bool, full: Bool = false, error: String? = nil) {
+        if success {
             navMeshProgress = navMeshMaxProgress
             navMeshStatus = "Cache updated."
+        } else if full {
+            navMeshStatus = "The cache reached its size limit or the device ran out of storage."
+        } else if navMeshCancelled {
+            navMeshStatus = "Cache update cancelled."
         } else {
+            #if os(iOS)
+            navMeshStatus = error ?? "Cache update failed."
+            #else
             navMeshStatus = "Cache update failed. See the log for details."
+            #endif
         }
-        navMeshTool = nil
         isNavMeshRunning = false
     }
-#endif
 }

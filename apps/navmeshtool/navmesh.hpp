@@ -2,7 +2,10 @@
 #define OPENMW_NAVMESHTOOL_NAVMESH_H
 
 #include <cstddef>
+#include <functional>
 #include <memory>
+
+#include <components/navmeshtool/protocol.hpp>
 
 namespace DetourNavigator
 {
@@ -21,11 +24,14 @@ namespace NavMeshTool
     struct WorldspaceData;
     class NavMeshTileConsumer;
 
+    using ProgressCallback = std::function<void(MessageType, std::uint64_t)>;
+
     struct GenerateAllNavMeshTilesOptions
     {
         bool mRemoveUnusedTiles;
         bool mWriteBinaryLog;
         bool mCollectStats;
+        ProgressCallback mProgress;
     };
 
     enum class Status
@@ -59,6 +65,7 @@ namespace NavMeshTool
 
         Status addWorldspace(WorldspaceData&& data);
 
+        void cancel();
         GenerateTilesResult finish();
 
     private:

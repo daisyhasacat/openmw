@@ -174,25 +174,29 @@ struct DataFilesView: View {
     #else
     private var layout: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                profileMenu
-                Spacer(minLength: 8)
-                Picker("Page", selection: $tab) {
-                    Text("Content Files").tag(0)
-                    Text("Directories").tag(1)
+            VStack(spacing: 10) {
+                HStack {
+                    profileMenu
+                    Spacer()
+                    if tab != 3 {
+                        EditButton()
+                    }
+                }
+                Picker("Data Files Section", selection: $tab) {
+                    Text("Files").tag(0)
+                    Text("Folders").tag(1)
                     Text("Archives").tag(2)
+                    Text("Cache").tag(3)
                 }
                 .pickerStyle(.segmented)
-                .fixedSize()
-                EditButton()
             }
             .padding(.horizontal)
-            .padding(.vertical, 8)
-            Divider()
+            .padding(.vertical, 10)
             Group {
                 switch tab {
                 case 1: DirectoriesTab(model: model)
                 case 2: ArchivesTab(model: model)
+                case 3: IOSNavMeshTab(model: model)
                 default: ContentFilesTab(model: model, content: content)
                 }
             }
@@ -274,30 +278,40 @@ private struct ContentFilesTab: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            HStack {
-                Picker("Game file", selection: gameFile) {
-                    Text("<No game file>").tag(String?.none)
-                    ForEach(content.gameFileNames, id: \.self) { Text($0).tag(String?.some($0)) }
+            #if os(iOS)
+            VStack(spacing: 8) {
+                HStack {
+                    gameFilePicker
+                    Spacer(minLength: 4)
+                    Menu {
+                        languagePicker
+                        refreshButton
+                    } label: {
+                        Label("File Options", systemImage: "ellipsis.circle")
+                            .labelStyle(.iconOnly)
+                    }
                 }
-                .frame(maxWidth: 260)
-                TextField("Search", text: $search)
-                    .textFieldStyle(.roundedBorder)
-                Picker("Language", selection: $model.language) {
-                    ForEach(DataFilesModel.languages, id: \.value) { Text($0.title).tag($0.value) }
-                }
-                .labelsHidden()
-                .frame(maxWidth: 120)
-                .help("Select language used by ESM/ESP content files to allow OpenMW to detect their encoding.")
-                Button {
-                    model.refresh()
-                } label: {
-                    Label("Refresh Data Files", systemImage: "arrow.clockwise")
-                }
-                .labelStyle(.iconOnly)
-                .help("Refresh Data Files")
+                searchField
             }
+            .padding(.horizontal)
+            #else
+            HStack {
+                gameFilePicker.frame(maxWidth: 260)
+                searchField
+                languagePicker.labelsHidden().frame(maxWidth: 120)
+                refreshButton.labelStyle(.iconOnly)
+            }
+            #endif
 
             List(selection: $selection) {
+                #if os(iOS)
+                if content.gameFileNames.isEmpty {
+                    ContentUnavailableView(
+                        "No Game Files", systemImage: "externaldrive",
+                        description: Text("Open Downloads to install a content profile."))
+                    .listRowBackground(Color.clear)
+                }
+                #endif
                 ForEach(visibleFiles) { file in
                     ContentFileRow(file: file, content: content) { model.contentChanged() }
                         .tag(ObjectIdentifier(file))
@@ -323,9 +337,41 @@ private struct ContentFilesTab: View {
                 model.contentChanged()
             }
 
+            #if os(macOS)
             HighlightNote(subject: "content files")
+            #endif
         }
         .tabPadding()
+    }
+
+    private var gameFilePicker: some View {
+        Picker("Game file", selection: gameFile) {
+            Text("No game file").tag(String?.none)
+            ForEach(content.gameFileNames, id: \.self) { Text($0).tag(String?.some($0)) }
+        }
+        #if os(iOS)
+        .labelsHidden()
+        .lineLimit(1)
+        #endif
+    }
+
+    private var searchField: some View {
+        TextField("Search", text: $search)
+            .textFieldStyle(.roundedBorder)
+    }
+
+    private var languagePicker: some View {
+        Picker("Language", selection: $model.language) {
+            ForEach(DataFilesModel.languages, id: \.value) { Text($0.title).tag($0.value) }
+        }
+        .help("Select language used by ESM/ESP content files to allow OpenMW to detect their encoding.")
+    }
+
+    private var refreshButton: some View {
+        Button("Refresh Data Files", systemImage: "arrow.clockwise") {
+            model.refresh()
+        }
+        .help("Refresh Data Files")
     }
 
     private var gameFile: Binding<String?> {
@@ -639,6 +685,52 @@ private struct NavMeshTab: View {
                 .border(Color(nsColor: .separatorColor))
         }
         .padding(8)
+    }
+}
+#endif
+
+
+#if os(iOS)
+private struct IOSNavMeshTab: View {
+    @ObservedObject var model: DataFilesModel
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Remove Unused Tiles", isOn: $model.navMeshRemoveUnusedTiles)
+                LabeledContent("Cache Size Limit") {
+                    HStack(spacing: 6) {
+                        TextField("MiB", value: $model.navMeshMaxSizeMiB, format: .number)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .accessibilityLabel("Cache size limit in MiB")
+                        Text("MiB").foregroundStyle(.secondary)
+                    }
+                }
+            } header: {
+                Text("Navigation Mesh Cache")
+            } footer: {
+                Text("Precompute navigation meshes for the selected content to speed up cell loading.")
+            }
+            .disabled(model.isNavMeshRunning)
+
+            Section {
+                if model.isNavMeshRunning {
+                    if model.navMeshMaxProgress > 1 {
+                        ProgressView(value: Double(model.navMeshProgress), total: Double(model.navMeshMaxProgress))
+                            .accessibilityLabel("Cache update progress")
+                    } else {
+                        ProgressView("Preparing cache…")
+                    }
+                    Button("Cancel Update", role: .cancel) { model.cancelNavMeshTool() }
+                } else {
+                    Button("Update Cache", systemImage: "arrow.clockwise") { model.startNavMeshTool() }
+                }
+                if let status = model.navMeshStatus {
+                    Text(status).foregroundStyle(.secondary)
+                }
+            }
+        }
     }
 }
 #endif

@@ -12,9 +12,13 @@
 #include <BulletCollision/Gimpact/btBoxCollision.h>
 #include <LinearMath/btVector3.h>
 
+#include "navmesh.hpp"
+
 #include <memory>
+#include <optional>
 #include <regex>
 #include <span>
+#include <stop_token>
 #include <vector>
 
 namespace ESM
@@ -100,9 +104,10 @@ namespace NavMeshTool
     std::unordered_map<ESM::RefId, std::vector<std::size_t>> collectWorldspaceCells(
         const EsmLoader::EsmData& esmData, bool processInteriorCells, const std::regex& worldspaceFilter);
 
-    WorldspaceData gatherWorldspaceData(const DetourNavigator::Settings& settings, ESM::ReadersCache& readers,
-        const VFS::Manager& vfs, Resource::BulletShapeManager& bulletShapeManager, const EsmLoader::EsmData& esmData,
-        bool writeBinaryLog, ESM::RefId worldspace, std::span<const std::size_t> cells);
+    std::optional<WorldspaceData> gatherWorldspaceData(const DetourNavigator::Settings& settings,
+        ESM::ReadersCache& readers, const VFS::Manager& vfs, Resource::BulletShapeManager& bulletShapeManager,
+        const EsmLoader::EsmData& esmData, bool writeBinaryLog, ESM::RefId worldspace,
+        std::span<const std::size_t> cells, const ProgressCallback& progress, std::stop_token stop);
 }
 
 #endif
