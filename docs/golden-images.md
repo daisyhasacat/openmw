@@ -55,7 +55,8 @@ more, but a check passing does not prove that nothing changed: look at the `comp
 differences when a change should not affect them.
 
 Some views have a `noise_percent` because parts of them keep changing while the game is paused: flickering lights,
-and a spot in the Vivec water reflection. Those views settle once frames differ by no more than that share, and the
+and a spot in the Vivec water reflection. Others have animated textures, such as the ghost fence and rain ripples,
+which are drawn as they are at the moment the game pauses. Those views settle once frames differ by no more than that share, and the
 same share may differ from the reference. These allowances hide real changes in a few hundred pixels of those views;
 remove them once paused frames are stable.
 

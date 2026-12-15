@@ -111,7 +111,8 @@
     ],
     "yaw": 0.0,
     "pitch": 0.05
-   }
+   },
+   "noise_percent": 0.6
   },
   {
    "name": "aldruhn_ashstorm",
@@ -147,7 +148,8 @@
      -73728,
      300
     ]
-   }
+   },
+   "noise_percent": 0.4
   },
   {
    "name": "sadrith_mora_dusk",
@@ -279,5 +281,5 @@
    ]
   }
  ],
- "noise_note": "noise_percent: share of pixels that may change between frames and runs. Flickering lights and some reflections keep changing while the game is paused; remove these once that is fixed."
+ "noise_note": "noise_percent: share of pixels that may change between frames and runs. Flickering lights and some reflections keep changing while the game is paused, and animated textures such as the ghost fence and rain ripples depend on when the game pauses; remove these allowances once paused frames are repeatable."
 }
