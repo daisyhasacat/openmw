@@ -30,7 +30,11 @@ namespace SceneUtil
     void RigGeometry::setSourceGeometry(osg::ref_ptr<osg::Geometry> sourceGeometry)
     {
         for (unsigned int i = 0; i < 2; ++i)
+        {
             mGeometry[i] = nullptr;
+            mGpuSkinning[i] = nullptr;
+            mCpuSkinned[i] = true;
+        }
 
         mSourceGeometry = sourceGeometry;
 
@@ -134,32 +138,93 @@ namespace SceneUtil
         return true;
     }
 
-    void RigGeometry::cull(osg::NodeVisitor* nv)
+    namespace
     {
-        if (!mSkeleton)
+        bool sGpuSkinning = false;
+    }
+
+    void RigGeometry::setGpuSkinning(bool enabled)
+    {
+        sGpuSkinning = enabled;
+    }
+
+    const RigGeometry::GpuSkinning* RigGeometry::getGpuSkinning(const osg::Geometry& geometry)
+    {
+        if (!sGpuSkinning)
+            return nullptr;
+        return dynamic_cast<const GpuSkinning*>(geometry.getUserData());
+    }
+
+    bool RigGeometry::prepareGpuSkinning()
+    {
+        if (!sGpuSkinning || !mData)
+            return false;
+
+        InfluenceData& data = *mData;
+        std::call_once(data.mGpuOnce, [&data] {
+            osg::ref_ptr<osg::Vec4usArray> indices = new osg::Vec4usArray;
+            indices->assign(data.mNumVertices, osg::Vec4us(0xffff, 0, 0, 0));
+            osg::ref_ptr<osg::Vec4Array> weights = new osg::Vec4Array(static_cast<unsigned>(data.mNumVertices));
+            for (const auto& [influences, vertices] : data.mInfluences)
+            {
+                if (influences.size() > 4)
+                    return;
+                osg::Vec4us vertexIndices(0, 0, 0, 0);
+                osg::Vec4f vertexWeights(0, 0, 0, 0);
+                for (std::size_t i = 0; i < influences.size(); ++i)
+                {
+                    // Palette entry 0 is the transform.
+                    if (influences[i].first >= 0xfffe)
+                        return;
+                    vertexIndices[i] = static_cast<unsigned short>(influences[i].first + 1);
+                    vertexWeights[i] = influences[i].second;
+                }
+                for (unsigned short vertex : vertices)
+                {
+                    if (vertex >= data.mNumVertices)
+                        return;
+                    (*indices)[vertex] = vertexIndices;
+                    (*weights)[vertex] = vertexWeights;
+                }
+            }
+            data.mGpuBoneIndices = indices;
+            data.mGpuBoneWeights = weights;
+        });
+        if (!data.mGpuBoneIndices || mSourceGeometry->getVertexArray() == nullptr
+            || mSourceGeometry->getVertexArray()->getNumElements() != data.mNumVertices)
+            return false;
+
+        for (unsigned int i = 0; i < 2; ++i)
         {
-            Log(Debug::Error)
-                << "Error: RigGeometry rendering with no skeleton, should have been initialized by UpdateVisitor";
-            // try to recover anyway, though rendering is likely to be incorrect.
-            if (!initFromParentSkeleton(nv))
-                return;
+            if (mGpuSkinning[i])
+                continue;
+            mGpuSkinning[i] = new GpuSkinning;
+            mGpuSkinning[i]->mPositions = mSourceGeometry->getVertexArray();
+            mGpuSkinning[i]->mNormals = mSourceGeometry->getNormalArray();
+            mGpuSkinning[i]->mTangents = mSourceTangents;
+            mGpuSkinning[i]->mBoneIndices = data.mGpuBoneIndices;
+            mGpuSkinning[i]->mBoneWeights = data.mGpuBoneWeights;
+            mGeometry[i]->setUserData(mGpuSkinning[i]);
         }
+        return true;
+    }
 
-        unsigned int traversalNumber = nv->getTraversalNumber();
-        if (mLastFrameNumber == traversalNumber || (mLastFrameNumber != 0 && !mSkeleton->getActive()))
-        {
-            osg::Geometry& geom = *getGeometry(mLastFrameNumber);
-            nv->pushOntoNodePath(&geom);
-            nv->apply(geom);
-            nv->popFromNodePath();
-            return;
-        }
-        mLastFrameNumber = traversalNumber;
-        osg::Geometry& geom = *getGeometry(mLastFrameNumber);
+    void RigGeometry::computePalette(std::vector<osg::Matrixf>& palette) const
+    {
+        palette.resize(mNodes.size() + 1);
+        if (mSkinToSkelMatrix)
+            palette[0] = (*mSkinToSkelMatrix) * mData->mTransform;
+        else
+            palette[0] = mData->mTransform;
 
-        mSkeleton->updateBoneMatrices(traversalNumber);
+        const osg::Matrixf zero(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        for (std::size_t i = 0; i < mNodes.size(); ++i)
+            palette[i + 1] = mNodes[i] != nullptr ? mData->mBones[i].mInvBindMatrix * mNodes[i]->mMatrixInSkeletonSpace
+                                                  : zero;
+    }
 
-        // skinning
+    void RigGeometry::skinOnCpu(osg::Geometry& geom, const std::vector<osg::Matrixf>& palette) const
+    {
         const osg::Vec3Array* positionSrc = static_cast<osg::Vec3Array*>(mSourceGeometry->getVertexArray());
         const osg::Vec3Array* normalSrc = static_cast<osg::Vec3Array*>(mSourceGeometry->getNormalArray());
         const osg::Vec4Array* tangentSrc = mSourceTangents;
@@ -168,22 +233,7 @@ namespace SceneUtil
         osg::Vec3Array* normalDst = static_cast<osg::Vec3Array*>(geom.getNormalArray());
         osg::Vec4Array* tangentDst = static_cast<osg::Vec4Array*>(geom.getTexCoordArray(7));
 
-        std::vector<osg::Matrixf> boneMatrices(mNodes.size());
-        std::vector<Bone*>::const_iterator bone = mNodes.begin();
-        std::vector<BoneInfo>::const_iterator boneInfo = mData->mBones.begin();
-        for (osg::Matrixf& boneMat : boneMatrices)
-        {
-            if (*bone != nullptr)
-                boneMat = boneInfo->mInvBindMatrix * (*bone)->mMatrixInSkeletonSpace;
-            ++bone;
-            ++boneInfo;
-        }
-
-        osg::Matrixf transform;
-        if (mSkinToSkelMatrix)
-            transform = (*mSkinToSkelMatrix) * mData->mTransform;
-        else
-            transform = mData->mTransform;
+        const osg::Matrixf& transform = palette[0];
 
         for (const auto& [influences, vertices] : mData->mInfluences)
         {
@@ -193,7 +243,7 @@ namespace SceneUtil
             {
                 if (mNodes[index] == nullptr)
                     continue;
-                const float* boneMatPtr = boneMatrices[index].ptr();
+                const float* boneMatPtr = palette[index + 1].ptr();
                 float* resultMatPtr = resultMat.ptr();
                 for (int i = 0; i < 16; ++i, ++resultMatPtr, ++boneMatPtr)
                     if (i % 4 != 3)
@@ -225,6 +275,45 @@ namespace SceneUtil
             tangentDst->dirty();
 
         geom.osg::Drawable::dirtyGLObjects();
+    }
+
+    void RigGeometry::cull(osg::NodeVisitor* nv)
+    {
+        if (!mSkeleton)
+        {
+            Log(Debug::Error)
+                << "Error: RigGeometry rendering with no skeleton, should have been initialized by UpdateVisitor";
+            // try to recover anyway, though rendering is likely to be incorrect.
+            if (!initFromParentSkeleton(nv))
+                return;
+        }
+
+        unsigned int traversalNumber = nv->getTraversalNumber();
+        if (mLastFrameNumber == traversalNumber || (mLastFrameNumber != 0 && !mSkeleton->getActive()))
+        {
+            osg::Geometry& geom = *getGeometry(mLastFrameNumber);
+            nv->pushOntoNodePath(&geom);
+            nv->apply(geom);
+            nv->popFromNodePath();
+            return;
+        }
+        mLastFrameNumber = traversalNumber;
+        osg::Geometry& geom = *getGeometry(mLastFrameNumber);
+
+        mSkeleton->updateBoneMatrices(traversalNumber);
+
+        const unsigned int buffer = mLastFrameNumber % 2;
+        if (prepareGpuSkinning())
+        {
+            computePalette(mGpuSkinning[buffer]->mPalette);
+            mCpuSkinned[buffer] = false;
+        }
+        else
+        {
+            std::vector<osg::Matrixf> palette;
+            computePalette(palette);
+            skinOnCpu(geom, palette);
+        }
 
         nv->pushOntoNodePath(&geom);
         nv->apply(geom);
@@ -335,6 +424,7 @@ namespace SceneUtil
         if (!mData)
             mData = std::make_shared<InfluenceData>();
 
+        mData->mNumVertices = influences.size();
         std::map<BoneWeights, VertexList> influencesToVertices;
         for (size_t i = 0; i < influences.size(); i++)
             influencesToVertices[influences[i]].emplace_back(static_cast<VertexList::value_type>(i));
@@ -388,7 +478,15 @@ namespace SceneUtil
 
     void RigGeometry::accept(osg::PrimitiveFunctor& func) const
     {
-        getGeometry(mLastFrameNumber)->accept(func);
+        osg::Geometry* geom = getGeometry(mLastFrameNumber);
+        // With GPU skinning, the vertices are only skinned here, for intersection tests and the like.
+        const unsigned int buffer = mLastFrameNumber % 2;
+        if (!mCpuSkinned[buffer] && mGpuSkinning[buffer])
+        {
+            skinOnCpu(*geom, mGpuSkinning[buffer]->mPalette);
+            mCpuSkinned[buffer] = true;
+        }
+        geom->accept(func);
     }
 
     osg::Geometry* RigGeometry::getGeometry(unsigned int frame) const

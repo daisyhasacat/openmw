@@ -37,6 +37,8 @@ enum MetalFunctionConstant
     MetalFunctionConstantPrepareNormals = 8,
     // bool: the world fragment function also writes view-space normals to color attachment 1, for post-processing
     MetalFunctionConstantNormalsOutput = 9,
+    // bool: the vertex function skins the vertices with the bone palette at MetalSkinningBuffer
+    MetalFunctionConstantSkinned = 10,
 };
 
 enum
@@ -98,6 +100,9 @@ enum MetalMaterialBuffer
     MetalMaterialBufferMaterial = 5,
     // ShadowUniforms for the fragment function
     MetalShadowBuffer = 6,
+    // The bone palette for skinned vertex functions, float4x4s: [0] the transform applied after blending the bones,
+    // [1 + i] bone i (see SceneUtil::RigGeometry::GpuSkinning)
+    MetalSkinningBuffer = 7,
 };
 
 struct ShadowUniforms

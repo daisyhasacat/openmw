@@ -20,6 +20,7 @@ constant int sUVChannels [[function_constant(MetalFunctionConstantUVChannels)]];
 constant int sShadowMaps [[function_constant(MetalFunctionConstantShadowMaps)]];
 constant bool sShadows = sShadowMaps > 0;
 constant bool sNormalsOutput [[function_constant(MetalFunctionConstantNormalsOutput)]];
+constant bool sSkinned [[function_constant(MetalFunctionConstantSkinned)]];
 
 constant bool sDark = (sMaps & MetalMapDark) != 0;
 constant bool sDetail = (sMaps & MetalMapDetail) != 0;
@@ -52,7 +53,48 @@ struct WorldVertexIn
     float2 texCoord3 [[attribute(6), function_constant(sTexCoord3)]];
     // xyz: object-space tangent, w: bitangent sign, as osgUtil::TangentSpaceGenerator writes them
     float4 tangent [[attribute(7), function_constant(sNormal)]];
+    // Skinning: palette indices and weights; see skin()
+    ushort4 boneIndices [[attribute(8), function_constant(sSkinned)]];
+    float4 boneWeights [[attribute(9), function_constant(sSkinned)]];
 };
+
+// Skins a vertex as SceneUtil::RigGeometry does on the CPU: the bones' weighted sum, then the transform at palette[0].
+// A vertex without influences keeps its position.
+static void skin(thread float3& position, thread float3* normal, thread float3* tangent, ushort4 indices,
+    float4 weights, constant float4x4* palette)
+{
+    if (indices.x == 0xffff)
+        return;
+    float3 skinnedPosition = 0.0;
+    float3 skinnedNormal = 0.0;
+    float3 skinnedTangent = 0.0;
+    for (int i = 0; i < 4; ++i)
+    {
+        const float weight = weights[i];
+        if (weight == 0.0)
+            continue;
+        const float4x4 bone = palette[indices[i]];
+        skinnedPosition += weight * (bone * float4(position, 1.0)).xyz;
+        if (normal)
+            skinnedNormal += weight * (bone * float4(*normal, 0.0)).xyz;
+        if (tangent)
+            skinnedTangent += weight * (bone * float4(*tangent, 0.0)).xyz;
+    }
+    const float4x4 transform = palette[0];
+    position = (transform * float4(skinnedPosition, 1.0)).xyz;
+    if (normal)
+        *normal = (transform * float4(skinnedNormal, 0.0)).xyz;
+    if (tangent)
+        *tangent = (transform * float4(skinnedTangent, 0.0)).xyz;
+}
+
+static void skin(thread WorldVertexIn& in, constant float4x4* palette)
+{
+    float3 tangent = sNormal ? in.tangent.xyz : float3(0.0);
+    skin(in.position, &in.normal, sNormal ? &tangent : nullptr, in.boneIndices, in.boneWeights, palette);
+    if (sNormal)
+        in.tangent.xyz = tangent;
+}
 
 // Shared by WorldVertexOut and WorldPointVertexOut
 #define WORLD_VERTEX_OUT_MEMBERS                                                                                       \
@@ -165,8 +207,11 @@ static WorldVertexOut transformVertex(WorldVertexIn in, constant DrawUniforms& u
         out.glossUV = mapCoord(in, maps, MetalMapSlotGloss);
 
 vertex WorldVertexOut worldVertex(WorldVertexIn in [[stage_in]], constant DrawUniforms& u [[buffer(0)]],
-    constant MapUniforms& maps [[buffer(MetalMaterialBufferMaps), function_constant(sMapCoords)]])
+    constant MapUniforms& maps [[buffer(MetalMaterialBufferMaps), function_constant(sMapCoords)]],
+    constant float4x4* palette [[buffer(MetalSkinningBuffer), function_constant(sSkinned)]])
 {
+    if (sSkinned)
+        skin(in, palette);
     WorldVertexOut out = transformVertex(in, u);
     if (sMapCoords)
     {
@@ -184,8 +229,11 @@ struct WorldPointVertexOut
 };
 
 vertex WorldPointVertexOut worldPointVertex(WorldVertexIn in [[stage_in]], constant DrawUniforms& u [[buffer(0)]],
-    constant MapUniforms& maps [[buffer(MetalMaterialBufferMaps), function_constant(sMapCoords)]])
+    constant MapUniforms& maps [[buffer(MetalMaterialBufferMaps), function_constant(sMapCoords)]],
+    constant float4x4* palette [[buffer(MetalSkinningBuffer), function_constant(sSkinned)]])
 {
+    if (sSkinned)
+        skin(in, palette);
     const WorldVertexOut vertexOut = transformVertex(in, u);
     WorldPointVertexOut out;
     out.position = vertexOut.position;
@@ -214,6 +262,8 @@ struct ShadowVertexIn
     float3 position [[attribute(0)]];
     float4 color [[attribute(2), function_constant(sAlphaTest)]];
     float2 texCoord [[attribute(3), function_constant(sAlphaTest)]];
+    ushort4 boneIndices [[attribute(8), function_constant(sSkinned)]];
+    float4 boneWeights [[attribute(9), function_constant(sSkinned)]];
 };
 
 #define SHADOW_VERTEX_OUT_MEMBERS \
@@ -232,8 +282,11 @@ struct ShadowPointVertexOut
     float pointSize [[point_size]];
 };
 
-vertex ShadowVertexOut shadowVertex(ShadowVertexIn in [[stage_in]], constant DrawUniforms& u [[buffer(0)]])
+vertex ShadowVertexOut shadowVertex(ShadowVertexIn in [[stage_in]], constant DrawUniforms& u [[buffer(0)]],
+    constant float4x4* palette [[buffer(MetalSkinningBuffer), function_constant(sSkinned)]])
 {
+    if (sSkinned)
+        skin(in.position, nullptr, nullptr, in.boneIndices, in.boneWeights, palette);
     ShadowVertexOut out;
     out.position = u.modelViewProjection * float4(in.position, 1.0);
     if (sAlphaTest)
@@ -244,8 +297,11 @@ vertex ShadowVertexOut shadowVertex(ShadowVertexIn in [[stage_in]], constant Dra
     return out;
 }
 
-vertex ShadowPointVertexOut shadowPointVertex(ShadowVertexIn in [[stage_in]], constant DrawUniforms& u [[buffer(0)]])
+vertex ShadowPointVertexOut shadowPointVertex(ShadowVertexIn in [[stage_in]], constant DrawUniforms& u [[buffer(0)]],
+    constant float4x4* palette [[buffer(MetalSkinningBuffer), function_constant(sSkinned)]])
 {
+    if (sSkinned)
+        skin(in.position, nullptr, nullptr, in.boneIndices, in.boneWeights, palette);
     ShadowPointVertexOut out;
     out.position = u.modelViewProjection * float4(in.position, 1.0);
     if (sAlphaTest)

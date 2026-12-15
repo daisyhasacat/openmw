@@ -5,7 +5,9 @@
 #include <osg/Matrixf>
 
 #include <memory>
+#include <mutex>
 #include <string_view>
+#include <vector>
 
 namespace SceneUtil
 {
@@ -63,6 +65,30 @@ namespace SceneUtil
 
         osg::ref_ptr<osg::Geometry> getSourceGeometry() const;
 
+        /// What a renderer needs to skin a RigGeometry's vertices itself. With GPU skinning on, the geometry the cull
+        /// traversal emits carries this as its user data, and its own vertex, normal and tangent arrays are not
+        /// updated.
+        struct GpuSkinning : osg::Referenced
+        {
+            // The source geometry's arrays; the tangents are texture coordinate set 7, if any.
+            osg::ref_ptr<const osg::Array> mPositions;
+            osg::ref_ptr<const osg::Array> mNormals;
+            osg::ref_ptr<const osg::Array> mTangents;
+            // Per vertex, an osg::Vec4usArray of up to four palette indices, and an osg::Vec4Array of their weights.
+            // A vertex without influences has index 0xffff first and keeps its source position.
+            osg::ref_ptr<const osg::Array> mBoneIndices;
+            osg::ref_ptr<const osg::Array> mBoneWeights;
+            // For the frame the geometry was emitted in: [0] the transform applied after blending the bones, and
+            // [1 + i] bone i's skinning matrix, or zero when the bone is missing. A vertex is
+            // (sum of weight * vertex * palette[index]) * palette[0], with osg's row vector convention.
+            std::vector<osg::Matrixf> mPalette;
+        };
+
+        /// Lets a renderer skin on the GPU, see GpuSkinning. Rigs with more than four influences on a vertex are still
+        /// skinned on the CPU. Off by default.
+        static void setGpuSkinning(bool enabled);
+        static const GpuSkinning* getGpuSkinning(const osg::Geometry& geometry);
+
         void accept(osg::NodeVisitor& nv) override;
         bool supports(const osg::PrimitiveFunctor&) const override { return true; }
         void accept(osg::PrimitiveFunctor&) const override;
@@ -88,6 +114,13 @@ namespace SceneUtil
         osg::ref_ptr<osg::Geometry> mGeometry[2];
         osg::Geometry* getGeometry(unsigned int frame) const;
 
+        osg::ref_ptr<GpuSkinning> mGpuSkinning[2];
+        // Whether mGeometry[i]'s vertices are up to date, when it is skinned on the GPU
+        mutable bool mCpuSkinned[2]{ true, true };
+        bool prepareGpuSkinning();
+        void computePalette(std::vector<osg::Matrixf>& palette) const;
+        void skinOnCpu(osg::Geometry& geom, const std::vector<osg::Matrixf>& palette) const;
+
         osg::ref_ptr<osg::Geometry> mSourceGeometry;
         osg::ref_ptr<const osg::Vec4Array> mSourceTangents;
         Skeleton* mSkeleton{ nullptr };
@@ -101,6 +134,11 @@ namespace SceneUtil
             std::vector<std::pair<BoneWeights, VertexList>> mInfluences;
             osg::Matrixf mTransform;
             std::string mRootBone;
+            std::size_t mNumVertices = 0;
+            // Per-vertex influences for GpuSkinning, made on first use
+            std::once_flag mGpuOnce;
+            osg::ref_ptr<osg::Array> mGpuBoneIndices;
+            osg::ref_ptr<osg::Array> mGpuBoneWeights;
         };
         std::shared_ptr<InfluenceData> mData;
         std::vector<Bone*> mNodes;

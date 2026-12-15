@@ -33,6 +33,7 @@
 #include <components/fx/canvas.hpp>
 #include <components/sceneutil/clusteredlighting.hpp>
 #include <components/sceneutil/material.hpp>
+#include <components/sceneutil/riggeometry.hpp>
 #include <components/sceneutil/ripplesimulation.hpp>
 #include <components/sceneutil/texturetype.hpp>
 #include <components/sceneutil/util.hpp>
@@ -55,14 +56,17 @@ namespace Metal
 {
     namespace
     {
-        // Attribute numbers in WorldVertexIn in world.metal: position, normal, color, four texture coordinate channels
-        // and the tangent. Attributes with an invalid format in a PipelineKey are left out of the pipeline.
+        // Attribute numbers in WorldVertexIn in world.metal: position, normal, color, four texture coordinate channels,
+        // the tangent, and the bone indices and weights. Attributes with an invalid format in a PipelineKey are left out of the pipeline.
         constexpr std::size_t sPositionAttribute = 0;
         constexpr std::size_t sNormalAttribute = 1;
         constexpr std::size_t sColorAttribute = 2;
         constexpr std::size_t sTexCoordAttribute = 3;
         constexpr std::size_t sTexCoord1Attribute = 4;
-        constexpr std::size_t sNumAttributes = 8;
+        // GPU skinning: up to four palette indices and their weights
+        constexpr std::size_t sBoneIndicesAttribute = 8;
+        constexpr std::size_t sBoneWeightsAttribute = 9;
+        constexpr std::size_t sNumAttributes = 10;
         constexpr int sMaxUVChannels = 4;
         // osgUtil::TangentSpaceGenerator's output, which the ShaderVisitor stores as texture coordinate set 7
         constexpr unsigned sTangentTexCoordSet = 7;
@@ -172,6 +176,8 @@ namespace Metal
                         return MTLVertexFormatFloat4;
                 }
             }
+            else if (type == GL_UNSIGNED_SHORT && size == 4)
+                return MTLVertexFormatUShort4;
             else if (type == GL_UNSIGNED_BYTE)
             {
                 switch (size)
@@ -412,6 +418,9 @@ namespace Metal
         , mRenderStage(new osgUtil::RenderStage)
         , mGeometry(std::make_unique<GeometryCache>(device))
     {
+        // Skinned meshes keep their vertices in static buffers, and the vertex functions blend the bones.
+        SceneUtil::RigGeometry::setGpuSkinning(true);
+
         // Normal, color, texture coordinates and tangent, at the sDefault*Offset offsets
         const float defaults[16] = { 0.f, 0.f, 1.f, 0.f, 1.f, 1.f, 1.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 1.f };
         mDefaultAttributes = [mDevice newBufferWithBytes:defaults
@@ -1501,7 +1510,8 @@ namespace Metal
     {
         const bool shadow = key.mShaderMode == MetalShaderModeShadowCast;
         const bool shadowAlpha = shadow && key.mAlphaTest;
-        const auto variant = std::make_tuple(key.mShaderMode, key.mPoints, key.mMaps, key.mUVChannels, shadowAlpha);
+        const auto variant
+            = std::make_tuple(key.mShaderMode, key.mPoints, key.mMaps, key.mUVChannels, shadowAlpha, key.mSkinned);
         const auto found = mVertexFunctions.find(variant);
         if (found != mVertexFunctions.end())
             return found->second;
@@ -1511,6 +1521,7 @@ namespace Metal
         [constants setConstantValue:&key.mMaps type:MTLDataTypeUInt atIndex:MetalFunctionConstantMaps];
         [constants setConstantValue:&key.mUVChannels type:MTLDataTypeInt atIndex:MetalFunctionConstantUVChannels];
         [constants setConstantValue:&shadowAlpha type:MTLDataTypeBool atIndex:MetalFunctionConstantAlphaTest];
+        [constants setConstantValue:&key.mSkinned type:MTLDataTypeBool atIndex:MetalFunctionConstantSkinned];
         id<MTLFunction> function;
         if (shadow)
             function = getShaderFunction(mLibrary, key.mPoints ? "shadowPointVertex" : "shadowVertex", constants);
@@ -2196,7 +2207,9 @@ namespace Metal
     void SceneRenderer::drawGeometry(const osg::Geometry& geometry, const ResolvedState& state,
         const osg::Matrixd& modelView, const osg::Matrixd& projection, DrawContext& context)
     {
-        const osg::Array* vertices = geometry.getVertexArray();
+        // A skinned mesh draws its unskinned source arrays, which the vertex function skins.
+        const SceneUtil::RigGeometry::GpuSkinning* skinning = SceneUtil::RigGeometry::getGpuSkinning(geometry);
+        const osg::Array* vertices = skinning != nullptr ? skinning->mPositions.get() : geometry.getVertexArray();
         if (vertices == nullptr || vertices->getNumElements() == 0
             || toVertexFormat(*vertices) != MTLVertexFormatFloat3)
             return;
@@ -2235,9 +2248,13 @@ namespace Metal
         pipelineKey.mUVChannels = numChannels;
         const unsigned vertexCount = vertices->getNumElements();
         const bool tangents = (binding.mMaps & MetalMapNormal) != 0;
-        const osg::Array* arrays[sNumAttributes] = { vertices, geometry.getNormalArray(), geometry.getColorArray(),
-            channels[0], channels[1], channels[2], channels[3],
-            tangents ? geometry.getTexCoordArray(sTangentTexCoordSet) : nullptr };
+        const osg::Array* normals = skinning != nullptr ? skinning->mNormals.get() : geometry.getNormalArray();
+        const osg::Array* tangentArray = skinning != nullptr ? skinning->mTangents.get()
+                                                             : geometry.getTexCoordArray(sTangentTexCoordSet);
+        const osg::Array* arrays[sNumAttributes] = { vertices, normals, geometry.getColorArray(), channels[0],
+            channels[1], channels[2], channels[3], tangents ? tangentArray : nullptr,
+            skinning != nullptr ? skinning->mBoneIndices.get() : nullptr,
+            skinning != nullptr ? skinning->mBoneWeights.get() : nullptr };
         const bool shadow = state.mKind == ShaderKind::ShadowCast;
         bool shadowAlpha = usesAlphaTest(state);
         if (shadow && state.mAlphaTestShadows.mValue != nullptr)
@@ -2246,14 +2263,15 @@ namespace Metal
             state.mAlphaTestShadows.mValue->get(alphaTestShadows);
             shadowAlpha = shadowAlpha || alphaTestShadows;
         }
+        const bool skinned = skinning != nullptr;
         const bool present[sNumAttributes] = { true, !shadow, !shadow || shadowAlpha, !shadow || shadowAlpha,
-            !shadow, !shadow && numChannels > 2, !shadow && numChannels > 3, !shadow && tangents };
+            !shadow, !shadow && numChannels > 2, !shadow && numChannels > 3, !shadow && tangents, skinned, skinned };
         const NSUInteger defaultOffsets[sNumAttributes] = { 0, sDefaultNormalOffset, sDefaultColorOffset,
             sDefaultTexCoordOffset, sDefaultTexCoordOffset, sDefaultTexCoordOffset, sDefaultTexCoordOffset,
-            sDefaultTangentOffset };
+            sDefaultTangentOffset, 0, 0 };
         const MTLVertexFormat defaultFormats[sNumAttributes] = { MTLVertexFormatFloat3, MTLVertexFormatFloat3,
             MTLVertexFormatFloat4, MTLVertexFormatFloat2, MTLVertexFormatFloat2, MTLVertexFormatFloat2,
-            MTLVertexFormatFloat2, MTLVertexFormatFloat4 };
+            MTLVertexFormatFloat2, MTLVertexFormatFloat4, MTLVertexFormatInvalid, MTLVertexFormatInvalid };
         bool hasVertexColors = false;
 
         for (std::size_t i = 0; i < sNumAttributes; ++i)
@@ -2290,8 +2308,24 @@ namespace Metal
             if (geometry.getPrimitiveSet(i)->getMode() == GL_POINTS)
                 pipelineKey.mPoints = true;
 
+        if (skinned)
+        {
+            if (skinning->mPalette.empty() || pipelineKey.mAttributes[sBoneIndicesAttribute].mConstant
+                || pipelineKey.mAttributes[sBoneWeightsAttribute].mConstant)
+                return;
+            pipelineKey.mSkinned = true;
+        }
+
         if (!prepareDraw(state, binding, mapChannels, pipelineKey, hasVertexColors, modelView, projection, context))
             return;
+
+        if (skinned)
+        {
+            const std::size_t size = skinning->mPalette.size() * sizeof(osg::Matrixf);
+            const FrameAllocator::Allocation allocation = context.mAllocator.allocate(size);
+            std::memcpy(allocation.mData, skinning->mPalette.data(), size);
+            context.setVertexBuffer(allocation.mBuffer, allocation.mOffset, MetalSkinningBuffer);
+        }
 
         for (unsigned i = 0; i < geometry.getNumPrimitiveSets(); ++i)
         {

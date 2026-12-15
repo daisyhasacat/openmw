@@ -297,7 +297,7 @@ namespace Metal
 
         struct PipelineKey
         {
-            std::array<VertexAttributeKey, 8> mAttributes;
+            std::array<VertexAttributeKey, 10> mAttributes;
             MTLPixelFormat mColorFormat = MTLPixelFormatInvalid;
             MTLPixelFormat mDepthFormat = MTLPixelFormatInvalid;
             bool mBlend = false;
@@ -314,6 +314,8 @@ namespace Metal
             bool mPointLights = false;
             // The geometry draws points, so the vertex function writes a point size.
             bool mPoints = false;
+            // The vertex function skins the vertices with the bone palette.
+            bool mSkinned = false;
             std::uint32_t mMaps = 0;
             // Texture coordinate channels in the vertex data, 2 to 4
             int mUVChannels = 2;
@@ -411,7 +413,7 @@ namespace Metal
         MTLPixelFormat mColorFormat;
         MTLPixelFormat mDepthFormat;
         id<MTLLibrary> mLibrary;
-        std::map<std::tuple<int, bool, std::uint32_t, int, bool>, id<MTLFunction>> mVertexFunctions;
+        std::map<std::tuple<int, bool, std::uint32_t, int, bool, bool>, id<MTLFunction>> mVertexFunctions;
         std::map<std::tuple<bool, bool, int, bool, bool, std::uint32_t, int, int, bool>, id<MTLFunction>>
             mFragmentFunctions;
         id<MTLBuffer> mDefaultAttributes;
