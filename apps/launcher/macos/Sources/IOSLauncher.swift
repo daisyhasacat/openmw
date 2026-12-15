@@ -22,37 +22,68 @@
         @ObservedObject var dataFiles: DataFilesModel
 
         var body: some View {
-            NavigationStack {
-                pageContent
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(uiColor: .systemGroupedBackground))
-                    .navigationTitle(launcher.page.rawValue)
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Menu {
-                                Picker("OpenMW", selection: $launcher.page) {
-                                    ForEach(Launcher.Page.allCases) { page in
-                                        Label(page.rawValue, systemImage: page.symbol).tag(page)
-                                    }
+            GeometryReader { geometry in
+                let lowerActions = usesLowerActions(in: geometry.size)
+                NavigationStack {
+                    pageContent
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color(uiColor: .systemGroupedBackground))
+                        .navigationTitle(launcher.page.rawValue)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            if !lowerActions {
+                                ToolbarItem(placement: .topBarLeading) { pagesMenu }
+                                ToolbarItem(placement: .topBarTrailing) { playButton }
+                            }
+                        }
+                        .safeAreaInset(edge: .bottom, spacing: 0) {
+                            if lowerActions {
+                                HStack(spacing: 12) {
+                                    pagesMenu.buttonStyle(.bordered)
+                                    playButton
                                 }
-                                Button("Help", systemImage: "questionmark.circle") { launcher.help() }
-                            } label: {
-                                Label("Launcher Pages", systemImage: "line.3.horizontal")
+                                .controlSize(.large)
+                                .frame(maxWidth: .infinity, alignment: .trailing)
+                                .padding(.horizontal)
+                                .padding(.vertical, 8)
+                                .background(.bar)
                             }
-                            .accessibilityLabel("Launcher Pages")
                         }
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button { launcher.play() } label: {
-                                Label("Play", systemImage: "play.fill")
-                            }
-                            .accessibilityLabel("Launch OpenMW")
-                            .buttonStyle(.borderedProminent)
-                            .keyboardShortcut(.defaultAction)
-                            .disabled(dataFiles.isNavMeshRunning)
-                        }
-                    }
+                }
             }
+        }
+
+        private func usesLowerActions(in size: CGSize) -> Bool {
+            // The Duo's inner landscape display has room for a bottom bar without crowding the page.
+            if #available(iOS 27.1, *) {
+                return UIDevice.current.userInterfaceIdiom == .phone
+                    && size.height >= 500 && size.width > size.height
+            }
+            return false
+        }
+
+        private var pagesMenu: some View {
+            Menu {
+                Picker("OpenMW", selection: $launcher.page) {
+                    ForEach(Launcher.Page.allCases) { page in
+                        Label(page.rawValue, systemImage: page.symbol).tag(page)
+                    }
+                }
+                Button("Help", systemImage: "questionmark.circle") { launcher.help() }
+            } label: {
+                Label("Launcher Pages", systemImage: "line.3.horizontal")
+            }
+            .accessibilityLabel("Launcher Pages")
+        }
+
+        private var playButton: some View {
+            Button { launcher.play() } label: {
+                Label("Play", systemImage: "play.fill")
+            }
+            .accessibilityLabel("Launch OpenMW")
+            .buttonStyle(.borderedProminent)
+            .keyboardShortcut(.defaultAction)
+            .disabled(dataFiles.isNavMeshRunning)
         }
 
         @ViewBuilder
