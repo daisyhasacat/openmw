@@ -806,6 +806,9 @@ endif()
 
 if (BUILD_NAVMESHTOOL)
     add_subdirectory(apps/navmeshtool)
+    if (APPLE AND NOT OPENMW_IOS AND TARGET openmw-launcher)
+        add_dependencies(openmw-launcher openmw-navmeshtool)
+    endif()
 endif()
 
 if (BUILD_BULLETOBJECTTOOL)

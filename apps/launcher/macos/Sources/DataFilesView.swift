@@ -610,9 +610,9 @@ private struct NavMeshTab: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Button("Update") { model.startNavMeshTool() }
+                Button("Update Cache") { model.startNavMeshTool() }
                     .help(
-                        "Generate navigation mesh cache for all content. Will be used by the engine to make cell loading faster."
+                        "Precompute navigation meshes for the selected content to speed up cell loading."
                     )
                     .disabled(model.isNavMeshRunning)
                 Button("Cancel") { model.cancelNavMeshTool() }
@@ -622,7 +622,7 @@ private struct NavMeshTab: View {
                     .opacity(model.isNavMeshRunning ? 1 : 0.5)
             }
             if let status = model.navMeshStatus {
-                Text(status).font(.callout).foregroundStyle(.red)
+                Text(status).font(.callout)
             }
             HStack(spacing: 20) {
                 Toggle("Remove Unused Tiles", isOn: $model.navMeshRemoveUnusedTiles)
@@ -634,6 +634,7 @@ private struct NavMeshTab: View {
                     Text("MiB")
                 }
             }
+            .disabled(model.isNavMeshRunning)
             LogView(text: model.navMeshLog)
                 .border(Color(nsColor: .separatorColor))
         }

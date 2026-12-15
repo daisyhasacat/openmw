@@ -454,12 +454,21 @@ final class Launcher: ObservableObject {
     func saveOnExit() {
         guard isReady, !savedOnExit else { return }
         savedOnExit = true
+        #if os(macOS)
+            dataFiles.cancelNavMeshTool()
+        #endif
         _ = writeSettings()
     }
 
     // Actions
 
     func play() {
+        guard !dataFiles.isNavMeshRunning else {
+            return Dialog.show(
+                "Navigation mesh cache update in progress",
+                "Wait for the update to finish or cancel it before launching OpenMW.", style: .warning)
+        }
+
         guard writeSettings() else {
             savedOnExit = true
             return quitLauncher()

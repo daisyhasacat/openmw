@@ -343,7 +343,7 @@ namespace NavMeshTool
                     break;
             }
 
-            return 0;
+            return status == Status::Ok ? 0 : 1;
         }
     }
 }
