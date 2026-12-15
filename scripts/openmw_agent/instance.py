@@ -100,6 +100,15 @@ def find_vanilla_data(user_config=None):
     raise InstanceError("Set OPENMW_VANILLA_DATA to the vanilla 'Data Files' folder")
 
 
+def vanilla_fallbacks(user_config):
+    """The fallback= lines of the user's openmw.cfg, which the launcher or the wizard imports from Morrowind.ini."""
+    try:
+        lines = user_cfg_lines(user_config)
+    except InstanceError:
+        return []
+    return [line.strip() for line in lines if line.startswith("fallback=")]
+
+
 def merge_settings(base, overrides):
     """Sets the overrides in settings.cfg text, keeping everything else in it."""
     pending = {section: dict(values) for section, values in overrides.items()}
@@ -252,6 +261,9 @@ def write_profile(root, profile, data, user_config, data_local, mods, content, w
         lines.append(f"data={cfg_quote(data)}")
         lines += [f"fallback-archive={name}" for name in VANILLA_ARCHIVES]
         lines += [f"content={name}" for name in VANILLA_CONTENT]
+        # The game settings imported from Morrowind.ini. Without them the bundle's defaults apply, which lack some
+        # weather textures (the ash storm and Bloodmoon skies then render with a missing texture).
+        lines += vanilla_fallbacks(user_config)
     else:
         raise InstanceError(f"Unknown profile {profile}")
     for folder in mods:
@@ -297,9 +309,10 @@ def start(
     settings=(),
     sound=False,
     timeout=180.0,
+    arguments=(),
 ):
     """Starts the game on a new isolated profile and waits until it accepts requests and, unless menu is set,
-    a game is running. Returns the Instance."""
+    a game is running. arguments are extra command-line options for the game. Returns the Instance."""
     binary = find_binary(openmw)
     root = instance_root(name)
     if (root / "instance.json").is_file():
@@ -333,9 +346,14 @@ def start(
             command += ["--start", start_cell]
     if not sound:
         command.append("--no-sound")
+    command += list(arguments)
 
     env = dict(os.environ)
     env["OPENMW_CONSOLE_DIR"] = str(root / "console")
+    # Without its own SaveSpace folder, a SaveSpace build would sync the empty test saves with the user's account.
+    # An explicit SAVESPACE_HOME is kept, for testing with a test login (docs/savespace.md).
+    if not env.get("SAVESPACE_HOME"):
+        env["SAVESPACE_HOME"] = str(root / "savespace")
     with open(root / "stdout.log", "wb") as stdout:
         process = subprocess.Popen(
             command, stdout=stdout, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env,

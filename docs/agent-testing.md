@@ -13,10 +13,13 @@
 
 An instance is the game running on its own temporary profile, as `AGENTS.md` requires for runtime tests: a private
 folder under `$TMPDIR/openmw-agent-<uid>` (or `$OPENMW_AGENT_HOME`) with the configuration, user data, an empty
-`data-local` and the console folder. Instances have names, `default` unless given, so several can run at once.
+`data-local` and the console folder. A SaveSpace build (`docs/savespace.md`) gets an empty SaveSpace folder there too,
+so it is not logged in and leaves your cloud saves alone; set `SAVESPACE_HOME` to test with a test login. Instances have names, `default` unless given, so several can run at once.
 
 - `vanilla` (the default profile) loads only `Morrowind.esm`, `Tribunal.esm` and `Bloodmoon.esm` with their archives,
   from `$OPENMW_VANILLA_DATA`, or else the first data folder in your `openmw.cfg` that holds `Morrowind.esm`.
+  It also takes the `fallback=` values of your `openmw.cfg`, the game settings imported from `Morrowind.ini`; without
+  them some weather lacks its cloud texture.
 - `modded` loads the data folders, content files and fallback values of your `openmw.cfg`, your `settings.cfg`, and
   mods saved in your `data-local` folder. They are read, never changed.
 

@@ -1,0 +1,283 @@
+{
+ "settings": [
+  "Camera:viewing distance=40960",
+  "Terrain:distant terrain=true",
+  "Shadows:enable shadows=true",
+  "Shadows:actor shadows=true",
+  "Shadows:object shadows=true",
+  "Shadows:terrain shadows=true",
+  "Water:shader=true",
+  "Water:refraction=true",
+  "Water:reflection detail=3"
+ ],
+ "views": [
+  {
+   "name": "balmora_day",
+   "description": "Balmora and the Odai at noon: town, shader water, sun shadows, distant terrain",
+   "hour": 13,
+   "weather": "clear",
+   "camera": {
+    "position": [
+     -20480,
+     -12800,
+     700
+    ],
+    "yaw": 2.2,
+    "pitch": 0.25
+   }
+  },
+  {
+   "name": "balmora_night",
+   "description": "Balmora at night: point lights, stars, moons",
+   "hour": 23,
+   "weather": "clear",
+   "camera": {
+    "position": [
+     -20480,
+     -12800,
+     700
+    ],
+    "yaw": 2.2,
+    "pitch": 0.05
+   }
+  },
+  {
+   "name": "guard_closeup",
+   "description": "A Hlaalu guard up close: skinned actor, armor, actor shadow",
+   "hour": 13,
+   "weather": "clear",
+   "camera": {
+    "position": [
+     -20380,
+     -13064,
+     280
+    ],
+    "look_at": [
+     -20190,
+     -13064,
+     250
+    ]
+   },
+   "noise_percent": 0.1
+  },
+  {
+   "name": "vivec_water",
+   "description": "The Foreign Quarter canton from the water: reflections, refraction, big structures",
+   "hour": 15,
+   "weather": "clear",
+   "camera": {
+    "position": [
+     27000,
+     -80000,
+     120
+    ],
+    "look_at": [
+     32768,
+     -77824,
+     400
+    ]
+   },
+   "noise_percent": 0.5
+  },
+  {
+   "name": "vivec_underwater",
+   "description": "Under the water at Vivec: underwater fog and the water surface from below",
+   "hour": 15,
+   "weather": "clear",
+   "camera": {
+    "position": [
+     30500,
+     -79500,
+     -120
+    ],
+    "look_at": [
+     32768,
+     -77824,
+     100
+    ]
+   },
+   "noise_percent": 0.5
+  },
+  {
+   "name": "ghostgate_vista",
+   "description": "Red Mountain from above Ghostgate: distant terrain and object paging",
+   "hour": 10,
+   "weather": "clear",
+   "camera": {
+    "position": [
+     20480,
+     36864,
+     2400
+    ],
+    "yaw": 0.0,
+    "pitch": 0.05
+   }
+  },
+  {
+   "name": "aldruhn_ashstorm",
+   "description": "Ald-ruhn in an ash storm: weather particles and fog",
+   "hour": 13,
+   "weather": "ashstorm",
+   "camera": {
+    "position": [
+     -16500,
+     54500,
+     2950
+    ],
+    "look_at": [
+     -15019,
+     55978,
+     2650
+    ]
+   }
+  },
+  {
+   "name": "seyda_neen_rain",
+   "description": "Seyda Neen in the rain: rain, ripples, overcast sky",
+   "hour": 13,
+   "weather": "rain",
+   "camera": {
+    "position": [
+     -14500,
+     -75500,
+     900
+    ],
+    "look_at": [
+     -12288,
+     -73728,
+     300
+    ]
+   }
+  },
+  {
+   "name": "sadrith_mora_dusk",
+   "description": "Sadrith Mora at dusk: low sun, sky colors, long shadows",
+   "hour": 19,
+   "weather": "cloudy",
+   "camera": {
+    "position": [
+     143000,
+     36600,
+     2600
+    ],
+    "look_at": [
+     146090,
+     39594,
+     1000
+    ]
+   }
+  },
+  {
+   "name": "skaal_snow",
+   "description": "Skaal Village in the snow (Bloodmoon)",
+   "hour": 13,
+   "weather": "snow",
+   "camera": {
+    "position": [
+     -161200,
+     211500,
+     3500
+    ],
+    "look_at": [
+     -159744,
+     212992,
+     3100
+    ]
+   },
+   "noise_percent": 0.25
+  },
+  {
+   "name": "mages_guild_interior",
+   "description": "Ald-ruhn Guild of Mages: interior with sixty lights",
+   "cell": "Ald-ruhn, Guild of Mages",
+   "camera": {
+    "position": [
+     1320,
+     17,
+     -350
+    ],
+    "look_at": [
+     2800,
+     17,
+     -450
+    ]
+   }
+  },
+  {
+   "name": "high_fane_interior",
+   "description": "Vivec High Fane: large interior",
+   "cell": "Vivec, High Fane",
+   "camera": {
+    "position": [
+     -66,
+     -400,
+     -450
+    ],
+    "look_at": [
+     -66,
+     700,
+     -350
+    ]
+   }
+  },
+  {
+   "name": "mournhold_bazaar",
+   "description": "Mournhold Great Bazaar: quasi-exterior with sky (Tribunal)",
+   "cell": "Mournhold, Great Bazaar",
+   "hour": 13,
+   "weather": "clear",
+   "camera": {
+    "position": [
+     -3000,
+     -2500,
+     800
+    ],
+    "look_at": [
+     0,
+     0,
+     200
+    ]
+   },
+   "noise_percent": 0.05
+  },
+  {
+   "name": "balmora_postprocess",
+   "description": "balmora_day with the bundled bloom and adjustments post-processing shaders",
+   "hour": 13,
+   "weather": "clear",
+   "camera": {
+    "position": [
+     -20480,
+     -12800,
+     700
+    ],
+    "yaw": 2.2,
+    "pitch": 0.25
+   },
+   "settings": [
+    "Post Processing:enabled=true",
+    "Post Processing:chain=bloomlinear,adjustments"
+   ]
+  },
+  {
+   "name": "balmora_basic_water",
+   "description": "balmora_day without shader water or shadows",
+   "hour": 13,
+   "weather": "clear",
+   "camera": {
+    "position": [
+     -20480,
+     -12800,
+     700
+    ],
+    "yaw": 2.2,
+    "pitch": 0.25
+   },
+   "settings": [
+    "Water:shader=false",
+    "Shadows:enable shadows=false"
+   ]
+  }
+ ],
+ "noise_note": "noise_percent: share of pixels that may change between frames and runs. Flickering lights and some reflections keep changing while the game is paused; remove these once that is fixed."
+}

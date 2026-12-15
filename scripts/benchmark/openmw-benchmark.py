@@ -397,6 +397,8 @@ def run_benchmark(args):
         settings = write_profile(profile, data_dir, args)
         env = dict(os.environ)
         env.pop("OPENMW_CONSOLE_DIR", None)
+        # Keep a SaveSpace build from syncing the benchmark's saves with the user's account.
+        env["SAVESPACE_HOME"] = str(profile / "savespace")
         if args.console:
             Path(args.console).mkdir(parents=True, exist_ok=True)
             env["OPENMW_CONSOLE_DIR"] = str(Path(args.console).resolve())

@@ -93,3 +93,6 @@ Thumbs.db
 
 ## benchmark results
 /benchmark-results/
+
+## golden-image references and runs (scripts/golden)
+/golden-images/

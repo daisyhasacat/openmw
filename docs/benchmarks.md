@@ -54,7 +54,7 @@ skipped.
 ## Profile and settings
 
 The profile follows the isolated vanilla test profile in `AGENTS.md`: a temporary `--config` and `--user-data`, only
-the vanilla data folder plus the benchmark mod, and the three vanilla content files. The game starts a new game in
+the vanilla data folder plus the benchmark mod, and the three vanilla content files. A SaveSpace build gets an empty SaveSpace folder in the profile, so it does not sync with your account. The game starts a new game in
 Balmora with `--skip-menu --no-sound`, which skips character creation.
 
 Both builds get the same `settings.cfg`: vsync off, no frame rate limit, borderless fullscreen at the desktop
