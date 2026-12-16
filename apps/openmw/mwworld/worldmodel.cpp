@@ -388,11 +388,24 @@ MWWorld::Ptr MWWorld::WorldModel::getPtrByRefId(const ESM::RefId& name)
             return ptr;
     }
 
+    // A cell that was never loaded holds exactly the references of its records: references only move into loaded
+    // cells. If the records do not place the id there, searching the cell would only read it from disk for nothing,
+    // which takes a long time once many cells are listed, for example after travelling across the map.
+    const std::span<const ESM::Cell* const> refCells = mStore.getRefCells(name);
+    const auto mayContain = [&](const CellStore& cellStore) {
+        if (cellStore.getState() != CellStore::State_Unloaded || cellStore.getCell()->isEsm4())
+            return true;
+        const ESM::RefId& id = cellStore.getCell()->getId();
+        return std::ranges::any_of(refCells, [&](const ESM::Cell* cell) { return cell->mId == id; });
+    };
+
     // Then check cells that are already listed
     // Search in reverse, this is a workaround for an ambiguous chargen_plank reference in the vanilla game.
     // there is one at -22,16 and one at -2,-9, the latter should be used.
     for (auto iter = mExteriors.rbegin(); iter != mExteriors.rend(); ++iter)
     {
+        if (!mayContain(*iter->second))
+            continue;
         Ptr ptr = getPtrAndCache(name, *iter->second);
         if (!ptr.isEmpty())
             return ptr;
@@ -400,6 +413,8 @@ MWWorld::Ptr MWWorld::WorldModel::getPtrByRefId(const ESM::RefId& name)
 
     for (auto iter = mInteriors.begin(); iter != mInteriors.end(); ++iter)
     {
+        if (!mayContain(*iter->second))
+            continue;
         Ptr ptr = getPtrAndCache(name, *iter->second);
         if (!ptr.isEmpty())
             return ptr;
