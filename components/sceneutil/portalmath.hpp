@@ -111,6 +111,23 @@ namespace SceneUtil
             && std::abs(center.z()) + halfExtents.z() <= size.y() * 0.5f;
     }
 
+    // Whether a point in a portal's frame lies within its aperture: the mesh
+    // outline's triangles for a shaped (surface-bound) portal, else its rectangle.
+    inline bool portalApertureContains(
+        const osg::Vec3f& local, const osg::Vec2f& size, const std::vector<osg::Vec2f>& triangles)
+    {
+        if (triangles.empty())
+            return portalFits(local, osg::Vec3f(), size);
+        return portalContains(osg::Vec2f(local.x(), local.z()), triangles);
+    }
+
+    // The same point seen from the other end of a reciprocal pair: the frames
+    // are joined by a half-turn about the vertical axis.
+    inline osg::Vec3f portalExitLocal(const osg::Vec3f& local)
+    {
+        return { -local.x(), -local.y(), local.z() };
+    }
+
     inline osg::Vec3f portalBodyHalfExtents(const osg::Vec3f& halfExtents, float yaw, bool cylindrical)
     {
         if (!cylindrical)

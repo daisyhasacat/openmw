@@ -1077,7 +1077,7 @@ namespace MWRender
             {
                 const auto& p = entry.mDefinition;
                 const auto* destination = continuousExit(entry);
-                if (entry.mCell != ptr.getCell() || !p.mWalkThrough || !p.mTriangles.empty() || !destination)
+                if (entry.mCell != ptr.getCell() || !p.mWalkThrough || !destination)
                     continue;
                 const auto entrance = SceneUtil::portalFrame(p.mPosition, p.mYaw);
                 const auto inverse = osg::Matrix::inverse(entrance);
@@ -1103,9 +1103,12 @@ namespace MWRender
                 // Ownership follows the collision body, not the animated bounds:
                 // leaning forward must not make both halves disappear early.
                 // Visual overlap is independent of the physics aperture-fit test.
+                // Shaped (surface-bound) openings test their own outline at both ends.
+                const auto& exitDefinition = destination->mDefinition;
                 if (!SceneUtil::portalBodyStraddles(bodyCenter.y(), center.y(), half.y())
-                    || !SceneUtil::portalFits(bodyCenter, osg::Vec3f(), p.mSize)
-                    || !SceneUtil::portalFits(bodyCenter, osg::Vec3f(), destination->mDefinition.mSize))
+                    || !SceneUtil::portalApertureContains(bodyCenter, p.mSize, p.mTriangles)
+                    || !SceneUtil::portalApertureContains(
+                        SceneUtil::portalExitLocal(bodyCenter), exitDefinition.mSize, exitDefinition.mTriangles))
                     continue;
                 auto item = std::make_unique<Straddler>();
                 item->mObject = node;

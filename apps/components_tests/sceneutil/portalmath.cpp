@@ -138,6 +138,29 @@ namespace
         EXPECT_FALSE(SceneUtil::portalContains(osg::Vec2f(0, 0), { { -1, 0 }, { 0, 0 }, { 1, 0 } }));
     }
 
+    TEST(PortalMath, ApertureContainmentUsesMeshOutlineWhenPresent)
+    {
+        // A right triangle with its corner at bottom left: the bounding
+        // rectangle's top right would accept points the outline does not.
+        const std::vector<osg::Vec2f> triangles{ { -2, -3 }, { 2, -3 }, { -2, 3 } };
+        const osg::Vec2f size(4, 6);
+        EXPECT_TRUE(SceneUtil::portalApertureContains({ -1, 5, -1 }, size, triangles));
+        EXPECT_FALSE(SceneUtil::portalApertureContains({ 1.5f, 0, 2 }, size, triangles));
+        EXPECT_TRUE(SceneUtil::portalApertureContains({ 1.5f, 0, 2 }, size, {}));
+        EXPECT_FALSE(SceneUtil::portalApertureContains({ 2.5f, 0, 0 }, size, {}));
+    }
+
+    TEST(PortalMath, ExitLocalMirrorsAcrossTheReciprocalHalfTurn)
+    {
+        // An off-centre point near one jamb of an asymmetric opening lands near
+        // the opposite jamb of the paired opening.
+        const std::vector<osg::Vec2f> triangles{ { -2, -3 }, { 2, -3 }, { -2, 3 } };
+        const osg::Vec3f local(-1, 4, -1);
+        EXPECT_EQ(SceneUtil::portalExitLocal(local), osg::Vec3f(1, -4, -1));
+        EXPECT_TRUE(SceneUtil::portalApertureContains(local, { 4, 6 }, triangles));
+        EXPECT_TRUE(SceneUtil::portalApertureContains(SceneUtil::portalExitLocal({ 1.5f, 0, 2 }), { 4, 6 }, triangles));
+    }
+
     TEST(PortalMath, WholeBodyMustFitAperture)
     {
         const osg::Vec3f half(2, 3, 4);
