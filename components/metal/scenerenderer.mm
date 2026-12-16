@@ -265,6 +265,9 @@ namespace Metal
         id<MTLDepthStencilState> mBoundDepthState = nil;
         MTLCullMode mBoundCullMode = MTLCullModeNone;
         unsigned mDrawCalls = 0;
+        // The visibility result offset that water draws count their passing samples at, if any
+        std::optional<NSUInteger> mWaterVisibilityOffset = std::nullopt;
+        bool mWaterDrawn = false;
         // Set when drawing into a render target; see sRenderTargetFlip.
         bool mFlipY = false;
         // The current leaf's projection, before any flip, for the light clusters
@@ -527,6 +530,7 @@ namespace Metal
         context.mNormalsFormat = normalsFormat;
         context.beginEncoder(encoder, MTLWindingCounterClockwise);
         context.mClipPlane = getStageClipPlane(*mRenderStage);
+        context.mWaterVisibilityOffset = mWaterVisibilityOffset;
         if (captureOpaque)
             context.mCaptureOpaque = &captureOpaque;
 
@@ -534,6 +538,7 @@ namespace Metal
         drawBin(*mRenderStage, context);
         [context.mEncoder popDebugGroup];
         encoder = context.mEncoder;
+        mWaterDrawn = context.mWaterDrawn;
 
         mGeometry->collectGarbage();
 
@@ -1695,10 +1700,21 @@ namespace Metal
 
         const osg::Matrixd projection = context.mFlipY ? *leaf._projection * sRenderTargetFlip : *leaf._projection;
         context.mProjection = leaf._projection.get();
+        // Whether the water shows at all decides whether its reflection is worth rendering in the next frames.
+        const bool countWater = state.mKind == ShaderKind::Water && context.mWaterVisibilityOffset.has_value();
+        if (countWater)
+        {
+            [context.mEncoder setVisibilityResultMode:MTLVisibilityResultModeBoolean
+                                               offset:*context.mWaterVisibilityOffset];
+            context.mWaterDrawn = true;
+        }
         if (const osg::Geometry* geometry = drawable->asGeometry())
             drawGeometry(*geometry, state, *leaf._modelview, projection, context);
         else if (const auto* particles = dynamic_cast<const osgParticle::ParticleSystem*>(drawable))
             drawParticles(*particles, state, *leaf._modelview, projection, context);
+        if (countWater)
+            [context.mEncoder setVisibilityResultMode:MTLVisibilityResultModeDisabled
+                                               offset:*context.mWaterVisibilityOffset];
     }
 
     bool SceneRenderer::prepareDraw(const ResolvedState& state, const MaterialBinding& binding,

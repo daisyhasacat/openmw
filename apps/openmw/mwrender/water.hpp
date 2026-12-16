@@ -72,6 +72,7 @@ namespace MWRender
         float mTop;
         bool mInterior;
         bool mShowWorld;
+        bool mReflectionOccluded = false;
 
         osg::Callback* mCullCallback;
         osg::ref_ptr<osg::Callback> mShaderWaterStateSetUpdater;
@@ -99,6 +100,9 @@ namespace MWRender
         bool toggle();
 
         bool isVisible() const { return mEnabled && mToggled; }
+
+        /// Skips rendering the reflection, as when the renderer found that no part of the drawn surface is visible.
+        void setReflectionOccluded(bool occluded);
 
         bool isUnderwater(const osg::Vec3f& pos) const;
 

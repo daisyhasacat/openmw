@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <stdexcept>
 #include <vector>
 
@@ -113,6 +114,10 @@ namespace Metal
         FrameStatistics mStatistics;
         // Written by command buffer completion handlers, which run on another thread.
         std::atomic<double> mGpuTime{ 0 };
+        // One visibility result per frame slot: whether any sample of the water surface passed the depth test
+        id<MTLBuffer> mWaterVisibility = nil;
+        // Completed frames in a row without a visible sample of the water surface
+        std::atomic<unsigned> mWaterOccludedFrames{ 0 };
 
         std::vector<CaptureCallback> mCaptureRequests;
         std::vector<CaptureCallback> mSceneCaptureRequests;
@@ -215,6 +220,13 @@ namespace Metal
     void Renderer::setSceneEnvironment(const SceneEnvironment& environment)
     {
         mImpl->mEnvironment = environment;
+    }
+
+    bool Renderer::isWaterOccluded() const
+    {
+        // Frames still in flight lag behind the view, so wait a little before trusting a run of occluded frames.
+        constexpr unsigned occludedFrames = 8;
+        return mImpl->mWaterOccludedFrames.load(std::memory_order_relaxed) >= occludedFrames;
     }
 
     FrameStatistics Renderer::getFrameStatistics() const
@@ -371,6 +383,17 @@ namespace Metal
 
             const MTLViewport viewport{ 0, 0, static_cast<double>(size.x()), static_cast<double>(size.y()), 0, 1 };
 
+            if (impl.mWaterVisibility == nil)
+                impl.mWaterVisibility = [impl.mDevice newBufferWithLength:sMaxFramesInFlight * sizeof(std::uint64_t)
+                                                                  options:MTLResourceStorageModeShared];
+            // The GPU finished with this frame slot's result before the slot was handed out again.
+            const NSUInteger waterVisibilityOffset = impl.mFrameIndex * sizeof(std::uint64_t);
+            auto* waterVisibility = reinterpret_cast<std::uint64_t*>(
+                static_cast<std::uint8_t*>(impl.mWaterVisibility.contents) + waterVisibilityOffset);
+            *waterVisibility = 0;
+            pass.visibilityResultBuffer = impl.mWaterVisibility;
+            impl.mScene->setWaterVisibilityOffset(waterVisibilityOffset);
+
             id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
             [encoder setViewport:viewport];
 
@@ -475,8 +498,15 @@ namespace Metal
             [commandBuffer presentDrawable:drawable];
             dispatch_semaphore_t framesInFlight = impl.mFramesInFlight;
             std::atomic<double>* gpuTime = &impl.mGpuTime;
+            std::atomic<unsigned>* waterOccludedFrames = &impl.mWaterOccludedFrames;
+            const bool waterDrawn = impl.mScene->hasDrawnWater();
             [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> completed) {
                 gpuTime->store(completed.GPUEndTime - completed.GPUStartTime, std::memory_order_relaxed);
+                // Read before the slot is released for reuse.
+                if (!waterDrawn || *waterVisibility == 0)
+                    waterOccludedFrames->fetch_add(1, std::memory_order_relaxed);
+                else
+                    waterOccludedFrames->store(0, std::memory_order_relaxed);
                 dispatch_semaphore_signal(framesInFlight);
             }];
             [commandBuffer commit];

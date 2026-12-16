@@ -119,6 +119,12 @@ namespace Metal
         unsigned draw(__strong id<MTLRenderCommandEncoder>& encoder, FrameAllocator& allocator, TextureCache& textures,
             const OpaqueCapture& captureOpaque = {}, MTLPixelFormat normalsFormat = MTLPixelFormatInvalid);
 
+        /// Where draw records whether any sample of the water surface passes the depth test, in the pass's visibility
+        /// result buffer; none disables it.
+        void setWaterVisibilityOffset(std::optional<NSUInteger> offset) { mWaterVisibilityOffset = offset; }
+        /// Whether the last draw drew the water surface.
+        bool hasDrawnWater() const { return mWaterDrawn; }
+
         /// The post-processing canvas culled this frame, if any.
         const Fx::Canvas* getPostProcessingCanvas() const;
 
@@ -390,7 +396,8 @@ namespace Metal
         void drawParticles(const osgParticle::ParticleSystem& particles, const ResolvedState& state,
             const osg::Matrixd& modelView, const osg::Matrixd& projection, DrawContext& context);
 
-        using ShadowMaps = std::array<id<MTLTexture>, sMaxShadowMaps>;
+        // The texture cache owns the textures for the frame.
+        using ShadowMaps = std::array<__unsafe_unretained id<MTLTexture>, sMaxShadowMaps>;
         /// Finds the sun shadow maps a draw receives, in order, stopping at the first one that is missing or disabled.
         /// Returns how many there are.
         static int getShadowMaps(const ResolvedState& state, DrawContext& context, ShadowMaps& shadowMaps);
@@ -435,6 +442,8 @@ namespace Metal
         // Bound in place of the opaque depth copy where shader water has none
         id<MTLTexture> mFallbackDepth;
         unsigned mFrameNumber = 0;
+        std::optional<NSUInteger> mWaterVisibilityOffset;
+        bool mWaterDrawn = false;
         double mSimulationTime = 0;
         std::unordered_map<const osgUtil::StateGraph*, ResolvedState> mResolvedStates;
         // Rebuilt every frame

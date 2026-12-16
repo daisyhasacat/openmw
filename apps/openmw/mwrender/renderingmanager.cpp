@@ -792,6 +792,12 @@ namespace MWRender
         mWater->setRainIntensity(mSky->getRainRipplesEnabled() ? mSky->getPrecipitationAlpha() : 0.f);
 
         mWater->update(dt, paused);
+#ifdef OPENMW_RENDERER_METAL
+        // The water's reflection is a second rendering of the scene, wasted while the surface is hidden.
+        if (auto* metalViewer = dynamic_cast<Metal::Viewer*>(mViewer.get());
+            metalViewer != nullptr && metalViewer->getRenderer() != nullptr)
+            mWater->setReflectionOccluded(metalViewer->getRenderer()->isWaterOccluded());
+#endif
         if (!paused)
         {
             mEffectManager->update(dt);

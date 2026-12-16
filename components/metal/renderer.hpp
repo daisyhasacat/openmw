@@ -68,6 +68,10 @@ namespace Metal
 
         FrameStatistics getFrameStatistics() const;
 
+        /// Whether no sample of the water surface was visible in the last completed frames, whether the surface was
+        /// hidden or not drawn at all, so that rendering its reflection would be wasted.
+        bool isWaterOccluded() const;
+
         /// Receives a presented frame as an RGB image in OpenGL row order (bottom row first). Called on a Metal
         /// completion thread.
         using CaptureCallback = std::function<void(osg::ref_ptr<osg::Image> image)>;

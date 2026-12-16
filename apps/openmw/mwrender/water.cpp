@@ -716,9 +716,17 @@ namespace MWRender
         bool visible = mEnabled && mToggled;
         mWaterNode->setNodeMask(visible ? ~0u : 0u);
         if (mReflection)
-            mReflection->setNodeMask(visible ? Mask_RenderToTexture : 0u);
+            mReflection->setNodeMask(visible && !mReflectionOccluded ? Mask_RenderToTexture : 0u);
         if (mRipples)
             mRipples->setNodeMask(visible ? Mask_RenderToTexture : 0u);
+    }
+
+    void Water::setReflectionOccluded(bool occluded)
+    {
+        if (occluded == mReflectionOccluded)
+            return;
+        mReflectionOccluded = occluded;
+        updateVisible();
     }
 
     bool Water::toggle()
