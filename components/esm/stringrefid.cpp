@@ -2,11 +2,12 @@
 #include "serializerefid.hpp"
 
 #include <charconv>
+#include <mutex>
 #include <ostream>
+#include <shared_mutex>
 #include <system_error>
 #include <unordered_set>
 
-#include "components/misc/guarded.hpp"
 #include "components/misc/strings/algorithm.hpp"
 #include "components/misc/utf8stream.hpp"
 
@@ -18,19 +19,35 @@ namespace ESM
 
         const std::string emptyString;
 
-        Misc::ScopeGuarded<StringsSet>& getRefIds()
+        // Nearly every lookup finds an existing id, and loading threads look ids up concurrently, so lookups share
+        // the lock and only insertions take it exclusively. Elements of the set keep their address when it grows.
+        struct RefIds
         {
-            static Misc::ScopeGuarded<StringsSet> refIds;
+            std::shared_mutex mMutex;
+            StringsSet mStrings;
+        };
+
+        RefIds& getRefIds()
+        {
+            static RefIds refIds;
             return refIds;
+        }
+
+        const std::string* findString(std::string_view id)
+        {
+            RefIds& refIds = getRefIds();
+            const std::shared_lock lock(refIds.mMutex);
+            const auto it = refIds.mStrings.find(id);
+            return it == refIds.mStrings.end() ? nullptr : &*it;
         }
 
         Misc::NotNullPtr<const std::string> getOrInsertString(std::string_view id)
         {
-            const auto locked = getRefIds().lock();
-            auto it = locked->find(id);
-            if (it == locked->end())
-                it = locked->emplace(id).first;
-            return &*it;
+            if (const std::string* existing = findString(id))
+                return existing;
+            RefIds& refIds = getRefIds();
+            const std::unique_lock lock(refIds.mMutex);
+            return &*refIds.mStrings.emplace(id).first;
         }
 
         void addHex(unsigned char value, std::string& result)
@@ -134,17 +151,18 @@ namespace ESM
 
     std::optional<StringRefId> StringRefId::deserializeExisting(std::string_view value)
     {
-        const auto locked = getRefIds().lock();
-        auto it = locked->find(value);
-        if (it == locked->end())
+        const std::string* existing = findString(value);
+        if (existing == nullptr)
             return {};
         StringRefId id;
-        id.mValue = &*it;
+        id.mValue = existing;
         return id;
     }
 
     std::size_t StringRefId::totalCount()
     {
-        return getRefIds().lock()->size();
+        RefIds& refIds = getRefIds();
+        const std::shared_lock lock(refIds.mMutex);
+        return refIds.mStrings.size();
     }
 }
