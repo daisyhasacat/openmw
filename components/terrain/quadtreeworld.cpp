@@ -577,8 +577,9 @@ namespace Terrain
             }
         };
         // While the game waits on this preload behind a loading screen, helper threads build the remaining chunks.
-        // A preload nobody waits for stays on this thread, so that it does not compete with the running game.
-        const unsigned int maxHelpers = std::min(std::max(std::thread::hardware_concurrency(), 3u) - 2, 6u);
+        // A preload nobody waits for stays on this thread, so that it does not compete with the running game. More than
+        // about four helpers is no faster, and past eight it gets slower: the builders contend on OSG's locks.
+        const unsigned int maxHelpers = std::min(std::max(std::thread::hardware_concurrency(), 3u) - 2, 4u);
         std::vector<std::thread> helpers;
         while (!abort)
         {
