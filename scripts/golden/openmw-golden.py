@@ -104,8 +104,10 @@ class Runner:
     def log(self, text):
         print(text, file=sys.stderr, flush=True)
 
-    def lua(self, console, code, context="global", wait=0.5):
-        output = console.run("lua", "local util = require('openmw.util')\n" + code, context=context, wait=wait)
+    def lua(self, console, code, context="global", wait=0.5, until=None):
+        output = console.run(
+            "lua", "local util = require('openmw.util')\n" + code, context=context, wait=wait, until=until
+        )
         # The console echoes the code; Lua errors are the lines that start with the chunk's name.
         errors = [line for line in output.splitlines() if LUA_ERROR.match(line)]
         if errors:
@@ -194,6 +196,9 @@ end
 print('GOLDEN|' .. self.cell.name .. '|' .. tostring(current))
 """,
             context="player",
+            # A slow frame, such as the first after a teleport, can delay the answer past the usual wait. The echoed
+            # code contains the marker too, but not at the start of a line.
+            until="\nGOLDEN|",
         )
         state = next((line for line in output.splitlines() if line.startswith("GOLDEN|")), None)
         if state is None:

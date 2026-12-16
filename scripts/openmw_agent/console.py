@@ -58,9 +58,10 @@ class Console:
             raise ConsoleError(f"Unexpected reply: {reply.strip()}")
         return Path(reply[len("written "):].strip())
 
-    def run(self, language, code, context="player", wait=0.5, timeout=10.0):
+    def run(self, language, code, context="player", wait=0.5, timeout=10.0, until=None):
         """Runs MWScript (one request per nonempty line) or a Lua chunk and returns the console output collected
-        for `wait` seconds after dispatch. The output includes errors; it is not specific to this request when
+        for `wait` seconds after dispatch. With `until`, collection goes on past `wait`, for up to `timeout` seconds,
+        until the output contains that text. The output includes errors; it is not specific to this request when
         other clients are active."""
         if not code.strip():
             raise ConsoleError("The command is empty")
@@ -76,13 +77,14 @@ class Console:
                         self.request("mwscript", line, timeout)
             else:
                 raise ConsoleError(f"Unknown language {language}")
-            deadline = time.monotonic() + wait
+            start = time.monotonic()
             text = []
             while True:
                 chunk = output.read()
                 if chunk:
                     text.append(chunk)
-                if time.monotonic() >= deadline:
+                elapsed = time.monotonic() - start
+                if elapsed >= wait and (until is None or until in "".join(text) or elapsed >= timeout):
                     break
                 time.sleep(0.02)
             return "".join(text)
