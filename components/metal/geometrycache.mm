@@ -5,6 +5,7 @@
 #include <osg/PrimitiveSet>
 
 #include "frameallocator.hpp"
+#include "incrementalsweep.hpp"
 
 namespace Metal
 {
@@ -12,8 +13,9 @@ namespace Metal
     {
         // Buffers unused for this many frames are released.
         constexpr unsigned sUnusedFrameLimit = 300;
-        // Scanning every buffer costs time in proportion to the loaded geometry, so it only happens this often.
-        constexpr unsigned sCollectInterval = 64;
+        // Scanning every buffer costs time in proportion to the loaded geometry, so each frame scans a slice and a full
+        // pass takes this many frames.
+        constexpr std::size_t sSweepFrames = 64;
 
         // Rewrites a primitive Metal cannot draw as a triangle list, or a line list for line loops.
         void appendConverted(GLenum mode, const std::vector<unsigned>& vertices, std::vector<std::uint32_t>& out)
@@ -181,15 +183,11 @@ namespace Metal
 
     void GeometryCache::collectGarbage()
     {
-        if (mFrameNumber - mLastCollectFrame < sCollectInterval)
-            return;
-        mLastCollectFrame = mFrameNumber;
-
         const auto expired = [this](const auto& item) {
             return item.second.mSource.get() == nullptr || mFrameNumber - item.second.mLastUseFrame > sUnusedFrameLimit;
         };
-        std::erase_if(mBuffers, expired);
-        std::erase_if(mIndexBuffers, expired);
-        std::erase_if(mConvertedIndices, expired);
+        sweepBuckets(mBuffers, mSweepCursors[0], sSweepFrames, expired, mSweepScratch);
+        sweepBuckets(mIndexBuffers, mSweepCursors[1], sSweepFrames, expired, mSweepScratch);
+        sweepBuckets(mConvertedIndices, mSweepCursors[2], sSweepFrames, expired, mSweepScratch);
     }
 }

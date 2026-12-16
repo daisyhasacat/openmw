@@ -81,6 +81,8 @@ namespace Metal
         id<MTLSamplerState> mFallbackSampler;
         std::unordered_map<const osg::Texture*, Entry> mTextures;
         std::unordered_map<const osg::Object*, RenderTarget> mRenderTargets;
+        std::size_t mTextureSweepCursor = 0;
+        std::vector<const osg::Texture*> mTextureSweepScratch;
         std::map<SamplerKey, id<MTLSamplerState>> mSamplers;
     };
 }

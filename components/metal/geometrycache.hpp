@@ -72,7 +72,8 @@ namespace Metal
 
         id<MTLDevice> mDevice;
         unsigned mFrameNumber = 0;
-        unsigned mLastCollectFrame = 0;
+        std::size_t mSweepCursors[3]{};
+        std::vector<const void*> mSweepScratch;
         std::unordered_map<const void*, Entry> mBuffers;
         std::unordered_map<const void*, Entry> mIndexBuffers;
         std::unordered_map<const void*, Entry> mConvertedIndices;

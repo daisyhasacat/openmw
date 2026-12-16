@@ -1,5 +1,7 @@
 #include "texturecache.hpp"
 
+#include "incrementalsweep.hpp"
+
 #include <algorithm>
 #include <optional>
 #include <vector>
@@ -424,7 +426,11 @@ namespace Metal
 
     void TextureCache::collectGarbage()
     {
-        std::erase_if(mTextures, [](const auto& item) { return item.second.mSource.get() == nullptr; });
+        // Scanning every texture each frame costs time in proportion to the loaded textures, so each frame scans a
+        // slice. Render targets are few.
+        sweepBuckets(
+            mTextures, mTextureSweepCursor, 32, [](const auto& item) { return item.second.mSource.get() == nullptr; },
+            mTextureSweepScratch);
         std::erase_if(mRenderTargets, [](const auto& item) { return item.second.mSource.get() == nullptr; });
     }
 }
