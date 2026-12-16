@@ -24,11 +24,11 @@ Cells Settings
    :title: preload num threads
    :type: int
    :range: ≥ 1
-   :default: 1
+   :default: 3
    
 
    Controls the number of worker threads used for preloading operations.
-   If you have additional CPU cores to spare, consider increasing the number of preloading threads to 2 or 3 for a boost in preloading performance.
+   The default of 3 suits CPUs with cores to spare. On a CPU with few cores, 1 or 2 leaves more time for the game itself.
    Faster preloading will reduce the chance that a cell could not be completely loaded before the player moves into it,
    and hence reduce the chance of seeing loading screens or frame drops.
    This may be especially relevant when the player moves at high speed
@@ -115,7 +115,7 @@ Cells Settings
    :title: preload cell cache max
    :type: int
    :range: > 0
-   :default: 20
+   :default: 32
    
 
    The maximum number of cells that will ever be in pre-loaded state simultaneously.

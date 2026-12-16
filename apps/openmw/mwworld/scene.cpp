@@ -1331,6 +1331,23 @@ namespace MWWorld
                     preloadCell(mWorld.getWorldModel().getExterior(cellIndex));
             }
         }
+
+        // When moving fast, the grid around the predicted position can be past that ring: the player would cross
+        // into it before its cells are preloaded, and loading them would stall the crossing. Preload it as well.
+        const osg::Vec2i predictedCenter = getNewGridCenter(predictedPos, nullptr);
+        if (std::max(std::abs(predictedCenter.x() - cellX), std::abs(predictedCenter.y() - cellY)) <= 1)
+            return;
+        for (int dx = -mHalfGridSize; dx <= mHalfGridSize; ++dx)
+        {
+            for (int dy = -mHalfGridSize; dy <= mHalfGridSize; ++dy)
+            {
+                const ESM::ExteriorCellLocation cellIndex(
+                    predictedCenter.x() + dx, predictedCenter.y() + dy, extWorldspace);
+                if (std::max(std::abs(cellIndex.mX - cellX), std::abs(cellIndex.mY - cellY)) <= halfGridSizePlusOne)
+                    continue; // the active grid, or the ring above
+                preloadCell(mWorld.getWorldModel().getExterior(cellIndex));
+            }
+        }
     }
 
     void Scene::preloadCellWithSurroundings(CellStore& cell)
