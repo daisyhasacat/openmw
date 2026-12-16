@@ -89,6 +89,7 @@ namespace Terrain
 
     private:
         void ensureQuadTreeBuilt();
+        void updateLodFlags(ViewDataEntry& entry, ViewData* vd);
         void loadRenderingNode(
             ViewDataEntry& entry, ViewData* vd, float cellWorldSize, const osg::Vec4i& gridbounds, bool compile);
 

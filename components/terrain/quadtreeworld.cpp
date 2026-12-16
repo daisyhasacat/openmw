@@ -3,11 +3,15 @@
 #include <osg/PolygonMode>
 #include <osg/ShapeDrawable>
 #include <osgUtil/CullVisitor>
+#include <osgUtil/IntersectionVisitor>
+#include <osgUtil/LineSegmentIntersector>
 
 #include <algorithm>
 #include <atomic>
 #include <limits>
+#include <optional>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <components/esm/util.hpp>
@@ -368,6 +372,20 @@ namespace Terrain
         return lodFlags;
     }
 
+    void QuadTreeWorld::updateLodFlags(ViewDataEntry& entry, ViewData* vd)
+    {
+        vd->buildNodeIndex();
+
+        unsigned int ourVertexLod = getVertexLod(entry.mNode, mVertexLodMod);
+        // have to recompute the lodFlags in case a neighbour has changed LOD.
+        unsigned int lodFlags = getLodFlags(entry.mNode, ourVertexLod, mVertexLodMod, vd);
+        if (lodFlags != entry.mLodFlags)
+        {
+            entry.mRenderingNode = nullptr;
+            entry.mLodFlags = lodFlags;
+        }
+    }
+
     void QuadTreeWorld::loadRenderingNode(
         ViewDataEntry& entry, ViewData* vd, float cellWorldSize, const osg::Vec4i& gridbounds, bool compile)
     {
@@ -375,18 +393,7 @@ namespace Terrain
             return;
 
         if (vd->hasChanged())
-        {
-            vd->buildNodeIndex();
-
-            unsigned int ourVertexLod = getVertexLod(entry.mNode, mVertexLodMod);
-            // have to recompute the lodFlags in case a neighbour has changed LOD.
-            unsigned int lodFlags = getLodFlags(entry.mNode, ourVertexLod, mVertexLodMod, vd);
-            if (lodFlags != entry.mLodFlags)
-            {
-                entry.mRenderingNode = nullptr;
-                entry.mLodFlags = lodFlags;
-            }
-        }
+            updateLodFlags(entry, vd);
 
         if (!entry.mRenderingNode)
         {
@@ -475,6 +482,47 @@ namespace Terrain
         }
     }
 
+    namespace
+    {
+        // The world-space bounds of a line segment intersector's ray, or nothing for other intersectors.
+        std::optional<osg::BoundingBox> getRayBounds(osgUtil::IntersectionVisitor& iv)
+        {
+            const auto* intersector = dynamic_cast<const osgUtil::LineSegmentIntersector*>(iv.getIntersector());
+            if (intersector == nullptr)
+                return std::nullopt;
+
+            // An intersector is only converted to model coordinates at a transform; above the first one, a ray
+            // cast from the camera is still in projection or view coordinates.
+            // Model, view, projection and window matrices, in the order OSG applies them.
+            const osgUtil::Intersector::CoordinateFrame frame = intersector->getCoordinateFrame();
+            osg::Matrixd toFrame;
+            if (const osg::RefMatrix* model = iv.getModelMatrix())
+                toFrame = *model;
+            const std::pair<bool, const osg::RefMatrix*> steps[] = {
+                { frame != osgUtil::Intersector::MODEL, iv.getViewMatrix() },
+                { frame == osgUtil::Intersector::PROJECTION || frame == osgUtil::Intersector::WINDOW,
+                    iv.getProjectionMatrix() },
+                { frame == osgUtil::Intersector::WINDOW, iv.getWindowMatrix() },
+            };
+            for (const auto& [needed, matrix] : steps)
+            {
+                if (!needed)
+                    continue;
+                if (matrix == nullptr)
+                    return std::nullopt;
+                toFrame.postMult(*matrix);
+            }
+            osg::Matrixd toWorld;
+            if (!toWorld.invert(toFrame))
+                return std::nullopt;
+
+            osg::BoundingBox bounds;
+            bounds.expandBy(intersector->getStart() * toWorld);
+            bounds.expandBy(intersector->getEnd() * toWorld);
+            return bounds;
+        }
+    }
+
     void QuadTreeWorld::accept(osg::NodeVisitor& nv)
     {
         bool isCullVisitor = nv.getVisitorType() == osg::NodeVisitor::CULL_VISITOR;
@@ -495,9 +543,28 @@ namespace Terrain
 
         const float cellWorldSize = static_cast<float>(ESM::getCellSize(mWorldspace));
 
+        // A ray only touches the chunks under its footprint. Skip the others before building them: building a chunk
+        // can mean merging the object paging of a whole region, and a short ray (the crosshair's) would otherwise
+        // build every chunk of the view on the main thread after each cell change.
+        std::optional<osg::BoundingBox> rayBounds;
+        if (!isCullVisitor)
+            rayBounds = getRayBounds(static_cast<osgUtil::IntersectionVisitor&>(nv));
+
         for (unsigned int i = 0; i < vd->getNumEntries(); ++i)
         {
             ViewDataEntry& entry = vd->getEntry(i);
+            if (rayBounds)
+            {
+                const float half = entry.mNode->getSize() * cellWorldSize / 2.f;
+                const osg::Vec2f center = entry.mNode->getCenter() * cellWorldSize;
+                if (center.x() + half < rayBounds->xMin() || center.x() - half > rayBounds->xMax()
+                    || center.y() + half < rayBounds->yMin() || center.y() - half > rayBounds->yMax())
+                {
+                    if (vd->hasChanged())
+                        updateLodFlags(entry, vd);
+                    continue;
+                }
+            }
             loadRenderingNode(entry, vd, cellWorldSize, mActiveGrid, false);
             entry.mRenderingNode->accept(nv);
         }
