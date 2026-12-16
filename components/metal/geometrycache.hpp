@@ -9,6 +9,8 @@
 
 #include <osg/observer_ptr>
 
+#include "bufferpool.hpp"
+
 namespace osg
 {
     class BufferData;
@@ -65,12 +67,15 @@ namespace Metal
             bool mDynamic = false;
             BufferRange mRange;
             NSUInteger mCount = 0;
+            // The pool range mRange is in, if any; streamed data is in the frame allocator instead.
+            BufferPool::Range mPooled;
         };
 
         Entry& lookup(std::unordered_map<const void*, Entry>& map, const osg::BufferData& data, bool& upToDate);
         BufferRange upload(Entry& entry, const void* bytes, std::size_t size, FrameAllocator* allocator);
+        void releasePooled(Entry& entry);
 
-        id<MTLDevice> mDevice;
+        BufferPool mPool;
         unsigned mFrameNumber = 0;
         std::size_t mSweepCursors[3]{};
         std::vector<const void*> mSweepScratch;

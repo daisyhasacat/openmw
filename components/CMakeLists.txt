@@ -371,11 +371,12 @@ if (OPENMW_RENDERER_METAL)
         )
 
     add_component_dir (metal
-        blendfactor depth frameallocator geometrycache graphicswindow guirenderer lightclusters postprocessrenderer renderer
+        blendfactor bufferpool depth frameallocator geometrycache graphicswindow guirenderer lightclusters postprocessrenderer renderer
         sceneenvironment scenerenderer readback shaderlibrary texturecache viewer
         )
 
     set(METAL_OBJCXX_FILES
+        metal/bufferpool.mm
         metal/frameallocator.mm
         metal/geometrycache.mm
         metal/guirenderer.mm

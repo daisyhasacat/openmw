@@ -51,13 +51,20 @@ namespace Metal
     }
 
     GeometryCache::GeometryCache(id<MTLDevice> device)
-        : mDevice(device)
+        : mPool(device)
     {
     }
 
     void GeometryCache::beginFrame(unsigned frameNumber)
     {
         mFrameNumber = frameNumber;
+        mPool.beginFrame(frameNumber);
+    }
+
+    void GeometryCache::releasePooled(Entry& entry)
+    {
+        mPool.release(entry.mPooled);
+        entry.mPooled = BufferPool::Range{};
     }
 
     GeometryCache::Entry& GeometryCache::lookup(
@@ -68,6 +75,8 @@ namespace Metal
 
         if (entry.mSource.get() != &data)
         {
+            // A new object at the address of a deleted one
+            releasePooled(entry);
             entry = Entry{};
             entry.mSource = &data;
             entry.mModifiedCount = data.getModifiedCount();
@@ -96,6 +105,7 @@ namespace Metal
     BufferRange GeometryCache::upload(Entry& entry, const void* bytes, std::size_t size, FrameAllocator* allocator)
     {
         entry.mUploadFrame = mFrameNumber;
+        releasePooled(entry);
         if (size == 0)
         {
             entry.mRange = BufferRange{};
@@ -110,8 +120,9 @@ namespace Metal
         }
         else
         {
-            id<MTLBuffer> buffer = [mDevice newBufferWithBytes:bytes length:size options:MTLResourceStorageModeShared];
-            entry.mRange = BufferRange{ buffer, 0 };
+            entry.mPooled = mPool.allocate(size);
+            std::memcpy(entry.mPooled.mData, bytes, size);
+            entry.mRange = BufferRange{ entry.mPooled.mBuffer, entry.mPooled.mOffset };
         }
         return entry.mRange;
     }
@@ -186,8 +197,9 @@ namespace Metal
         const auto expired = [this](const auto& item) {
             return item.second.mSource.get() == nullptr || mFrameNumber - item.second.mLastUseFrame > sUnusedFrameLimit;
         };
-        sweepBuckets(mBuffers, mSweepCursors[0], sSweepFrames, expired, mSweepScratch);
-        sweepBuckets(mIndexBuffers, mSweepCursors[1], sSweepFrames, expired, mSweepScratch);
-        sweepBuckets(mConvertedIndices, mSweepCursors[2], sSweepFrames, expired, mSweepScratch);
+        const auto erased = [this](Entry& entry) { releasePooled(entry); };
+        sweepBuckets(mBuffers, mSweepCursors[0], sSweepFrames, expired, mSweepScratch, erased);
+        sweepBuckets(mIndexBuffers, mSweepCursors[1], sSweepFrames, expired, mSweepScratch, erased);
+        sweepBuckets(mConvertedIndices, mSweepCursors[2], sSweepFrames, expired, mSweepScratch, erased);
     }
 }
