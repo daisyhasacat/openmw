@@ -40,6 +40,13 @@ namespace MWWorld
 {
     class CellStore;
     class TerrainPreloadItem;
+    class ModelPreload;
+
+    struct ModelPreloadDeleter
+    {
+        void operator()(ModelPreload* preload) const;
+    };
+    using ModelPreloadPtr = std::unique_ptr<ModelPreload, ModelPreloadDeleter>;
 
     class CellPreloader
     {
@@ -80,6 +87,12 @@ namespace MWWorld
         void setTerrainPreloadPositions(std::span<const PositionCellGrid> positions);
 
         void syncTerrainLoad(Loading::Listener& listener);
+
+        /// Starts loading the models and collision shapes of these cells' objects on several threads, for a cell
+        /// change behind a loading screen. The cells must be in State_Loaded. Wait for the result with
+        /// waitForModels() before inserting the objects; destroying the result stops the work.
+        ModelPreloadPtr startModelPreload(std::span<MWWorld::CellStore* const> cells);
+        static void waitForModels(ModelPreload& preload, Loading::Listener& listener);
         void abortTerrainPreloadExcept(const PositionCellGrid* exceptPos);
         bool isTerrainLoaded(const PositionCellGrid& position, double referenceTime) const;
         void setTerrain(Terrain::World* terrain);

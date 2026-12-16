@@ -652,6 +652,25 @@ namespace MWWorld
         mRendering.enableTerrain(true, playerCellIndex.mWorldspace);
         mRendering.setActiveGrid(newGrid);
 
+        std::size_t refsToLoad = 0;
+        std::vector<std::pair<int, int>> cellsPositionsToLoad;
+        std::vector<CellStore*> cellsToLoad;
+        iterateOverCellsAround(playerCellX, playerCellY, mHalfGridSize, [&](int x, int y) {
+            const ESM::ExteriorCellLocation location(x, y, playerCellIndex.mWorldspace);
+            if (isCellInCollection(location, mActiveCells))
+                return;
+            CellStore& cell = mWorld.getWorldModel().getExterior(location);
+            refsToLoad += cell.count();
+            cellsPositionsToLoad.emplace_back(x, y);
+            cellsToLoad.push_back(&cell);
+        });
+
+        // Behind a loading screen, the new cells' models load on several threads while the terrain preloads, instead
+        // of one by one as their objects are inserted.
+        ModelPreloadPtr models;
+        if (!mPreparingPortal && !cellsToLoad.empty())
+            models = mPreloader->startModelPreload(cellsToLoad);
+
         mPreloader->setTerrain(mRendering.getTerrain());
         if (mRendering.pagingUnlockCache())
             mPreloader->abortTerrainPreloadExcept(nullptr);
@@ -662,21 +681,13 @@ namespace MWWorld
 
         addPostponedPhysicsObjects();
 
-        std::size_t refsToLoad = 0;
-        std::vector<std::pair<int, int>> cellsPositionsToLoad;
-        iterateOverCellsAround(playerCellX, playerCellY, mHalfGridSize, [&](int x, int y) {
-            const ESM::ExteriorCellLocation location(x, y, playerCellIndex.mWorldspace);
-            if (isCellInCollection(location, mActiveCells))
-                return;
-            refsToLoad += mWorld.getWorldModel().getExterior(location).count();
-            cellsPositionsToLoad.emplace_back(x, y);
-        });
-
         Loading::Listener silent;
         Loading::Listener* loadingListener
             = mPreparingPortal ? &silent : MWBase::Environment::get().getWindowManager()->getLoadingScreen();
         Loading::ScopedLoad load(loadingListener);
         loadingListener->setLabel("#{OMWEngine:LoadingExterior}");
+        if (models != nullptr)
+            CellPreloader::waitForModels(*models, *loadingListener);
         loadingListener->setProgressRange(refsToLoad);
 
         sortCellsToLoad(playerCellX, playerCellY, cellsPositionsToLoad);
@@ -1033,6 +1044,10 @@ namespace MWWorld
 
         Log(Debug::Info) << "Changing to interior";
 
+        // The cell's models load on several threads while the old cells are unloaded.
+        CellStore* const cellsToLoad[] = { &cell };
+        ModelPreloadPtr models = mPreloader->startModelPreload(cellsToLoad);
+
         auto navigatorUpdateGuard = mNavigator.makeUpdateGuard();
 
         // unload
@@ -1050,6 +1065,8 @@ namespace MWWorld
 
         // Load cell.
         mPagedRefs.clear();
+        CellPreloader::waitForModels(*models, *loadingListener);
+        loadingListener->setProgressRange(cell.count());
         loadCell(cell, loadingListener, changeEvent, position.asVec3(), navigatorUpdateGuard.get());
 
         navigatorUpdateGuard.reset();

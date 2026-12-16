@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <atomic>
 #include <limits>
+#include <mutex>
+#include <set>
 #include <span>
+#include <thread>
 
 #include <components/debug/debuglog.hpp>
 #include <components/esm3/loadcell.hpp>
@@ -61,6 +64,48 @@ namespace MWWorld
         std::vector<VFS::Path::NormalizedView>& mOut;
     };
 
+    namespace
+    {
+        /// Loads a mesh's template, collision shape and, for actor models, animations into the resource caches, and
+        /// adds them to the sets to keep them alive.
+        void preloadMesh(VFS::Path::NormalizedView path, ESM::RefId cellId, Resource::SceneManager& sceneManager,
+            Resource::BulletShapeManager& bulletShapeManager, Resource::KeyframeManager& keyframeManager,
+            bool preloadInstances, std::set<osg::ref_ptr<const osg::Object>>& objects,
+            std::set<std::shared_ptr<const void>>& ownedObjects)
+        {
+            try
+            {
+                const VFS::Manager& vfs = *sceneManager.getVFS();
+                VFS::Path::Normalized mesh = Misc::ResourceHelpers::correctMeshPath(path);
+                mesh = Misc::ResourceHelpers::correctActorModelPath(mesh, &vfs);
+
+                if (!vfs.exists(mesh))
+                    return;
+
+                constexpr VFS::Path::ExtensionView nif("nif");
+                if (Misc::getFileName(mesh).starts_with('x') && mesh.extension() == nif)
+                {
+                    VFS::Path::Normalized kfname = mesh;
+                    constexpr VFS::Path::ExtensionView kf("kf");
+                    kfname.changeExtension(kf);
+                    if (vfs.exists(kfname))
+                        ownedObjects.insert(keyframeManager.get(kfname));
+                }
+
+                objects.insert(sceneManager.getTemplate(mesh));
+                if (preloadInstances)
+                    ownedObjects.insert(bulletShapeManager.cacheInstance(mesh));
+                else
+                    ownedObjects.insert(bulletShapeManager.getShape(mesh));
+            }
+            catch (const std::exception& e)
+            {
+                Log(Debug::Warning) << "Failed to preload mesh \"" << path << "\" from cell " << cellId << ": "
+                                    << e.what();
+            }
+        }
+    }
+
     /// Worker thread item: preload models in a cell.
     class PreloadItem : public SceneUtil::WorkItem
     {
@@ -105,43 +150,12 @@ namespace MWWorld
                 }
             }
 
-            VFS::Path::Normalized mesh;
-            VFS::Path::Normalized kfname;
             for (VFS::Path::NormalizedView path : mMeshes)
             {
                 if (mAbort)
                     break;
-
-                try
-                {
-                    const VFS::Manager& vfs = *mSceneManager->getVFS();
-                    mesh = Misc::ResourceHelpers::correctMeshPath(path);
-                    mesh = Misc::ResourceHelpers::correctActorModelPath(mesh, &vfs);
-
-                    if (!vfs.exists(mesh))
-                        continue;
-
-                    constexpr VFS::Path::ExtensionView nif("nif");
-                    if (Misc::getFileName(mesh).starts_with('x') && mesh.extension() == nif)
-                    {
-                        kfname = mesh;
-                        constexpr VFS::Path::ExtensionView kf("kf");
-                        kfname.changeExtension(kf);
-                        if (vfs.exists(kfname))
-                            mPreloadedOwnedObjects.insert(mKeyframeManager->get(kfname));
-                    }
-
-                    mPreloadedObjects.insert(mSceneManager->getTemplate(mesh));
-                    if (mPreloadInstances)
-                        mPreloadedOwnedObjects.insert(mBulletShapeManager->cacheInstance(mesh));
-                    else
-                        mPreloadedOwnedObjects.insert(mBulletShapeManager->getShape(mesh));
-                }
-                catch (const std::exception& e)
-                {
-                    Log(Debug::Warning) << "Failed to preload mesh \"" << path << "\" from cell " << mCellId << ": "
-                                        << e.what();
-                }
+                preloadMesh(path, mCellId, *mSceneManager, *mBulletShapeManager, *mKeyframeManager, mPreloadInstances,
+                    mPreloadedObjects, mPreloadedOwnedObjects);
             }
         }
 
@@ -201,6 +215,78 @@ namespace MWWorld
         Terrain::World* mWorld;
         std::vector<PositionCellGrid> mPreloadPositions;
         Loading::Reporter mLoadingReporter;
+    };
+
+    /// Models of the cells a cell change is about to insert, loaded on several threads.
+    class ModelPreload
+    {
+    public:
+        ModelPreload(std::span<MWWorld::CellStore* const> cells, Resource::SceneManager& sceneManager,
+            Resource::BulletShapeManager& bulletShapeManager, Resource::KeyframeManager& keyframeManager,
+            bool preloadInstances)
+        {
+            for (MWWorld::CellStore* cell : cells)
+            {
+                ListModelsVisitor visitor{ mMeshes };
+                cell->forEachConst(visitor);
+                mCellIds.resize(mMeshes.size(), cell->getCell()->getId());
+            }
+            mReporter.addTotal(mMeshes.size());
+
+            // Loading a model is mostly reading and converting files, which scales with threads until the disk or
+            // the terrain preload running at the same time saturates.
+            const unsigned threads = std::min(std::max(std::thread::hardware_concurrency(), 3u) - 2, 4u);
+            for (unsigned i = 0; i < threads; ++i)
+                mThreads.emplace_back([this, threads, &sceneManager, &bulletShapeManager, &keyframeManager, preloadInstances] {
+                    std::set<osg::ref_ptr<const osg::Object>> objects;
+                    std::set<std::shared_ptr<const void>> ownedObjects;
+                    for (std::size_t index; !mAbort && (index = mNext.fetch_add(1)) < mMeshes.size();)
+                    {
+                        preloadMesh(mMeshes[index], mCellIds[index], sceneManager, bulletShapeManager,
+                            keyframeManager, preloadInstances, objects, ownedObjects);
+                        mReporter.addProgress(1);
+                    }
+                    if (mFinished.fetch_add(1) + 1 == threads)
+                        mReporter.complete();
+                    const std::lock_guard lock(mMutex);
+                    mObjects.merge(objects);
+                    mOwnedObjects.merge(ownedObjects);
+                });
+            if (mThreads.empty())
+                mReporter.complete();
+        }
+
+        ~ModelPreload()
+        {
+            mAbort = true;
+            join();
+        }
+
+        void wait(Loading::Listener& listener)
+        {
+            mReporter.wait(listener);
+            join();
+        }
+
+    private:
+        void join()
+        {
+            for (std::thread& thread : mThreads)
+                if (thread.joinable())
+                    thread.join();
+        }
+
+        std::vector<VFS::Path::NormalizedView> mMeshes;
+        std::vector<ESM::RefId> mCellIds;
+        std::atomic<std::size_t> mNext{ 0 };
+        std::atomic<std::size_t> mFinished{ 0 };
+        std::atomic<bool> mAbort{ false };
+        Loading::Reporter mReporter;
+        std::mutex mMutex;
+        // Kept alive until the objects that use them are inserted.
+        std::set<osg::ref_ptr<const osg::Object>> mObjects;
+        std::set<std::shared_ptr<const void>> mOwnedObjects;
+        std::vector<std::thread> mThreads;
     };
 
     /// Worker thread item: update the resource system's cache, effectively deleting unused entries.
@@ -369,6 +455,22 @@ namespace MWWorld
     void CellPreloader::setWorkQueue(std::shared_ptr<SceneUtil::WorkQueue> workQueue)
     {
         mWorkQueue = std::move(workQueue);
+    }
+
+    void ModelPreloadDeleter::operator()(ModelPreload* preload) const
+    {
+        delete preload;
+    }
+
+    ModelPreloadPtr CellPreloader::startModelPreload(std::span<MWWorld::CellStore* const> cells)
+    {
+        return ModelPreloadPtr(new ModelPreload(cells, *mResourceSystem->getSceneManager(), *mBulletShapeManager,
+            *mResourceSystem->getKeyframeManager(), mPreloadInstances));
+    }
+
+    void CellPreloader::waitForModels(ModelPreload& preload, Loading::Listener& listener)
+    {
+        preload.wait(listener);
     }
 
     void CellPreloader::syncTerrainLoad(Loading::Listener& listener)
