@@ -4,7 +4,11 @@
 #include <osg/ShapeDrawable>
 #include <osgUtil/CullVisitor>
 
+#include <algorithm>
+#include <atomic>
 #include <limits>
+#include <thread>
+#include <vector>
 
 #include <components/esm/util.hpp>
 #include <components/loadinglistener/reporter.hpp>
@@ -559,12 +563,41 @@ namespace Terrain
 
         reporter.addTotal(vd->getNumEntries());
 
-        for (unsigned int i = 0, n = vd->getNumEntries(); i < n && !abort; ++i)
+        // Chunks can be built concurrently: culling already builds them while this runs on a worker thread. The
+        // node index is built here, before any helper reads it.
+        if (vd->hasChanged())
+            vd->buildNodeIndex();
+        const unsigned int numEntries = vd->getNumEntries();
+        std::atomic<unsigned int> next{ 0 };
+        const auto loadEntries = [&] {
+            for (unsigned int i; !abort && (i = next.fetch_add(1, std::memory_order_relaxed)) < numEntries;)
+            {
+                loadRenderingNode(vd->getEntry(i), vd, cellWorldSize, grid, true);
+                reporter.addProgress(1);
+            }
+        };
+        // While the game waits on this preload behind a loading screen, helper threads build the remaining chunks.
+        // A preload nobody waits for stays on this thread, so that it does not compete with the running game.
+        const unsigned int maxHelpers = std::min(std::max(std::thread::hardware_concurrency(), 3u) - 2, 6u);
+        std::vector<std::thread> helpers;
+        while (!abort)
         {
-            ViewDataEntry& entry = vd->getEntry(i);
-            loadRenderingNode(entry, vd, cellWorldSize, grid, true);
+            if (reporter.isWaitedOn())
+            {
+                helpers.reserve(maxHelpers);
+                for (unsigned int i = 0; i < maxHelpers; ++i)
+                    helpers.emplace_back(loadEntries);
+                loadEntries();
+                break;
+            }
+            const unsigned int i = next.fetch_add(1, std::memory_order_relaxed);
+            if (i >= numEntries)
+                break;
+            loadRenderingNode(vd->getEntry(i), vd, cellWorldSize, grid, true);
             reporter.addProgress(1);
         }
+        for (std::thread& helper : helpers)
+            helper.join();
     }
 
     void QuadTreeWorld::reportStats(unsigned int frameNumber, osg::Stats* stats)
