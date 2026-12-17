@@ -14,12 +14,18 @@
 #include <components/debug/debuglog.hpp>
 
 #include "mwbase/environment.hpp"
+#include "mwbase/luamanager.hpp"
+#include "mwbase/mechanicsmanager.hpp"
 #include "mwbase/statemanager.hpp"
 #include "mwbase/world.hpp"
 #include "mwphysics/raycasting.hpp"
 #include "mwrender/camera.hpp"
 #include "mwrender/renderingmanager.hpp"
+#include "mwmechanics/creaturestats.hpp"
+#include "mwmechanics/damagesourcetype.hpp"
+#include <components/esm3/loadweap.hpp>
 #include "mwworld/cell.hpp"
+#include "mwworld/class.hpp"
 #include "mwworld/cellstore.hpp"
 #include "mwworld/ptr.hpp"
 
@@ -50,6 +56,7 @@ namespace OMW
         constexpr std::uint32_t msgRequest = 2; // { u64 id; f32 min[3]; f32 max[3] }
         constexpr std::uint32_t msgPose = 3; // { f32 position[3]; f32 yaw }
         constexpr std::uint32_t msgRelease = 4; // {}
+        constexpr std::uint32_t msgHit = 5; // { f32 centre[3]; f32 radius; f32 damage }: the character's attack
         constexpr std::uint32_t msgState = 0x81; // { u32 generation; u32 worldspace; f32 position[3]; f32 yaw;
                                                  //   f32 water (the player's cell's water height; NaN: none) }
         constexpr std::uint32_t msgRegion = 0x82; // { u64 id; u32 generation; u32 ntris; f32 xyz[9 * ntris] }
@@ -280,6 +287,29 @@ namespace OMW
         mHavePose = false;
     }
 
+    void Bridge::hit(const osg::Vec3f& centre, float radius, float damage)
+    {
+        if (!std::isfinite(radius) || !std::isfinite(damage) || radius <= 0 || radius > 1000 || damage <= 0)
+            return;
+        // As the player's own melee hits: through Lua's combat handling, which takes the health off, makes the
+        // victim fight back and reports the assault.
+        const MWWorld::Ptr player = MWBase::Environment::get().getWorld()->getPlayerPtr();
+        std::vector<MWWorld::Ptr> actors;
+        MWBase::Environment::get().getMechanicsManager()->getActorsInRange(centre, radius, actors);
+        Log(Debug::Verbose) << "Bridge: a hit at " << centre.x() << ", " << centre.y() << ", " << centre.z()
+                            << " radius " << radius << " finds " << actors.size() << " actors";
+        for (const MWWorld::Ptr& actor : actors)
+        {
+            if (actor == player || !actor.getClass().isActor() || actor.getClass().getCreatureStats(actor).isDead())
+                continue;
+            Log(Debug::Info) << "Bridge: the character hits " << actor.getCellRef().getRefId() << " for " << damage;
+            MWBase::Environment::get().getWindowManager()->setEnemy(actor);
+            MWBase::Environment::get().getLuaManager()->onHit(player, actor, MWWorld::Ptr(), MWWorld::Ptr(),
+                ESM::Weapon::AT_Chop, 1.f, 1.f, damage, true, centre, true,
+                MWMechanics::DamageSourceType::Melee);
+        }
+    }
+
     void Bridge::stopFollowing()
     {
         if (mFollowing && inGame())
@@ -364,6 +394,14 @@ namespace OMW
                     std::memcpy(mPose, data, 16);
                     mHavePose = std::isfinite(mPose[0]) && std::isfinite(mPose[1]) && std::isfinite(mPose[2])
                         && std::isfinite(mPose[3]);
+                }
+                return;
+            case msgHit:
+                if (size >= 20 && mFollowing && inGame())
+                {
+                    float values[5];
+                    std::memcpy(values, data, sizeof values);
+                    hit(osg::Vec3f(values[0], values[1], values[2]), values[3], values[4]);
                 }
                 return;
             case msgRelease:

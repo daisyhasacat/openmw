@@ -22,6 +22,7 @@ Client to OpenMW:
 | 2    | REQUEST | `u64 id; f32 min[3]; f32 max[3]`          |
 | 3    | POSE    | `f32 position[3]; f32 yaw`                |
 | 4    | RELEASE | none                                      |
+| 5    | HIT     | `f32 centre[3]; f32 radius; f32 damage`   |
 
 OpenMW to client:
 
@@ -49,6 +50,11 @@ OpenMW to client:
   drowns nor takes damage while the client's character swims or fights; RELEASE or disconnecting
   turns collision back on and god mode off (unless it was on before). Moving the player streams
   cells as usual.
+- HIT is the character's attack, sent while it follows the player: every living actor within `radius`
+  of `centre` (other than the player) takes `damage` health as a melee hit by the player
+  (`LuaManager::onHit`, so the combat scripts handle it: the victim fights back or flees, and a crime
+  is reported as for the player's own assault), and becomes the HUD's enemy. Radius above 1000 or
+  damage at or below 0 is ignored.
 
 Nothing is answered outside a running game; requests wait until one runs.
 

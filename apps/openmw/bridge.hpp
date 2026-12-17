@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include <osg/Vec3f>
+
 union SDL_Event;
 
 namespace OMW
@@ -52,6 +54,7 @@ namespace OMW
         void showFrames();
         void stopShowingFrames();
         void stopFollowing();
+        void hit(const osg::Vec3f& centre, float radius, float damage);
         void unmapFrames();
         void setForwardingInput(bool forward);
         bool forwardEvent(const SDL_Event& event);
