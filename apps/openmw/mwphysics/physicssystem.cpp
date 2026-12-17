@@ -1,19 +1,25 @@
 #include "physicssystem.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <vector>
 
 #include <BulletCollision/BroadphaseCollision/btDbvtBroadphase.h>
 #include <BulletCollision/CollisionDispatch/btCollisionObject.h>
 #include <BulletCollision/CollisionDispatch/btCollisionWorld.h>
 #include <BulletCollision/CollisionDispatch/btDefaultCollisionConfiguration.h>
+#include <BulletCollision/CollisionShapes/btBoxShape.h>
+#include <BulletCollision/CollisionShapes/btCompoundShape.h>
+#include <BulletCollision/CollisionShapes/btConcaveShape.h>
 #include <BulletCollision/CollisionShapes/btConeShape.h>
 #include <BulletCollision/CollisionShapes/btConvexHullShape.h>
 #include <BulletCollision/CollisionShapes/btSphereShape.h>
 #include <BulletCollision/CollisionShapes/btStaticPlaneShape.h>
 
+#include <LinearMath/btAabbUtil2.h>
 #include <LinearMath/btIDebugDraw.h>
 #include <LinearMath/btQuickprof.h>
 #include <LinearMath/btVector3.h>
@@ -55,6 +61,94 @@
 
 namespace
 {
+    struct CollisionTriangleCollector : btTriangleCallback
+    {
+        CollisionTriangleCollector(const btVector3& min, const btVector3& max, std::vector<osg::Vec3f>& vertices)
+            : mMin(min)
+            , mMax(max)
+            , mVertices(vertices)
+        {
+        }
+
+        void processTriangle(btVector3* triangle, int, int) override
+        {
+            btVector3 worldTriangle[3];
+            for (int i = 0; i < 3; ++i)
+                worldTriangle[i] = mTransform(triangle[i]);
+
+            if (TestTriangleAgainstAabb2(worldTriangle, mMin, mMax))
+            {
+                for (const btVector3& vertex : worldTriangle)
+                    mVertices.emplace_back(Misc::Convert::toOsg(vertex));
+            }
+        }
+
+        void collect(const btCollisionShape& shape, const btTransform& transform)
+        {
+            if (shape.isCompound())
+            {
+                const auto& compound = static_cast<const btCompoundShape&>(shape);
+                for (int i = 0; i < compound.getNumChildShapes(); ++i)
+                    collect(*compound.getChildShape(i), transform * compound.getChildTransform(i));
+                return;
+            }
+
+            mTransform = transform;
+            if (shape.isConcave())
+            {
+                btVector3 localMin, localMax;
+                btTransformAabb(mMin, mMax, 0, transform.inverse(), localMin, localMax);
+                static_cast<const btConcaveShape&>(shape).processAllTriangles(this, localMin, localMax);
+            }
+            else if (shape.getShapeType() == BOX_SHAPE_PROXYTYPE)
+            {
+                const auto& box = static_cast<const btBoxShape&>(shape);
+                const btVector3 half = box.getHalfExtentsWithMargin();
+                const btVector3 corners[] = { { -half.x(), -half.y(), -half.z() },
+                    { half.x(), -half.y(), -half.z() }, { half.x(), half.y(), -half.z() },
+                    { -half.x(), half.y(), -half.z() }, { -half.x(), -half.y(), half.z() },
+                    { half.x(), -half.y(), half.z() }, { half.x(), half.y(), half.z() },
+                    { -half.x(), half.y(), half.z() } };
+                constexpr int faces[][4] = { { 3, 2, 1, 0 }, { 4, 5, 6, 7 }, { 0, 1, 5, 4 },
+                    { 1, 2, 6, 5 }, { 2, 3, 7, 6 }, { 3, 0, 4, 7 } };
+                for (const auto& face : faces)
+                {
+                    btVector3 first[] = { corners[face[0]], corners[face[1]], corners[face[2]] };
+                    btVector3 second[] = { corners[face[0]], corners[face[2]], corners[face[3]] };
+                    processTriangle(first, 0, 0);
+                    processTriangle(second, 0, 0);
+                }
+            }
+        }
+
+        btVector3 mMin;
+        btVector3 mMax;
+        std::vector<osg::Vec3f>& mVertices;
+        btTransform mTransform;
+    };
+
+    struct CollisionRegion : btBroadphaseAabbCallback
+    {
+        explicit CollisionRegion(CollisionTriangleCollector& collector)
+            : mCollector(collector)
+        {
+        }
+
+        bool process(const btBroadphaseProxy* proxy) override
+        {
+            constexpr int groups = MWPhysics::CollisionType_World | MWPhysics::CollisionType_HeightMap
+                | MWPhysics::CollisionType_Door;
+            if ((proxy->m_collisionFilterGroup & groups) != 0)
+            {
+                const auto& object = *static_cast<const btCollisionObject*>(proxy->m_clientObject);
+                mCollector.collect(*object.getCollisionShape(), object.getWorldTransform());
+            }
+            return true;
+        }
+
+        CollisionTriangleCollector& mCollector;
+    };
+
     void handleJump(const MWWorld::Ptr& ptr)
     {
         if (!ptr.getClass().isActor())
@@ -923,6 +1017,22 @@ namespace MWPhysics
         mWaterCollisionObject->setCollisionShape(mWaterCollisionShape.get());
         mTaskScheduler->addCollisionObject(
             mWaterCollisionObject.get(), CollisionType_Water, CollisionType_Actor | CollisionType_Projectile);
+    }
+
+    std::vector<osg::Vec3f> PhysicsSystem::getCollisionTriangles(
+        const osg::Vec3f& min, const osg::Vec3f& max) const
+    {
+        for (int i = 0; i < 3; ++i)
+        {
+            if (!std::isfinite(min[i]) || !std::isfinite(max[i]) || min[i] > max[i] || max[i] - min[i] > 8192.f)
+                throw std::invalid_argument("Collision query requires finite, ordered bounds up to 8192 units per axis");
+        }
+
+        std::vector<osg::Vec3f> vertices;
+        CollisionTriangleCollector collector(Misc::Convert::toBullet(min), Misc::Convert::toBullet(max), vertices);
+        CollisionRegion region(collector);
+        mTaskScheduler->aabbTest(collector.mMin, collector.mMax, region);
+        return vertices;
     }
 
     bool PhysicsSystem::isAreaOccupiedByOtherActor(

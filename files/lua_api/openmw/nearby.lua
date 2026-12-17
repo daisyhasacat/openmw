@@ -90,6 +90,17 @@
 -- })
 
 ---
+-- Query the current physics world for collision triangles from loaded terrain, world objects and doors.
+-- The result is a flat array of world-space positions, three consecutive vertices per triangle.
+-- Whole triangles are returned, so vertices can extend beyond the query box and overlapping queries can return the same triangle.
+-- Query again after streaming cells or moving objects. The result represents the geometry at the time of the query.
+-- Each axis must have finite, ordered bounds spanning at most 8192 world units.
+-- @function [parent=#nearby] getCollisionTriangles
+-- @param openmw.util#Vector3 min Lower corner of the query box.
+-- @param openmw.util#Vector3 max Upper corner of the query box.
+-- @return #list<openmw.util#Vector3>
+
+---
 -- A table of parameters for @{#nearby.castRenderingRay} and @{#nearby.asyncCastRenderingRay}
 -- @type CastRenderingRayOptions
 -- @field #any ignore A @{openmw.core#GameObject} or @{openmw.core#ObjectList} to ignore while doing the ray cast

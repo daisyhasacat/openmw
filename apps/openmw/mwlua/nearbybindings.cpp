@@ -118,6 +118,16 @@ namespace MWLua
                     { "VisualOnly", MWPhysics::CollisionType_VisualOnly },
                 }));
 
+        api["getCollisionTriangles"] = [](const glm::vec3& min, const glm::vec3& max, sol::this_state luaState) {
+            const auto* physics = MWBase::Environment::get().getWorld()->getRayCasting();
+            const auto vertices = physics->getCollisionTriangles(Misc::Convert::toOsg(min), Misc::Convert::toOsg(max));
+            sol::table result = sol::state_view(luaState).create_table(static_cast<int>(vertices.size()), 0);
+            int index = 1;
+            for (const osg::Vec3f& vertex : vertices)
+                result.raw_set(index++, Misc::Convert::toGlm(vertex));
+            return result;
+        };
+
         api["castRay"] = [](const glm::vec3& fromIn, const glm::vec3& toIn, sol::optional<sol::table> options) {
             const osg::Vec3f from = Misc::Convert::toOsg(fromIn);
             const osg::Vec3f to = Misc::Convert::toOsg(toIn);

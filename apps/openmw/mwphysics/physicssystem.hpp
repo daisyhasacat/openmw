@@ -215,6 +215,9 @@ namespace MWPhysics
             int mask = CollisionType_Default, int group = 0xff) const override;
         using RayCastingInterface::castRay;
 
+        std::vector<osg::Vec3f> getCollisionTriangles(
+            const osg::Vec3f& min, const osg::Vec3f& max) const override;
+
         RayCastingResult castSphere(const osg::Vec3f& from, const osg::Vec3f& to, float radius,
             int mask = CollisionType_Default, int group = 0xff) const override;
 
