@@ -1018,7 +1018,7 @@ namespace OMW
         if (mClient < 0 || !receive())
             return;
 
-        // The client draws its frames at OpenMW's size, so that they are shown pixel for pixel.
+        // The client draws its frames at the size OpenMW draws its 3D scene at, which the resolution scale reduces.
         int viewWidth = 0, viewHeight = 0;
         if (mViewSize)
             mViewSize(viewWidth, viewHeight);

@@ -56,6 +56,9 @@ namespace Metal
         /// Size of the window's backbuffer in pixels.
         osg::Vec2i getDrawableSize() const;
 
+        /// Size in pixels the 3D scene is drawn at: the backbuffer's, reduced by the resolution scale.
+        osg::Vec2i getSceneSize() const;
+
         void setVSync(bool vsync);
 
         /// Fraction of the backbuffer's width and height to render, stretched to fill the window. 1 renders every

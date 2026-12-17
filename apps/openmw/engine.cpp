@@ -1245,7 +1245,8 @@ void OMW::Engine::prepareEngine()
                 renderer->setOverlay(pixels, width, height, bytesPerRow, subject != nullptr ? &point : nullptr);
             });
             mBridge->setViewSize([renderer](int& width, int& height) {
-                const osg::Vec2i size = renderer->getDrawableSize();
+                // The 3D scene's size: the client's frames are drawn over it, scaled to the window.
+                const osg::Vec2i size = renderer->getSceneSize();
                 width = size.x();
                 height = size.y();
             });

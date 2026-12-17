@@ -228,6 +228,15 @@ namespace Metal
         return osg::Vec2i(width, height);
     }
 
+    osg::Vec2i Renderer::getSceneSize() const
+    {
+        osg::Vec2i size = getDrawableSize();
+        if (mImpl->mResolutionScale < 1.0f)
+            size = osg::Vec2i(std::max(1, static_cast<int>(size.x() * mImpl->mResolutionScale)),
+                std::max(1, static_cast<int>(size.y() * mImpl->mResolutionScale)));
+        return size;
+    }
+
     void Renderer::setVSync(bool vsync)
     {
 #if TARGET_OS_OSX
@@ -312,10 +321,7 @@ namespace Metal
                 return;
             // The scene's size, which is smaller than the screen when rendering at a reduced resolution. The GUI is
             // always drawn at the screen's size.
-            osg::Vec2i size = screenSize;
-            if (impl.mResolutionScale < 1.0f)
-                size = osg::Vec2i(std::max(1, static_cast<int>(size.x() * impl.mResolutionScale)),
-                    std::max(1, static_cast<int>(size.y() * impl.mResolutionScale)));
+            const osg::Vec2i size = getSceneSize();
             const bool scaled = size != screenSize;
 
             const CGSize drawableSize = CGSizeMake(screenSize.x(), screenSize.y());
