@@ -44,3 +44,38 @@ OpenMW to client:
   back on. Moving the player streams cells as usual.
 
 Nothing is answered outside a running game; requests wait until one runs.
+
+## Frames
+
+While the client moves the player, it may also show its own picture of the character in the player's
+place. It writes frames to `<socket path>.frames`, a file it maps shared, and OpenMW maps it read-only and
+checks it every frame. The file starts with a header (little-endian, 4096 bytes reserved):
+
+```c
+struct {
+    u32 magic;          // 0x31464B48, "HKF1"
+    u32 width, height;
+    u32 stride;         // bytes per row
+    u32 latest;         // the slot of the newest complete frame
+    u32 sequence;       // frames published so far; 0 while there are none
+    u32 reserved[2];
+    struct {
+        u32 sequence;
+        f32 position[3]; // the camera it was drawn from
+        f32 heading;     // z rotation: 0 faces +y, increasing clockwise
+        f32 pitch;       // radians, up positive
+        f32 roll;
+        f32 fovY;        // vertical field of view, degrees
+    } slots[3];
+};
+```
+
+Then three images, `stride * height` bytes each, from byte 4096 on: BGRA, 8 bits per channel, colour
+premultiplied by alpha, top row first. The client writes a slot other than `latest`, then sets `latest`
+and `sequence`. It replaces the file (by renaming a new one over it) when the size changes.
+
+For each new frame OpenMW puts its camera in static mode at that camera, overrides the field of view,
+hides the player's model and draws the image over the 3D scene, under the GUI
+(`Metal::Renderer::setOverlay`; the Metal renderer only). RELEASE or disconnecting puts the first-person
+camera, the field of view and the player back. The picture is drawn over everything in the scene: OpenMW's
+geometry does not hide the character yet.

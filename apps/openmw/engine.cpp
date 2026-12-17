@@ -1235,6 +1235,12 @@ void OMW::Engine::prepareEngine()
 
     mLuaManager = std::make_unique<MWLua::LuaManager>(mVFS.get(), mResDir / "lua_libs");
     mBridge = Bridge::create();
+#ifdef OPENMW_RENDERER_METAL
+    if (mBridge != nullptr)
+        if (Metal::Renderer* renderer = static_cast<Metal::Viewer&>(*mViewer).getRenderer())
+            mBridge->setOverlaySink([renderer](const void* pixels, unsigned width, unsigned height,
+                                        std::size_t bytesPerRow) { renderer->setOverlay(pixels, width, height, bytesPerRow); });
+#endif
     mEnvironment.setLuaManager(*mLuaManager);
 
     // Create input and UI first to set up a bootstrapping environment for

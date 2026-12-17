@@ -80,6 +80,11 @@ namespace Metal
         /// holds the 3D scene before the GUI is drawn over it, as for saved game screenshots.
         void requestCapture(CaptureCallback callback, bool includeGui = true);
 
+        /// Draws an image over the 3D scene and under the GUI, stretched over the screen, from the next frame on:
+        /// BGRA, 8 bits per channel, colour premultiplied by alpha, top row first. The pixels are copied. With
+        /// pixels null, no image is drawn.
+        void setOverlay(const void* pixels, unsigned width, unsigned height, std::size_t bytesPerRow);
+
     private:
         struct Impl;
         std::unique_ptr<Impl> mImpl;

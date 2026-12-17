@@ -1,7 +1,9 @@
 #ifndef OPENMW_APPS_OPENMW_BRIDGE_H
 #define OPENMW_APPS_OPENMW_BRIDGE_H
 
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -10,7 +12,9 @@ namespace OMW
 {
     /// A local socket through which another program (the A Hat in Time port) reads the collision around the
     /// player and moves the player. Started when OPENMW_BRIDGE_SOCKET names a Unix socket path; one client at a
-    /// time. Polled from the main thread once per frame. See docs/game-bridge.md for the protocol.
+    /// time. Polled from the main thread once per frame. The client may also publish frames of its own, with the
+    /// camera they were drawn from, in a shared file next to the socket; they are drawn over the scene from that
+    /// camera, in place of the player. See docs/game-bridge.md for the protocol.
     class Bridge
     {
     public:
@@ -20,6 +24,10 @@ namespace OMW
         ~Bridge();
 
         void update();
+
+        /// Receives the client's frames (BGRA, premultiplied, top row first), or null when there are none.
+        using OverlaySink = std::function<void(const void* pixels, unsigned width, unsigned height, std::size_t bytesPerRow)>;
+        void setOverlaySink(OverlaySink sink) { mOverlaySink = std::move(sink); }
 
     private:
         struct Request
@@ -37,6 +45,9 @@ namespace OMW
         void flush();
         void sendState();
         void answer(const Request& request);
+        void showFrames();
+        void stopShowingFrames();
+        void unmapFrames();
 
         std::string mPath;
         int mListen = -1;
@@ -50,6 +61,14 @@ namespace OMW
         bool mHavePose = false;
         float mPose[4] = {};
         bool mFollowing = false;
+
+        OverlaySink mOverlaySink;
+        void* mFrames = nullptr;
+        std::size_t mFramesSize = 0;
+        std::uint64_t mFramesFile = 0;
+        std::uint32_t mLastFrame = 0;
+        bool mShowingFrames = false;
+        unsigned mPlayerMask = 0;
     };
 }
 

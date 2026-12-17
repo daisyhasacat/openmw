@@ -103,6 +103,11 @@ namespace Metal
         // The GUI's depth at the drawable's size while the scene's depth is smaller.
         id<MTLTexture> mGuiDepth = nil;
         id<MTLRenderPipelineState> mPresentScaled = nil;
+        // setOverlay's image: one texture per frame in flight and one being written
+        id<MTLRenderPipelineState> mOverlayPipeline = nil;
+        id<MTLTexture> mOverlays[sMaxFramesInFlight + 1] = {};
+        std::size_t mOverlayIndex = 0;
+        bool mOverlayVisible = false;
         SceneEnvironment mEnvironment;
         id<MTLTexture> mDepthTexture = nil;
         // With shader water the depth is kept past the first part of the pass; otherwise it is memoryless.
@@ -183,6 +188,22 @@ namespace Metal
         if (impl.mPresentScaled == nil)
             throw std::runtime_error(
                 std::string("Failed to create scaled present pipeline: ") + error.localizedDescription.UTF8String);
+
+        MTLRenderPipelineDescriptor* overlay = [MTLRenderPipelineDescriptor new];
+        overlay.label = @"Overlay";
+        overlay.vertexFunction = getShaderFunction(library, "postVertex", nil);
+        overlay.fragmentFunction = getShaderFunction(library, "presentScaled", nil);
+        overlay.colorAttachments[0].pixelFormat = impl.mLayer.pixelFormat;
+        overlay.colorAttachments[0].blendingEnabled = YES;
+        overlay.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
+        overlay.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
+        overlay.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+        overlay.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+        overlay.depthAttachmentPixelFormat = sDepthFormat;
+        impl.mOverlayPipeline = [impl.mDevice newRenderPipelineStateWithDescriptor:overlay error:&error];
+        if (impl.mOverlayPipeline == nil)
+            throw std::runtime_error(
+                std::string("Failed to create overlay pipeline: ") + error.localizedDescription.UTF8String);
     }
 
     Renderer::~Renderer() = default;
@@ -242,6 +263,36 @@ namespace Metal
         // than recreating the drawable pool for every capture.
         mImpl->mLayer.framebufferOnly = NO;
         (includeGui ? mImpl->mCaptureRequests : mImpl->mSceneCaptureRequests).push_back(std::move(callback));
+    }
+
+    void Renderer::setOverlay(const void* pixels, unsigned width, unsigned height, std::size_t bytesPerRow)
+    {
+        Impl& impl = *mImpl;
+        if (pixels == nullptr || width == 0 || height == 0)
+        {
+            impl.mOverlayVisible = false;
+            return;
+        }
+        // The texture after the one drawn last: the frames in flight read the others.
+        const std::size_t index = (impl.mOverlayIndex + 1) % std::size(impl.mOverlays);
+        __strong id<MTLTexture>& texture = impl.mOverlays[index];
+        if (texture == nil || texture.width != width || texture.height != height)
+        {
+            MTLTextureDescriptor* descriptor =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                   width:width
+                                                                  height:height
+                                                               mipmapped:NO];
+            descriptor.usage = MTLTextureUsageShaderRead;
+            texture = [impl.mDevice newTextureWithDescriptor:descriptor];
+            texture.label = @"Overlay";
+        }
+        [texture replaceRegion:MTLRegionMake2D(0, 0, width, height)
+                   mipmapLevel:0
+                     withBytes:pixels
+                   bytesPerRow:bytesPerRow];
+        impl.mOverlayIndex = index;
+        impl.mOverlayVisible = true;
     }
 
     void Renderer::renderFrame(osgViewer::Viewer& viewer)
@@ -474,6 +525,22 @@ namespace Metal
                     [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
                     [encoder popDebugGroup];
                 }
+            }
+            if (impl.mOverlayVisible)
+            {
+                // In its own pass, whose attachments the overlay's pipeline matches.
+                if (!postProcessing && !scaled)
+                {
+                    [encoder endEncoding];
+                    beginGuiPass();
+                }
+                const float inverseScreenSize[2] = { 1.0f / screenSize.x(), 1.0f / screenSize.y() };
+                [encoder pushDebugGroup:@"Overlay"];
+                [encoder setRenderPipelineState:impl.mOverlayPipeline];
+                [encoder setFragmentTexture:impl.mOverlays[impl.mOverlayIndex] atIndex:0];
+                [encoder setFragmentBytes:&inverseScreenSize length:sizeof(inverseScreenSize) atIndex:0];
+                [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                [encoder popDebugGroup];
             }
             if (readable && !impl.mSceneCaptureRequests.empty())
             {

@@ -13,14 +13,20 @@
 #include "mwbase/statemanager.hpp"
 #include "mwbase/world.hpp"
 #include "mwphysics/raycasting.hpp"
+#include "mwrender/camera.hpp"
+#include "mwrender/renderingmanager.hpp"
 #include "mwworld/cell.hpp"
 #include "mwworld/cellstore.hpp"
 #include "mwworld/ptr.hpp"
 
+#include <components/sceneutil/positionattitudetransform.hpp>
+
 #ifndef _WIN32
 #include <cerrno>
 #include <fcntl.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 #endif
@@ -37,6 +43,29 @@ namespace OMW
         constexpr std::uint32_t msgRelease = 4; // {}
         constexpr std::uint32_t msgState = 0x81; // { u32 generation; u32 worldspace; f32 position[3]; f32 yaw }
         constexpr std::uint32_t msgRegion = 0x82; // { u64 id; u32 generation; u32 ntris; f32 xyz[9 * ntris] }
+
+        // The client's frames, in <socket>.frames: this header, then frameSlots images from byte framesData on.
+        constexpr std::uint32_t framesMagic = 0x31464B48; // "HKF1"
+        constexpr std::size_t frameSlots = 3;
+        constexpr std::size_t framesData = 4096;
+        struct FrameSlot
+        {
+            std::uint32_t mSequence;
+            float mPosition[3]; // the camera
+            float mHeading; // z rotation: 0 faces +y, increasing clockwise
+            float mPitch; // up positive
+            float mRoll;
+            float mFovY; // degrees
+        };
+        struct FramesHeader
+        {
+            std::uint32_t mMagic, mWidth, mHeight, mStride;
+            std::uint32_t mLatest; // the newest complete slot
+            std::uint32_t mSequence; // frames published so far
+            std::uint32_t mReserved[2];
+            FrameSlot mSlots[frameSlots];
+        };
+        static_assert(sizeof(FramesHeader) <= framesData);
 
         constexpr std::uint32_t maxMessage = 1 << 20;
         constexpr std::size_t maxPending = 256u << 20;
@@ -121,6 +150,7 @@ namespace OMW
 
     Bridge::~Bridge()
     {
+        unmapFrames();
         if (mClient >= 0)
             ::close(mClient);
         if (mListen >= 0)
@@ -162,6 +192,8 @@ namespace OMW
         ::close(mClient);
         mClient = -1;
         mRequests.clear();
+        stopShowingFrames();
+        unmapFrames();
         if (mFollowing && inGame())
         {
             MWBase::World* world = MWBase::Environment::get().getWorld();
@@ -246,6 +278,7 @@ namespace OMW
                 return;
             case msgRelease:
                 mHavePose = false;
+                stopShowingFrames();
                 if (mFollowing && inGame())
                 {
                     MWBase::World* world = MWBase::Environment::get().getWorld();
@@ -348,6 +381,105 @@ namespace OMW
         send(msgRegion, msg.data(), msg.size());
     }
 
+    void Bridge::unmapFrames()
+    {
+        if (mFrames != nullptr)
+            ::munmap(mFrames, mFramesSize);
+        mFrames = nullptr;
+        mFramesSize = 0;
+        mFramesFile = 0;
+    }
+
+    void Bridge::showFrames()
+    {
+        // The client replaces the file when the size of its frames changes.
+        const std::string path = mPath + ".frames";
+        struct stat st;
+        if (::stat(path.c_str(), &st) != 0)
+            return;
+        const std::uint64_t file = static_cast<std::uint64_t>(st.st_ino) ^ (static_cast<std::uint64_t>(st.st_dev) << 32);
+        if (file != mFramesFile || static_cast<std::size_t>(st.st_size) != mFramesSize)
+        {
+            unmapFrames();
+            if (static_cast<std::size_t>(st.st_size) < framesData)
+                return;
+            const int fd = ::open(path.c_str(), O_RDONLY);
+            if (fd < 0)
+                return;
+            void* map = ::mmap(nullptr, static_cast<std::size_t>(st.st_size), PROT_READ, MAP_SHARED, fd, 0);
+            ::close(fd);
+            if (map == MAP_FAILED)
+                return;
+            const auto* header = static_cast<const FramesHeader*>(map);
+            if (header->mMagic != framesMagic || header->mStride < header->mWidth * 4
+                || framesData + frameSlots * std::size_t(header->mStride) * header->mHeight
+                    > static_cast<std::size_t>(st.st_size))
+            {
+                ::munmap(map, static_cast<std::size_t>(st.st_size));
+                return;
+            }
+            mFrames = map;
+            mFramesSize = static_cast<std::size_t>(st.st_size);
+            mFramesFile = file;
+            Log(Debug::Info) << "Bridge: showing " << header->mWidth << "x" << header->mHeight << " frames from "
+                             << path;
+        }
+
+        const auto* header = static_cast<const volatile FramesHeader*>(mFrames);
+        const std::uint32_t sequence = header->mSequence;
+        const std::uint32_t slot = header->mLatest;
+        if (sequence == 0 || sequence == mLastFrame || slot >= frameSlots)
+            return;
+        mLastFrame = sequence;
+        FrameSlot meta;
+        std::memcpy(&meta, const_cast<const FrameSlot*>(&header->mSlots[slot]), sizeof meta);
+        const unsigned width = header->mWidth;
+        const unsigned height = header->mHeight;
+        const std::size_t stride = header->mStride;
+        if (!std::isfinite(meta.mPosition[0]) || !std::isfinite(meta.mPosition[1]) || !std::isfinite(meta.mPosition[2])
+            || !std::isfinite(meta.mHeading) || !std::isfinite(meta.mPitch) || !(meta.mFovY > 1 && meta.mFovY < 179))
+            return;
+
+        MWBase::World* world = MWBase::Environment::get().getWorld();
+        MWRender::Camera* camera = world->getCamera();
+        if (!mShowingFrames)
+        {
+            // The client's frame shows the character in the player's place.
+            camera->setMode(MWRender::Camera::Mode::Static, true);
+            if (SceneUtil::PositionAttitudeTransform* node = world->getPlayerPtr().getRefData().getBaseNode())
+            {
+                mPlayerMask = node->getNodeMask();
+                node->setNodeMask(0);
+            }
+            mShowingFrames = true;
+        }
+        camera->setStaticPosition(osg::Vec3d(meta.mPosition[0], meta.mPosition[1], meta.mPosition[2]));
+        camera->setYaw(-meta.mHeading, true);
+        camera->setPitch(meta.mPitch, true);
+        camera->setRoll(meta.mRoll);
+        world->getRenderingManager()->overrideFieldOfView(meta.mFovY);
+        if (mOverlaySink)
+            mOverlaySink(static_cast<const unsigned char*>(mFrames) + framesData + slot * stride * height, width,
+                height, stride);
+    }
+
+    void Bridge::stopShowingFrames()
+    {
+        if (!mShowingFrames)
+            return;
+        mShowingFrames = false;
+        mLastFrame = 0;
+        if (mOverlaySink)
+            mOverlaySink(nullptr, 0, 0, 0);
+        if (!inGame())
+            return;
+        MWBase::World* world = MWBase::Environment::get().getWorld();
+        world->getCamera()->setMode(MWRender::Camera::Mode::FirstPerson, true);
+        world->getRenderingManager()->resetFieldOfView();
+        if (SceneUtil::PositionAttitudeTransform* node = world->getPlayerPtr().getRefData().getBaseNode())
+            node->setNodeMask(mPlayerMask);
+    }
+
     void Bridge::update()
     {
         if (mListen < 0)
@@ -386,6 +518,9 @@ namespace OMW
                 ++mGeneration;
                 sendState();
             }
+
+            if (mFollowing)
+                showFrames();
 
             for (int i = 0; i < requestsPerFrame && !mRequests.empty() && mClient >= 0; ++i)
             {
