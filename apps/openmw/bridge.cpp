@@ -54,12 +54,13 @@ namespace OMW
         constexpr std::uint32_t protocolVersion = 1;
         constexpr std::uint32_t msgHello = 1; // { u32 version }
         constexpr std::uint32_t msgRequest = 2; // { u64 id; f32 min[3]; f32 max[3] }
-        constexpr std::uint32_t msgPose = 3; // { f32 position[3]; f32 yaw }
+        constexpr std::uint32_t msgPose = 3; // { f32 position[3]; f32 yaw; u32 teleports (from STATE) }
         constexpr std::uint32_t msgRelease = 4; // {}
         constexpr std::uint32_t msgHit = 5; // { f32 centre[3]; f32 radius; f32 damage }: the character's attack
         constexpr std::uint32_t msgState = 0x81; // { u32 generation; u32 worldspace; f32 position[3]; f32 yaw;
                                                  //   f32 water (the player's cell's water height; NaN: none);
-                                                 //   u32 flags (bit 0: the cell is outdoors) }
+                                                 //   u32 flags (bit 0: the cell is outdoors);
+                                                 //   u32 teleports (moves of the player by anything but POSE) }
         constexpr std::uint32_t msgRegion = 0x82; // { u64 id; u32 generation; u32 ntris; f32 xyz[9 * ntris] }
         constexpr std::uint32_t msgKey = 0x83; // { u32 scancode (USB HID usage); u32 down }
         constexpr std::uint32_t msgMouse = 0x84; // { u32 kind; i32 a; i32 b }: 0 move (dx, dy), 1 button (1 left,
@@ -175,6 +176,8 @@ namespace OMW
         auto bridge = std::make_unique<Bridge>(path);
         if (bridge->mListen < 0)
             return nullptr;
+        if (const char* key = std::getenv("OPENMW_BRIDGE_ACTIVATE"))
+            bridge->mActivateKey = std::atoi(key);
         if (const char* script = std::getenv("OPENMW_BRIDGE_INPUT"))
         {
             std::string entries(script);
@@ -311,6 +314,42 @@ namespace OMW
         }
     }
 
+    void Bridge::activate()
+    {
+        // As Morrowind's activation, but from the character rather than the camera, which is the client's, far
+        // behind it: what a ray of the activation distance from its chest hits first, trying straight ahead,
+        // then further to either side, up to 70 degrees.
+        MWBase::World* world = MWBase::Environment::get().getWorld();
+        const MWWorld::Ptr player = world->getPlayerPtr();
+        if (MWBase::Environment::get().getWindowManager()->isGuiMode())
+            return;
+        const ESM::Position& pos = player.getRefData().getPosition();
+        const osg::Vec3f from = pos.asVec3() + osg::Vec3f(0, 0, 50);
+        const float reach = world->getMaxActivationDistance() + 32;
+        const int mask = MWPhysics::CollisionType_World | MWPhysics::CollisionType_Door
+            | MWPhysics::CollisionType_Actor;
+        for (int k = 0; k <= 12; ++k)
+        {
+            const float turn = 0.2f * static_cast<float>((k + 1) / 2) * (k % 2 == 0 ? 1.f : -1.f);
+            const float yaw = pos.rot[2] + turn;
+            const osg::Vec3f to = from + osg::Vec3f(std::sin(yaw), std::cos(yaw), 0) * reach;
+            const MWPhysics::RayCastingResult result
+                = world->getRayCasting()->castRay(from, to, { player }, {}, mask);
+            Log(Debug::Verbose) << "Bridge: activation ray at " << yaw << " from " << from.x() << ", " << from.y()
+                                << ", " << from.z() << " hits "
+                                << (result.mHitObject.isEmpty() ? std::string(result.mHit ? "terrain" : "nothing")
+                                                                : result.mHitObject.getCellRef().getRefId().toDebugString());
+            if (!result.mHit || result.mHitObject.isEmpty())
+                continue;
+            const MWWorld::Ptr object = result.mHitObject;
+            if (!object.getClass().hasToolTip(object))
+                continue;
+            Log(Debug::Info) << "Bridge: the character activates " << object.getCellRef().getRefId();
+            MWBase::Environment::get().getLuaManager()->objectActivated(object, player);
+            return;
+        }
+    }
+
     void Bridge::stopFollowing()
     {
         if (mFollowing && inGame())
@@ -322,6 +361,7 @@ namespace OMW
         }
         mGodModeSet = false;
         mFollowing = false;
+        mHaveLastPose = false;
     }
 
     bool Bridge::receive()
@@ -392,6 +432,14 @@ namespace OMW
             case msgPose:
                 if (size >= 16)
                 {
+                    if (size >= 20)
+                    {
+                        // A pose from before OpenMW last moved the player itself would undo that move.
+                        std::uint32_t teleports;
+                        std::memcpy(&teleports, data + 16, 4);
+                        if (teleports != mTeleports)
+                            return;
+                    }
                     std::memcpy(mPose, data, 16);
                     mHavePose = std::isfinite(mPose[0]) && std::isfinite(mPose[1]) && std::isfinite(mPose[2])
                         && std::isfinite(mPose[3]);
@@ -469,7 +517,7 @@ namespace OMW
     {
         const MWWorld::Ptr player = MWBase::Environment::get().getWorld()->getPlayerPtr();
         const auto& pos = player.getRefData().getPosition();
-        unsigned char msg[32];
+        unsigned char msg[36];
         const MWWorld::Cell& cell = *player.getCell()->getCell();
         const std::uint32_t worldspace = hash32(cell.getWorldSpace().toString());
         const float water = cell.hasWater() ? cell.getWaterHeight() : std::numeric_limits<float>::quiet_NaN();
@@ -479,6 +527,7 @@ namespace OMW
         std::memcpy(msg + 8, values, 20);
         const std::uint32_t flags = (cell.isExterior() || cell.isQuasiExterior()) ? 1u : 0u;
         std::memcpy(msg + 28, &flags, 4);
+        std::memcpy(msg + 32, &mTeleports, 4);
         send(msgState, msg, sizeof msg);
     }
 
@@ -673,6 +722,9 @@ namespace OMW
                 // OpenMW keeps its console key and the system's shortcuts.
                 if (event.key.keysym.scancode == SDL_SCANCODE_GRAVE || (event.key.keysym.mod & KMOD_GUI) != 0)
                     return false;
+                if (event.type == SDL_KEYDOWN && event.key.repeat == 0
+                    && event.key.keysym.scancode == static_cast<SDL_Scancode>(mActivateKey))
+                    mActivate = true;
                 if (event.key.repeat == 0)
                 {
                     const std::uint32_t msg[2] = { static_cast<std::uint32_t>(event.key.keysym.scancode),
@@ -814,6 +866,18 @@ namespace OMW
         if (inGame())
         {
             MWBase::World* world = MWBase::Environment::get().getWorld();
+            if (mFollowing && mHaveLastPose
+                && (world->getPlayerPtr().getRefData().getPosition().asVec3() - mLastPose).length2() > 64.f * 64.f)
+            {
+                // Something else moved the player (a door, a script): the client follows it there.
+                ++mTeleports;
+                mHavePose = false;
+                mLastPose = world->getPlayerPtr().getRefData().getPosition().asVec3();
+                ++mGeneration;
+                sendState();
+                Log(Debug::Info) << "Bridge: the player was moved to " << mLastPose.x() << ", " << mLastPose.y()
+                                 << ", " << mLastPose.z() << " in " << world->getPlayerPtr().getCell()->getCell()->getDescription();
+            }
             if (mHavePose)
             {
                 MWWorld::Ptr player = world->getPlayerPtr();
@@ -832,6 +896,8 @@ namespace OMW
                 rot.z() = mPose[3];
                 world->rotateObject(player, rot, MWBase::RotationFlag_none);
                 mHavePose = false;
+                mLastPose = player.getRefData().getPosition().asVec3();
+                mHaveLastPose = true;
             }
 
             // The loaded collision changes with the active cells; a new generation tells the client to ask again.
@@ -846,6 +912,12 @@ namespace OMW
                 sendState();
             }
 
+            if (mActivate)
+            {
+                mActivate = false;
+                if (mFollowing)
+                    activate();
+            }
             if (mFollowing)
                 showFrames();
             sendInput();

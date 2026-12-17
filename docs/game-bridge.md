@@ -20,7 +20,7 @@ Client to OpenMW:
 | ---- | ------- | ----------------------------------------- |
 | 1    | HELLO   | `u32 version` (1)                         |
 | 2    | REQUEST | `u64 id; f32 min[3]; f32 max[3]`          |
-| 3    | POSE    | `f32 position[3]; f32 yaw`                |
+| 3    | POSE    | `f32 position[3]; f32 yaw; u32 teleports` |
 | 4    | RELEASE | none                                      |
 | 5    | HIT     | `f32 centre[3]; f32 radius; f32 damage`   |
 
@@ -28,7 +28,7 @@ OpenMW to client:
 
 | type | name   | payload                                                        |
 | ---- | ------ | -------------------------------------------------------------- |
-| 0x81 | STATE  | `u32 generation; u32 worldspace; f32 position[3]; f32 yaw; f32 water; u32 flags` |
+| 0x81 | STATE  | `u32 generation; u32 worldspace; f32 position[3]; f32 yaw; f32 water; u32 flags; u32 teleports` |
 | 0x82 | REGION | `u64 id; u32 generation; u32 ntris; f32 xyz[9 * ntris]`        |
 | 0x83 | KEY    | `u32 scancode; u32 down`                                       |
 | 0x84 | MOUSE  | `u32 kind; i32 a; i32 b`                                       |
@@ -44,13 +44,22 @@ OpenMW to client:
   ask again for the regions it holds. `worldspace` is a 32-bit FNV-1a hash of the player cell's
   worldspace id; `position` and `yaw` are the player's; `water` is the height of the player cell's
   water (-1 in exteriors, as OpenMW draws it), or NaN if the cell has none; `flags` bit 0 is set
-  when the cell is outdoors (an exterior or a quasi-exterior). Clients that read only the first 24
-  or 28 bytes still work.
+  when the cell is outdoors (an exterior or a quasi-exterior); `teleports` counts the times OpenMW
+  moved the player itself while the client was moving it (see POSE). Clients that read only the
+  first 24, 28 or 32 bytes still work.
 - POSE moves the player (feet position and z rotation). The first one turns off the player's
   collision, so OpenMW's physics neither pushes nor drops it, and turns on god mode, so it neither
   drowns nor takes damage while the client's character swims or fights; RELEASE or disconnecting
   turns collision back on and god mode off (unless it was on before). Moving the player streams
-  cells as usual.
+  cells as usual. When something else moves the player more than 64 units from the last pose (a
+  door, a script, `coc`), OpenMW counts a teleport and sends STATE at once; POSEs carrying an older
+  `teleports` are dropped, as they would undo the move, so the client should anchor its character
+  again at STATE's position. POSEs of 16 bytes are always applied.
+- While the client's frames are shown, `OPENMW_BRIDGE_ACTIVATE` (an SDL scancode, default 8, E)
+  also activates what the character faces, as Morrowind's activation does what the crosshair
+  points at: the first object with a tooltip (a door, an actor, a container) that a ray of the
+  activation distance (plus 32) from 50 units above the player's feet hits, trying its facing,
+  then 0.2 radians further to either side up to 1.2. The key still goes to the client.
 - HIT is the character's attack, sent while it follows the player: every living actor within `radius`
   of `centre` (other than the player) takes `damage` health as a melee hit by the player
   (`LuaManager::onHit`, so the combat scripts handle it: the victim fights back or flees, and a crime

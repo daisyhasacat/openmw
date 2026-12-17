@@ -55,6 +55,7 @@ namespace OMW
         void stopShowingFrames();
         void stopFollowing();
         void hit(const osg::Vec3f& centre, float radius, float damage);
+        void activate();
         void unmapFrames();
         void setForwardingInput(bool forward);
         bool forwardEvent(const SDL_Event& event);
@@ -74,6 +75,13 @@ namespace OMW
         float mPose[4] = {};
         bool mFollowing = false;
         bool mGodModeSet = false; // god mode was turned on for following, and goes off after
+        // Moves of the player by anything but POSE (a door, a script): POSEs from before the latest are stale
+        std::uint32_t mTeleports = 0;
+        osg::Vec3f mLastPose;
+        bool mHaveLastPose = false;
+        // OPENMW_BRIDGE_ACTIVATE: the key (SDL scancode) that also activates what the character faces
+        int mActivateKey = 8; // E
+        bool mActivate = false;
 
         OverlaySink mOverlaySink;
         void* mFrames = nullptr;
