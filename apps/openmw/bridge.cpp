@@ -12,6 +12,7 @@
 #include <osg/Vec3f>
 
 #include <components/debug/debuglog.hpp>
+#include <components/settings/values.hpp>
 
 #include "mwbase/environment.hpp"
 #include "mwbase/luamanager.hpp"
@@ -73,6 +74,7 @@ namespace OMW
         constexpr std::uint32_t msgPad = 0x85; // XInput's gamepad: { u8 connected, lt, rt, 0; u16 buttons, 0;
                                                // i16 lx, ly, rx, ry } (y up)
         constexpr std::uint32_t msgHurt = 0x86; // { f32 health }: health the player lost while following
+        constexpr std::uint32_t msgView = 0x87; // { u32 width; u32 height }: the size OpenMW renders at, in pixels
 
         std::uint16_t xinputButton(int button)
         {
@@ -275,6 +277,7 @@ namespace OMW
         ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
 #endif
         mClient = fd;
+        mSentViewWidth = mSentViewHeight = 0;
         mIn.clear();
         mOut.clear();
         mOutSent = 0;
@@ -1014,6 +1017,24 @@ namespace OMW
         accept();
         if (mClient < 0 || !receive())
             return;
+
+        // The client draws its frames at OpenMW's size, so that they are shown pixel for pixel.
+        int viewWidth = 0, viewHeight = 0;
+        if (mViewSize)
+            mViewSize(viewWidth, viewHeight);
+        else
+        {
+            viewWidth = Settings::video().mResolutionX;
+            viewHeight = Settings::video().mResolutionY;
+        }
+        if (viewWidth > 0 && viewHeight > 0 && (viewWidth != mSentViewWidth || viewHeight != mSentViewHeight))
+        {
+            mSentViewWidth = viewWidth;
+            mSentViewHeight = viewHeight;
+            const std::uint32_t msg[2] = { static_cast<std::uint32_t>(viewWidth), static_cast<std::uint32_t>(viewHeight) };
+            send(msgView, msg, sizeof msg);
+            Log(Debug::Info) << "Bridge: asking for " << viewWidth << "x" << viewHeight << " frames";
+        }
 
         if (inGame())
         {

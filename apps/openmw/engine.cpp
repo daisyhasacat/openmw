@@ -1238,11 +1238,18 @@ void OMW::Engine::prepareEngine()
 #ifdef OPENMW_RENDERER_METAL
     if (mBridge != nullptr)
         if (Metal::Renderer* renderer = static_cast<Metal::Viewer&>(*mViewer).getRenderer())
+        {
             mBridge->setOverlaySink([renderer](const void* pixels, unsigned width, unsigned height,
                                         std::size_t bytesPerRow, const float* subject) {
                 const osg::Vec3f point = subject != nullptr ? osg::Vec3f(subject[0], subject[1], subject[2]) : osg::Vec3f();
                 renderer->setOverlay(pixels, width, height, bytesPerRow, subject != nullptr ? &point : nullptr);
             });
+            mBridge->setViewSize([renderer](int& width, int& height) {
+                const osg::Vec2i size = renderer->getDrawableSize();
+                width = size.x();
+                height = size.y();
+            });
+        }
 #endif
     mEnvironment.setLuaManager(*mLuaManager);
 

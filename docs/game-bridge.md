@@ -35,7 +35,11 @@ OpenMW to client:
 | 0x84 | MOUSE  | `u32 kind; i32 a; i32 b`                                       |
 | 0x85 | PAD    | `u8 connected, lt, rt, pad; u16 buttons, pad; i16 lx, ly, rx, ry` |
 | 0x86 | HURT   | `f32 health`                                                   |
+| 0x87 | VIEW   | `u32 width; u32 height`                                        |
 
+- VIEW gives the size in pixels that OpenMW renders at (its drawable), when the client connects and
+  whenever it changes, so that the client can draw its frames at the same size: frames of another
+  size are scaled to the window.
 - REQUEST asks for the collision triangles in a box, as `openmw.nearby.getCollisionTriangles`
   gives them: whole triangles of world geometry, terrain and doors (not actors) that touch the box,
   from the cells loaded now. Each axis may span at most 8192 units; a box that does not qualify is

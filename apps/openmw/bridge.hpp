@@ -40,6 +40,9 @@ namespace OMW
         using OverlaySink = std::function<void(
             const void* pixels, unsigned width, unsigned height, std::size_t bytesPerRow, const float* subject)>;
         void setOverlaySink(OverlaySink sink) { mOverlaySink = std::move(sink); }
+        // The size OpenMW renders at, in pixels; the client renders its frames at it too (VIEW).
+        using ViewSize = std::function<void(int& width, int& height)>;
+        void setViewSize(ViewSize size) { mViewSize = std::move(size); }
 
     private:
         struct Request
@@ -103,6 +106,9 @@ namespace OMW
         osg::Vec3f mLastStrokePos;
 
         OverlaySink mOverlaySink;
+        ViewSize mViewSize;
+        int mSentViewWidth = 0;
+        int mSentViewHeight = 0;
         void* mFrames = nullptr;
         std::size_t mFramesSize = 0;
         std::uint64_t mFramesFile = 0;
