@@ -23,6 +23,7 @@ Client to OpenMW:
 | 3    | POSE    | `f32 position[3]; f32 yaw; u32 teleports` |
 | 4    | RELEASE | none                                      |
 | 5    | HIT     | `f32 centre[3]; f32 radius; f32 damage`   |
+| 6    | DIED    | none                                      |
 
 OpenMW to client:
 
@@ -33,6 +34,7 @@ OpenMW to client:
 | 0x83 | KEY    | `u32 scancode; u32 down`                                       |
 | 0x84 | MOUSE  | `u32 kind; i32 a; i32 b`                                       |
 | 0x85 | PAD    | `u8 connected, lt, rt, pad; u16 buttons, pad; i16 lx, ly, rx, ry` |
+| 0x86 | HURT   | `f32 health`                                                   |
 
 - REQUEST asks for the collision triangles in a box, as `openmw.nearby.getCollisionTriangles`
   gives them: whole triangles of world geometry, terrain and doors (not actors) that touch the box,
@@ -48,9 +50,11 @@ OpenMW to client:
   moved the player itself while the client was moving it (see POSE). Clients that read only the
   first 24, 28 or 32 bytes still work.
 - POSE moves the player (feet position and z rotation). The first one turns off the player's
-  collision, so OpenMW's physics neither pushes nor drops it, and turns on god mode, so it neither
-  drowns nor takes damage while the client's character swims or fights; RELEASE or disconnecting
-  turns collision back on and god mode off (unless it was on before). Moving the player streams
+  collision, so OpenMW's physics neither pushes nor drops it, and the player starts following the
+  client's character: its health is held 10000 above its maximum, so that no blow kills it, and
+  each frame what it lost (from weapons, spells, anything) is sent as HURT and put back; its breath
+  is kept full (its head is under water whenever the character swims). RELEASE or disconnecting
+  turns collision back on and gives back the health the player had. Moving the player streams
   cells as usual. When something else moves the player more than 64 units from the last pose (a
   door, a script, `coc`), OpenMW counts a teleport and sends STATE at once; POSEs carrying an older
   `teleports` are dropped, as they would undo the move, so the client should anchor its character
@@ -68,6 +72,8 @@ OpenMW to client:
   (`LuaManager::onHit`, so the combat scripts handle it: the victim fights back or flees, and a crime
   is reported as for the player's own assault), and becomes the HUD's enemy. Radius above 1000 or
   damage at or below 0 is ignored.
+- DIED says the character died and its game brought it back: every actor fighting the player
+  stops (`MechanicsManager::stopCombat`), so it is not killed again at once.
 
 Nothing is answered outside a running game; requests wait until one runs.
 

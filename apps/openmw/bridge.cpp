@@ -23,6 +23,9 @@
 #include "mwrender/camera.hpp"
 #include "mwrender/renderingmanager.hpp"
 #include "mwmechanics/creaturestats.hpp"
+#include "mwmechanics/npcstats.hpp"
+#include "mwworld/esmstore.hpp"
+#include <components/esm3/loadgmst.hpp>
 #include "mwmechanics/damagesourcetype.hpp"
 #include <components/esm3/loadweap.hpp>
 #include "mwworld/cell.hpp"
@@ -57,6 +60,7 @@ namespace OMW
         constexpr std::uint32_t msgRequest = 2; // { u64 id; f32 min[3]; f32 max[3] }
         constexpr std::uint32_t msgPose = 3; // { f32 position[3]; f32 yaw; u32 teleports (from STATE) }
         constexpr std::uint32_t msgRelease = 4; // {}
+        constexpr std::uint32_t msgDied = 6; // {}: the character died (and came back)
         constexpr std::uint32_t msgHit = 5; // { f32 centre[3]; f32 radius; f32 damage }: the character's attack
         constexpr std::uint32_t msgState = 0x81; // { u32 generation; u32 worldspace; f32 position[3]; f32 yaw;
                                                  //   f32 water (the player's cell's water height; NaN: none);
@@ -68,6 +72,7 @@ namespace OMW
                                                  // 2 right, 3 middle; down), 2 wheel (120 per notch)
         constexpr std::uint32_t msgPad = 0x85; // XInput's gamepad: { u8 connected, lt, rt, 0; u16 buttons, 0;
                                                // i16 lx, ly, rx, ry } (y up)
+        constexpr std::uint32_t msgHurt = 0x86; // { f32 health }: health the player lost while following
 
         std::uint16_t xinputButton(int button)
         {
@@ -315,6 +320,40 @@ namespace OMW
         }
     }
 
+    void Bridge::guardHealth(const MWWorld::Ptr& player)
+    {
+        MWMechanics::NpcStats& stats = player.getClass().getNpcStats(player);
+        MWMechanics::DynamicStat<float> health = stats.getHealth();
+        const float top = health.getModified() + 10000.f;
+        if (!mHealthGuarded)
+        {
+            mSavedHealth = health.getCurrent();
+            mHealthGuarded = true;
+        }
+        else if (health.getCurrent() < top - 0.01f)
+        {
+            // Far more than any blow: something put the health back under its maximum, not a hurt.
+            const float lost = top - health.getCurrent();
+            if (lost < 5000.f)
+            {
+                Log(Debug::Info) << "Bridge: the character loses " << lost << " health";
+                send(msgHurt, &lost, sizeof lost);
+            }
+        }
+        if (health.getCurrent() != top)
+        {
+            health.setCurrent(top, false, true);
+            stats.setHealth(health);
+        }
+        // Its head is under water whenever the character swims: no drowning.
+        static const float holdBreath = MWBase::Environment::get()
+                                            .getESMStore()
+                                            ->get<ESM::GameSetting>()
+                                            .find("fHoldBreathTime")
+                                            ->mValue.getFloat();
+        stats.setTimeToStartDrowning(holdBreath);
+    }
+
     void Bridge::swimSounds(const MWWorld::Ptr& player)
     {
         const MWWorld::Cell& cell = *player.getCell()->getCell();
@@ -384,11 +423,17 @@ namespace OMW
         if (mFollowing && inGame())
         {
             MWBase::World* world = MWBase::Environment::get().getWorld();
-            world->setActorCollisionMode(world->getPlayerPtr(), true, true);
-            if (mGodModeSet && world->getGodModeState())
-                world->toggleGodMode();
+            const MWWorld::Ptr player = world->getPlayerPtr();
+            world->setActorCollisionMode(player, true, true);
+            if (mHealthGuarded)
+            {
+                MWMechanics::CreatureStats& stats = player.getClass().getCreatureStats(player);
+                MWMechanics::DynamicStat<float> health = stats.getHealth();
+                health.setCurrent(std::min(mSavedHealth, health.getModified()));
+                stats.setHealth(health);
+            }
         }
-        mGodModeSet = false;
+        mHealthGuarded = false;
         mFollowing = false;
         mHaveLastPose = false;
     }
@@ -480,6 +525,18 @@ namespace OMW
                     float values[5];
                     std::memcpy(values, data, sizeof values);
                     hit(osg::Vec3f(values[0], values[1], values[2]), values[3], values[4]);
+                }
+                return;
+            case msgDied:
+                if (mFollowing && inGame())
+                {
+                    // Its game brings the character back; whoever was fighting the player stops, so that it does not
+                    // die again at once.
+                    MWBase::MechanicsManager* mechanics = MWBase::Environment::get().getMechanicsManager();
+                    const MWWorld::Ptr player = MWBase::Environment::get().getWorld()->getPlayerPtr();
+                    for (const MWWorld::Ptr& actor : mechanics->getActorsFighting(player))
+                        mechanics->stopCombat(actor);
+                    Log(Debug::Info) << "Bridge: the character died; its enemies stop fighting";
                 }
                 return;
             case msgRelease:
@@ -913,11 +970,8 @@ namespace OMW
                 if (!mFollowing)
                 {
                     // The client owns the player's movement: OpenMW's physics must not push or drop it, and
-                    // OpenMW must not hurt it (its head is under water whenever the character swims).
+                    // OpenMW's blows go to the client's character (guardHealth).
                     world->setActorCollisionMode(player, false, false);
-                    mGodModeSet = !world->getGodModeState();
-                    if (mGodModeSet)
-                        world->toggleGodMode();
                     mFollowing = true;
                 }
                 player = world->moveObject(player, osg::Vec3f(mPose[0], mPose[1], mPose[2]));
@@ -942,6 +996,8 @@ namespace OMW
                 sendState();
             }
 
+            if (mFollowing)
+                guardHealth(world->getPlayerPtr());
             if (mActivate)
             {
                 mActivate = false;

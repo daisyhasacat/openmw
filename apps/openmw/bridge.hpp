@@ -62,6 +62,7 @@ namespace OMW
         void hit(const osg::Vec3f& centre, float radius, float damage);
         void activate();
         void swimSounds(const MWWorld::Ptr& player);
+        void guardHealth(const MWWorld::Ptr& player);
         void unmapFrames();
         void setForwardingInput(bool forward);
         bool forwardEvent(const SDL_Event& event);
@@ -80,7 +81,10 @@ namespace OMW
         bool mHavePose = false;
         float mPose[4] = {};
         bool mFollowing = false;
-        bool mGodModeSet = false; // god mode was turned on for following, and goes off after
+        // While following, the player's health is held far above its maximum, so that no blow kills it, and what
+        // it loses goes to the client's character (HURT); the health it had comes back after.
+        bool mHealthGuarded = false;
+        float mSavedHealth = 0;
         // Moves of the player by anything but POSE (a door, a script): POSEs from before the latest are stale
         std::uint32_t mTeleports = 0;
         osg::Vec3f mLastPose;
