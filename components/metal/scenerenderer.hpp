@@ -116,8 +116,10 @@ namespace Metal
 
         /// Draws the culled scene. Returns the number of draw calls issued. The scene's pass is split with
         /// captureOpaque, if given, before the first shader water draw; encoder is then the continuing encoder.
+        /// viewport is the pass's viewport; with it, the first-person bin draws in front of the scene.
         unsigned draw(__strong id<MTLRenderCommandEncoder>& encoder, FrameAllocator& allocator, TextureCache& textures,
-            const OpaqueCapture& captureOpaque = {}, MTLPixelFormat normalsFormat = MTLPixelFormatInvalid);
+            const OpaqueCapture& captureOpaque = {}, MTLPixelFormat normalsFormat = MTLPixelFormatInvalid,
+            const MTLViewport* viewport = nullptr);
 
         /// Where draw records whether any sample of the water surface passes the depth test, in the pass's visibility
         /// result buffer; none disables it.
@@ -389,6 +391,7 @@ namespace Metal
         id<MTLTexture> getRenderTargetDepth(unsigned width, unsigned height);
 
         void drawBin(const osgUtil::RenderBin& bin, DrawContext& context);
+        void drawBinLeaves(const osgUtil::RenderBin& bin, DrawContext& context);
         bool drawWaterSortedLeaves(const std::vector<const osgUtil::RenderLeaf*>& leaves, DrawContext& context);
         void drawLeaf(const osgUtil::RenderLeaf& leaf, DrawContext& context);
         void drawGeometry(const osg::Geometry& geometry, const ResolvedState& state, const osg::Matrixd& modelView,

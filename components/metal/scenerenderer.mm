@@ -87,6 +87,10 @@ namespace Metal
         // whichever API rendered them. Metal's render targets run top-down, hence a Y flip of clip space.
         const osg::Matrixd sRenderTargetFlip = osg::Matrixd::scale(1.0, -1.0, 1.0);
 
+        // MWRender::RenderBin_FirstPerson, whose "DepthClear" bin OpenGL draws after clearing depth.
+        constexpr int sFirstPersonBin = 12;
+        constexpr double sFirstPersonDepthSlice = METAL_FIRST_PERSON_DEPTH_SLICE;
+
         // Must match ::DrawUniforms in files/shaders/metal/shaderinterface.h, which uses simd types.
         struct DrawUniforms
         {
@@ -278,6 +282,8 @@ namespace Metal
         // osg::PolygonOffset as depth bias, and GL_DEPTH_CLAMP
         osg::Vec2f mBoundDepthBias = osg::Vec2f();
         MTLDepthClipMode mBoundDepthClipMode = MTLDepthClipModeClip;
+        // The main pass's viewport, which the first-person bin narrows to its own depth slice
+        std::optional<MTLViewport> mViewport = std::nullopt;
         // The stage's osg::ClipNode plane, in eye space
         std::optional<osg::Vec4f> mClipPlane = std::nullopt;
         osg::Vec4f mWaterClipPlane{};
@@ -524,10 +530,13 @@ namespace Metal
     }
 
     unsigned SceneRenderer::draw(__strong id<MTLRenderCommandEncoder>& encoder, FrameAllocator& allocator,
-        TextureCache& textures, const OpaqueCapture& captureOpaque, MTLPixelFormat normalsFormat)
+        TextureCache& textures, const OpaqueCapture& captureOpaque, MTLPixelFormat normalsFormat,
+        const MTLViewport* viewport)
     {
         DrawContext context{ encoder, allocator, textures, mColorFormat, mDepthFormat };
         context.mNormalsFormat = normalsFormat;
+        if (viewport != nullptr)
+            context.mViewport = *viewport;
         context.beginEncoder(encoder, MTLWindingCounterClockwise);
         context.mClipPlane = getStageClipPlane(*mRenderStage);
         context.mWaterVisibilityOffset = mWaterVisibilityOffset;
@@ -993,6 +1002,25 @@ namespace Metal
         if (const osg::StateSet* stateSet = bin.getStateSet(); stateSet && stateSet->getDefinePair("DISTORTION"))
             return;
 
+        // OpenGL clears depth before the first-person bin (DepthClearCallback), so the world never hides the
+        // hands. Metal cannot clear mid-pass: draw the bin into the depth slice nearest the eye instead (reversed
+        // depth, so [1 - slice, 1]). It still depth tests against itself, and nothing in the scene reaches it.
+        if (bin.getBinNum() == sFirstPersonBin && bin.getDrawCallback() != nullptr && context.mViewport
+            && bin.getStage() == mRenderStage.get())
+        {
+            MTLViewport slice = *context.mViewport;
+            slice.znear = 1.0 - sFirstPersonDepthSlice;
+            slice.zfar = 1.0;
+            [context.mEncoder setViewport:slice];
+            drawBinLeaves(bin, context);
+            [context.mEncoder setViewport:*context.mViewport];
+            return;
+        }
+        drawBinLeaves(bin, context);
+    }
+
+    void SceneRenderer::drawBinLeaves(const osgUtil::RenderBin& bin, DrawContext& context)
+    {
         // Same order as osgUtil::RenderBin::draw: negative bins, then this bin's leaves, then the rest.
         for (const auto& [number, child] : bin.getRenderBinList())
             if (number < 0)

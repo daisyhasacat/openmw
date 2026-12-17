@@ -436,7 +436,7 @@ namespace Metal
                     return next;
                 };
             impl.mStatistics.mDrawCalls = impl.mScene->draw(encoder, *impl.mAllocator, *impl.mTextures, captureOpaque,
-                normals ? PostProcessRenderer::sNormalsFormat : MTLPixelFormatInvalid);
+                normals ? PostProcessRenderer::sNormalsFormat : MTLPixelFormatInvalid, &viewport);
             if (captureWater && !postProcessing)
                 [encoder setDepthStoreAction:MTLStoreActionDontCare];
 

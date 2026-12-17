@@ -14,6 +14,10 @@
 #define METAL_INT4 simd_int4
 #endif
 
+// The first-person bin draws into this slice of window depth nearest the eye, [1 - slice, 1] in reversed depth,
+// in front of the scene (OpenGL clears depth for it instead). A portal surface inside the near plane stops below it.
+#define METAL_FIRST_PERSON_DEPTH_SLICE (1.0 / 1024.0)
+
 // The world shaders are specialized per pipeline with these function constants rather than branching on uniforms.
 enum MetalFunctionConstant
 {
