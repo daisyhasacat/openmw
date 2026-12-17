@@ -1736,6 +1736,16 @@ namespace Metal
                                                offset:*context.mWaterVisibilityOffset];
             context.mWaterDrawn = true;
         }
+        // A portal surface clamps depth instead of being cut by the near plane (GL_DEPTH_CLAMP), so it covers the
+        // opening until the eye crosses. Clamped, it would sit at the nearest depth, over the first-person slice:
+        // keep its depth range just below that slice.
+        const bool portalRange = state.mKind == ShaderKind::Portal && context.mViewport;
+        if (portalRange)
+        {
+            MTLViewport range = *context.mViewport;
+            range.zfar = 1.0 - 2.0 * sFirstPersonDepthSlice;
+            [context.mEncoder setViewport:range];
+        }
         if (const osg::Geometry* geometry = drawable->asGeometry())
             drawGeometry(*geometry, state, *leaf._modelview, projection, context);
         else if (const auto* particles = dynamic_cast<const osgParticle::ParticleSystem*>(drawable))
@@ -1743,6 +1753,8 @@ namespace Metal
         if (countWater)
             [context.mEncoder setVisibilityResultMode:MTLVisibilityResultModeDisabled
                                                offset:*context.mWaterVisibilityOffset];
+        if (portalRange)
+            [context.mEncoder setViewport:*context.mViewport];
     }
 
     bool SceneRenderer::prepareDraw(const ResolvedState& state, const MaterialBinding& binding,

@@ -173,10 +173,6 @@ static WorldVertexOut transformVertex(WorldVertexIn in, constant DrawUniforms& u
     // The CPU projection already maps depth to Metal's reversed [w, 0] range.
     out.position = u.modelViewProjection * float4(in.position, 1.0);
     out.clipPosition = out.position;
-    // Reversed depth: retain portal coverage inside the near plane until the camera crosses the opening, but stay
-    // behind the first-person slice so the opening never hides the hands or a held weapon.
-    if (sShaderMode == MetalShaderModePortal)
-        out.position.z = min(out.position.z, out.position.w * (1.0 - 2.0 * METAL_FIRST_PERSON_DEPTH_SLICE));
     out.texCoord = (u.diffuseTexMatrix * float4(in.texCoord, 0.0, 1.0)).xy;
     out.blendMapTexCoord = (u.blendMapTexMatrix * float4(in.texCoord1, 0.0, 1.0)).xy;
     out.color = in.color;

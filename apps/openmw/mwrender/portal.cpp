@@ -609,11 +609,6 @@ namespace MWRender
                 void main() {
                     gl_Position = gl_ModelViewProjectionMatrix * gl_Vertex;
                     portalPosition = gl_Position;
-                    // Keep the opening covered until crossing, even inside the camera's near plane.
-                    if (portalReverseZ)
-                        gl_Position.z = min(gl_Position.z, gl_Position.w);
-                    else
-                        gl_Position.z = max(gl_Position.z, -gl_Position.w);
                 }
             )"));
             program->addShader(new osg::Shader(osg::Shader::FRAGMENT, R"(
@@ -627,8 +622,11 @@ namespace MWRender
             )"));
             state->setAttributeAndModes(program, osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
             state->addUniform(new osg::Uniform("portalTexture", 0));
-            state->addUniform(new osg::Uniform("portalReverseZ", SceneUtil::AutoDepth::isReversed()));
             state->setAttributeAndModes(new SceneUtil::AutoDepth, osg::StateAttribute::ON);
+            // Keep the opening covered until crossing, even inside the camera's near plane. Clamp per fragment:
+            // clamping the vertices instead skews the depth of a whole triangle that reaches behind the eye, so
+            // seen from close up and at an angle, the room behind the opening drew over it.
+            state->setMode(GL_DEPTH_CLAMP, osg::StateAttribute::ON);
             state->setMode(GL_CULL_FACE, osg::StateAttribute::ON);
             state->setMode(GL_BLEND, osg::StateAttribute::OFF | osg::StateAttribute::OVERRIDE);
             return surface;
