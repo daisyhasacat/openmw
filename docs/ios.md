@@ -100,6 +100,14 @@ none. Shift+` still opens the console, and the in-game Escape menu has a
 While a hardware keyboard such as a Magic Keyboard is attached, the touch controls
 and their toolbar are hidden; they return when it is detached.
 
+A mouse or trackpad pointer is hidden during gameplay, and iPadOS locks it to the
+game only while the game's window is full screen. In a smaller Stage Manager or
+iPadOS window the pointer still turns the camera but can leave the window; the log
+then says `The pointer cannot be locked …`. Each frame, `apps/openmw/ios/window.mm`
+also resizes SDL's view back to its window if SDL has given it a stale size, which
+otherwise left part of the screen black after a focus change; the log reports this as
+`Resizing the game view …`.
+
 The game follows the thermal state iOS reports (`apps/openmw/ios/thermal.mm`). At
 *fair*, it caps the frame rate at 60. At *serious*, it caps it at 30 and renders at
 80% resolution. At *critical*, it caps it at 30 and renders at 60% resolution. Once

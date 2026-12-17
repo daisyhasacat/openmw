@@ -6,6 +6,7 @@
 #if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
 #include "ios/thermal.hpp"
 #include "ios/touchgamepad.hpp"
+#include "ios/window.hpp"
 #define OPENMW_IOS_WINDOW 1
 #else
 #define OPENMW_IOS_WINDOW 0
@@ -568,6 +569,7 @@ bool OMW::Engine::frame(unsigned frameNumber, float frametime)
         {
             ScopedProfile<UserStatsType::Input> profile(statsEpoch, frameNumber, frameStats);
 #if OPENMW_IOS_WINDOW
+            Ios::updateWindow(mWindow);
             Ios::updateTouchGamepad(frametime,
                 mStateManager->getState() == MWBase::StateManager::State_Running && !mWindowManager->isGuiMode());
 #endif

@@ -156,8 +156,8 @@ if(BUILD_OPENMW)
         else()
             set(OPENMW_IOS_BUNDLE_PLATFORM "iPhoneOS")
         endif()
-        add_executable(openmw MACOSX_BUNDLE main.cpp ios/contentsetup.mm ios/thermal.mm ios/touchgamepad.mm)
-        set_source_files_properties(ios/contentsetup.mm ios/thermal.mm ios/touchgamepad.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+        add_executable(openmw MACOSX_BUNDLE main.cpp ios/contentsetup.mm ios/thermal.mm ios/touchgamepad.mm ios/window.mm)
+        set_source_files_properties(ios/contentsetup.mm ios/thermal.mm ios/touchgamepad.mm ios/window.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
         set_target_properties(openmw PROPERTIES
             MACOSX_BUNDLE_INFO_PLIST "${OpenMW_SOURCE_DIR}/files/ios/Info.plist.in"
             MACOSX_BUNDLE_GUI_IDENTIFIER "${OPENMW_IOS_BUNDLE_ID}"
