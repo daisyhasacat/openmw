@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+union SDL_Event;
+
 namespace OMW
 {
     /// A local socket through which another program (the A Hat in Time port) reads the collision around the
@@ -50,6 +52,10 @@ namespace OMW
         void showFrames();
         void stopShowingFrames();
         void unmapFrames();
+        void setForwardingInput(bool forward);
+        bool forwardEvent(const SDL_Event& event);
+        void sendInput();
+        static int eventFilter(void* bridge, SDL_Event* event);
 
         std::string mPath;
         int mListen = -1;
@@ -71,6 +77,28 @@ namespace OMW
         std::uint32_t mLastFrame = 0;
         bool mShowingFrames = false;
         unsigned mPlayerMask = 0;
+
+        // Input for the client's character while its frames are shown (see docs/game-bridge.md)
+        bool mForwardingInput = false;
+        int mMouseDx = 0;
+        int mMouseDy = 0;
+        struct Pad
+        {
+            std::uint8_t mConnected = 0, mLeftTrigger = 0, mRightTrigger = 0, mUnused = 0;
+            std::uint16_t mButtons = 0, mUnused2 = 0;
+            std::int16_t mLeftX = 0, mLeftY = 0, mRightX = 0, mRightY = 0;
+        } mPad;
+        bool mPadChanged = false;
+        // OPENMW_BRIDGE_INPUT: keys pressed on a schedule, for testing ("seconds:down|up:scancode;...")
+        struct ScriptedKey
+        {
+            double mTime;
+            bool mDown;
+            int mScancode;
+        };
+        std::vector<ScriptedKey> mScript;
+        double mScriptStart = -1;
+        void runScript();
     };
 }
 

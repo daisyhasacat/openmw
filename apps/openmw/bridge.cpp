@@ -1,6 +1,9 @@
 #include "bridge.hpp"
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -20,6 +23,11 @@
 #include "mwworld/ptr.hpp"
 
 #include <components/sceneutil/positionattitudetransform.hpp>
+
+#include <SDL_events.h>
+#include <SDL_gamecontroller.h>
+
+#include "mwbase/windowmanager.hpp"
 
 #ifndef _WIN32
 #include <cerrno>
@@ -43,6 +51,55 @@ namespace OMW
         constexpr std::uint32_t msgRelease = 4; // {}
         constexpr std::uint32_t msgState = 0x81; // { u32 generation; u32 worldspace; f32 position[3]; f32 yaw }
         constexpr std::uint32_t msgRegion = 0x82; // { u64 id; u32 generation; u32 ntris; f32 xyz[9 * ntris] }
+        constexpr std::uint32_t msgKey = 0x83; // { u32 scancode (USB HID usage); u32 down }
+        constexpr std::uint32_t msgMouse = 0x84; // { u32 kind; i32 a; i32 b }: 0 move (dx, dy), 1 button (1 left,
+                                                 // 2 right, 3 middle; down), 2 wheel (120 per notch)
+        constexpr std::uint32_t msgPad = 0x85; // XInput's gamepad: { u8 connected, lt, rt, 0; u16 buttons, 0;
+                                               // i16 lx, ly, rx, ry } (y up)
+
+        std::uint16_t xinputButton(int button)
+        {
+            switch (button)
+            {
+                case SDL_CONTROLLER_BUTTON_A:
+                    return 0x1000;
+                case SDL_CONTROLLER_BUTTON_B:
+                    return 0x2000;
+                case SDL_CONTROLLER_BUTTON_X:
+                    return 0x4000;
+                case SDL_CONTROLLER_BUTTON_Y:
+                    return 0x8000;
+                case SDL_CONTROLLER_BUTTON_BACK:
+                    return 0x20;
+                case SDL_CONTROLLER_BUTTON_GUIDE:
+                    return 0x400;
+                case SDL_CONTROLLER_BUTTON_START:
+                    return 0x10;
+                case SDL_CONTROLLER_BUTTON_LEFTSTICK:
+                    return 0x40;
+                case SDL_CONTROLLER_BUTTON_RIGHTSTICK:
+                    return 0x80;
+                case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:
+                    return 0x100;
+                case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:
+                    return 0x200;
+                case SDL_CONTROLLER_BUTTON_DPAD_UP:
+                    return 0x1;
+                case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
+                    return 0x2;
+                case SDL_CONTROLLER_BUTTON_DPAD_LEFT:
+                    return 0x4;
+                case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:
+                    return 0x8;
+                default:
+                    return 0;
+            }
+        }
+
+        std::int16_t flipAxis(std::int16_t value)
+        {
+            return static_cast<std::int16_t>(std::max(-32767, -static_cast<int>(value)));
+        }
 
         // The client's frames, in <socket>.frames: this header, then frameSlots images from byte framesData on.
         constexpr std::uint32_t framesMagic = 0x31464B48; // "HKF1"
@@ -108,6 +165,24 @@ namespace OMW
         auto bridge = std::make_unique<Bridge>(path);
         if (bridge->mListen < 0)
             return nullptr;
+        if (const char* script = std::getenv("OPENMW_BRIDGE_INPUT"))
+        {
+            std::string entries(script);
+            std::size_t start = 0;
+            while (start < entries.size())
+            {
+                std::size_t end = entries.find(';', start);
+                if (end == std::string::npos)
+                    end = entries.size();
+                double time = 0;
+                char action[8] = {};
+                int scancode = 0;
+                if (std::sscanf(entries.substr(start, end - start).c_str(), "%lf:%7[a-z]:%d", &time, action, &scancode)
+                    == 3)
+                    bridge->mScript.push_back({ time, std::strcmp(action, "down") == 0, scancode });
+                start = end + 1;
+            }
+        }
         return bridge;
 #endif
     }
@@ -151,6 +226,7 @@ namespace OMW
 
     Bridge::~Bridge()
     {
+        setForwardingInput(false);
         unmapFrames();
         if (mClient >= 0)
             ::close(mClient);
@@ -192,6 +268,7 @@ namespace OMW
         Log(Debug::Info) << "Bridge: client disconnected (" << reason << ")";
         ::close(mClient);
         mClient = -1;
+        setForwardingInput(false);
         mRequests.clear();
         stopShowingFrames();
         unmapFrames();
@@ -453,6 +530,7 @@ namespace OMW
                 node->setNodeMask(0);
             }
             mShowingFrames = true;
+            setForwardingInput(true);
         }
         camera->setStaticPosition(osg::Vec3d(meta.mPosition[0], meta.mPosition[1], meta.mPosition[2]));
         camera->setYaw(-meta.mHeading, true);
@@ -471,6 +549,7 @@ namespace OMW
         if (!mShowingFrames)
             return;
         mShowingFrames = false;
+        setForwardingInput(false);
         mLastFrame = 0;
         if (mOverlaySink)
             mOverlaySink(nullptr, 0, 0, 0, nullptr);
@@ -481,6 +560,188 @@ namespace OMW
         world->getRenderingManager()->resetFieldOfView();
         if (SceneUtil::PositionAttitudeTransform* node = world->getPlayerPtr().getRefData().getBaseNode())
             node->setNodeMask(mPlayerMask);
+    }
+
+    void Bridge::setForwardingInput(bool forward)
+    {
+        if (forward == mForwardingInput)
+            return;
+        mForwardingInput = forward;
+        mMouseDx = mMouseDy = 0;
+        if (forward)
+        {
+            // The character the client shows is played from here: the keyboard, the mouse and the controllers go
+            // to the client, while no OpenMW menu is open.
+            SDL_SetEventFilter(&Bridge::eventFilter, this);
+            // The pad is sent once a controller is used: a pad the client sees as disconnected and then connected,
+            // or the other way, can pause its game.
+            mPad = Pad{};
+            mPadChanged = false;
+            Log(Debug::Info) << "Bridge: forwarding input";
+        }
+        else
+        {
+            SDL_SetEventFilter(nullptr, nullptr);
+            Log(Debug::Info) << "Bridge: no longer forwarding input";
+        }
+    }
+
+    int Bridge::eventFilter(void* bridge, SDL_Event* event)
+    {
+        return static_cast<Bridge*>(bridge)->forwardEvent(*event) ? 0 : 1;
+    }
+
+    bool Bridge::forwardEvent(const SDL_Event& event)
+    {
+        // Called where events are queued, possibly on another thread for events other than input: decide by type
+        // before touching anything.
+        switch (event.type)
+        {
+            case SDL_KEYDOWN:
+            case SDL_KEYUP:
+            case SDL_TEXTINPUT:
+            case SDL_TEXTEDITING:
+            case SDL_MOUSEMOTION:
+            case SDL_MOUSEBUTTONDOWN:
+            case SDL_MOUSEBUTTONUP:
+            case SDL_MOUSEWHEEL:
+            case SDL_CONTROLLERBUTTONDOWN:
+            case SDL_CONTROLLERBUTTONUP:
+            case SDL_CONTROLLERAXISMOTION:
+                break;
+            default:
+                return false;
+        }
+        if (mClient < 0 || !mForwardingInput || MWBase::Environment::get().getWindowManager()->isGuiMode())
+            return false;
+
+        switch (event.type)
+        {
+            case SDL_KEYDOWN:
+            case SDL_KEYUP:
+            {
+                // OpenMW keeps its console key and the system's shortcuts.
+                if (event.key.keysym.scancode == SDL_SCANCODE_GRAVE || (event.key.keysym.mod & KMOD_GUI) != 0)
+                    return false;
+                if (event.key.repeat == 0)
+                {
+                    const std::uint32_t msg[2] = { static_cast<std::uint32_t>(event.key.keysym.scancode),
+                        event.type == SDL_KEYDOWN ? 1u : 0u };
+                    send(msgKey, msg, sizeof msg);
+                }
+                return true;
+            }
+            case SDL_TEXTINPUT:
+            case SDL_TEXTEDITING:
+                return true;
+            case SDL_MOUSEMOTION:
+                mMouseDx += event.motion.xrel;
+                mMouseDy += event.motion.yrel;
+                return true;
+            case SDL_MOUSEBUTTONDOWN:
+            case SDL_MOUSEBUTTONUP:
+            {
+                const std::int32_t button = event.button.button == SDL_BUTTON_LEFT ? 1
+                    : event.button.button == SDL_BUTTON_RIGHT                     ? 2
+                    : event.button.button == SDL_BUTTON_MIDDLE                    ? 3
+                                                                                  : 0;
+                if (button != 0)
+                {
+                    const std::int32_t msg[3] = { 1, button, event.type == SDL_MOUSEBUTTONDOWN ? 1 : 0 };
+                    send(msgMouse, msg, sizeof msg);
+                }
+                return true;
+            }
+            case SDL_MOUSEWHEEL:
+            {
+                const std::int32_t msg[3] = { 2, event.wheel.y * 120, 0 };
+                send(msgMouse, msg, sizeof msg);
+                return true;
+            }
+            case SDL_CONTROLLERBUTTONDOWN:
+            case SDL_CONTROLLERBUTTONUP:
+            {
+                const std::uint16_t bit = xinputButton(event.cbutton.button);
+                if (event.type == SDL_CONTROLLERBUTTONDOWN)
+                    mPad.mButtons |= bit;
+                else
+                    mPad.mButtons &= ~bit;
+                mPad.mConnected = 1;
+                mPadChanged = true;
+                return true;
+            }
+            case SDL_CONTROLLERAXISMOTION:
+            {
+                const std::int16_t value = event.caxis.value;
+                const auto trigger = static_cast<std::uint8_t>(std::clamp(value / 128, 0, 255));
+                switch (event.caxis.axis)
+                {
+                    case SDL_CONTROLLER_AXIS_LEFTX:
+                        mPad.mLeftX = value;
+                        break;
+                    case SDL_CONTROLLER_AXIS_LEFTY:
+                        mPad.mLeftY = flipAxis(value);
+                        break;
+                    case SDL_CONTROLLER_AXIS_RIGHTX:
+                        mPad.mRightX = value;
+                        break;
+                    case SDL_CONTROLLER_AXIS_RIGHTY:
+                        mPad.mRightY = flipAxis(value);
+                        break;
+                    case SDL_CONTROLLER_AXIS_TRIGGERLEFT:
+                        mPad.mLeftTrigger = trigger;
+                        break;
+                    case SDL_CONTROLLER_AXIS_TRIGGERRIGHT:
+                        mPad.mRightTrigger = trigger;
+                        break;
+                }
+                mPad.mConnected = 1;
+                mPadChanged = true;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void Bridge::runScript()
+    {
+        if (mScript.empty())
+            return;
+        const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (mScriptStart < 0)
+            mScriptStart = now;
+        while (!mScript.empty() && now - mScriptStart >= mScript.front().mTime)
+        {
+            const ScriptedKey key = mScript.front();
+            mScript.erase(mScript.begin());
+            Log(Debug::Info) << "Bridge: scripted key " << key.mScancode << (key.mDown ? " down" : " up");
+            // Through SDL's queue, so that it is forwarded like a key pressed in the window.
+            SDL_Event event{};
+            event.type = key.mDown ? SDL_KEYDOWN : SDL_KEYUP;
+            event.key.state = key.mDown ? SDL_PRESSED : SDL_RELEASED;
+            event.key.keysym.scancode = static_cast<SDL_Scancode>(key.mScancode);
+            event.key.keysym.sym = SDL_GetKeyFromScancode(event.key.keysym.scancode);
+            SDL_PushEvent(&event);
+        }
+    }
+
+    void Bridge::sendInput()
+    {
+        if (!mForwardingInput)
+            return;
+        runScript();
+        if (mMouseDx != 0 || mMouseDy != 0)
+        {
+            const std::int32_t msg[3] = { 0, mMouseDx, mMouseDy };
+            send(msgMouse, msg, sizeof msg);
+            mMouseDx = mMouseDy = 0;
+        }
+        if (mPadChanged)
+        {
+            static_assert(sizeof(Pad) == 16);
+            send(msgPad, &mPad, sizeof mPad);
+            mPadChanged = false;
+        }
     }
 
     void Bridge::update()
@@ -524,6 +785,7 @@ namespace OMW
 
             if (mFollowing)
                 showFrames();
+            sendInput();
 
             for (int i = 0; i < requestsPerFrame && !mRequests.empty() && mClient >= 0; ++i)
             {

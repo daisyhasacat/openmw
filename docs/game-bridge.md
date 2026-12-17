@@ -29,6 +29,9 @@ OpenMW to client:
 | ---- | ------ | -------------------------------------------------------------- |
 | 0x81 | STATE  | `u32 generation; u32 worldspace; f32 position[3]; f32 yaw`     |
 | 0x82 | REGION | `u64 id; u32 generation; u32 ntris; f32 xyz[9 * ntris]`        |
+| 0x83 | KEY    | `u32 scancode; u32 down`                                       |
+| 0x84 | MOUSE  | `u32 kind; i32 a; i32 b`                                       |
+| 0x85 | PAD    | `u8 connected, lt, rt, pad; u16 buttons, pad; i16 lx, ly, rx, ry` |
 
 - REQUEST asks for the collision triangles in a box, as `openmw.nearby.getCollisionTriangles`
   gives them: whole triangles of world geometry, terrain and doors (not actors) that touch the box,
@@ -82,3 +85,21 @@ camera, the field of view and the player back. The whole picture is taken to be 
 where the scene is nearer to the camera than that point, the scene shows instead. The client places the
 point at the character's centre, moved toward the camera by about the character's radius, so that what is
 in front of the character hides it and the ground it stands on does not.
+
+## Input
+
+While frames are shown, OpenMW's keyboard, mouse and gamepad drive the client's character instead of
+OpenMW's player: an SDL event filter takes the events before OpenMW's input manager sees them and sends
+them on. They stay with OpenMW while a menu or window is open (`WindowManager::isGuiMode`), and the
+console key (`` ` ``) and Command shortcuts always stay with OpenMW.
+
+- KEY: a USB HID scancode (SDL's `SDL_Scancode`), 1 for down, 0 for up. Key repeats are not sent.
+- MOUSE: kind 0 is relative movement `a, b` (pixels, y down), summed over the frame and sent once per
+  frame; kind 1 is button `a` (1 left, 2 right, 3 middle) with `b` 1 for down, 0 for up; kind 2 is the
+  wheel, `a` in steps of 120 (positive away from the user).
+- PAD: the first game controller in XInput's layout: `buttons` as `XINPUT_GAMEPAD_*`, triggers 0-255,
+  sticks with y up. Sent when a controller event changes it.
+
+`OPENMW_BRIDGE_INPUT="seconds:down|up:scancode;..."` pushes scripted key events into SDL's queue, timed
+from when forwarding starts, for testing without a person at the keyboard; they take the same path as
+real keys.
