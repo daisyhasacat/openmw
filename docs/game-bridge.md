@@ -66,6 +66,7 @@ struct {
         f32 pitch;       // radians, up positive
         f32 roll;
         f32 fovY;        // vertical field of view, degrees
+        f32 subject[3];  // the point whose depth the picture has; NaN if none
     } slots[3];
 };
 ```
@@ -77,5 +78,7 @@ and `sequence`. It replaces the file (by renaming a new one over it) when the si
 For each new frame OpenMW puts its camera in static mode at that camera, overrides the field of view,
 hides the player's model and draws the image over the 3D scene, under the GUI
 (`Metal::Renderer::setOverlay`; the Metal renderer only). RELEASE or disconnecting puts the first-person
-camera, the field of view and the player back. The picture is drawn over everything in the scene: OpenMW's
-geometry does not hide the character yet.
+camera, the field of view and the player back. The whole picture is taken to be at the depth of `subject`:
+where the scene is nearer to the camera than that point, the scene shows instead. The client places the
+point at the character's centre, moved toward the camera by about the character's radius, so that what is
+in front of the character hides it and the ground it stands on does not.

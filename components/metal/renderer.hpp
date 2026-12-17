@@ -8,6 +8,7 @@
 #include <string>
 
 #include <osg/Vec2i>
+#include <osg/Vec3f>
 #include <osg/ref_ptr>
 
 struct SDL_Window;
@@ -82,8 +83,10 @@ namespace Metal
 
         /// Draws an image over the 3D scene and under the GUI, stretched over the screen, from the next frame on:
         /// BGRA, 8 bits per channel, colour premultiplied by alpha, top row first. The pixels are copied. With
-        /// pixels null, no image is drawn.
-        void setOverlay(const void* pixels, unsigned width, unsigned height, std::size_t bytesPerRow);
+        /// pixels null, no image is drawn. With subject, the image is at that world position's depth, and the
+        /// scene hides it where it is nearer.
+        void setOverlay(const void* pixels, unsigned width, unsigned height, std::size_t bytesPerRow,
+            const osg::Vec3f* subject = nullptr);
 
     private:
         struct Impl;

@@ -56,6 +56,7 @@ namespace OMW
             float mPitch; // up positive
             float mRoll;
             float mFovY; // degrees
+            float mSubject[3]; // the point whose depth the frame has, NaN if none
         };
         struct FramesHeader
         {
@@ -458,9 +459,11 @@ namespace OMW
         camera->setPitch(meta.mPitch, true);
         camera->setRoll(meta.mRoll);
         world->getRenderingManager()->overrideFieldOfView(meta.mFovY);
+        const bool hasSubject
+            = std::isfinite(meta.mSubject[0]) && std::isfinite(meta.mSubject[1]) && std::isfinite(meta.mSubject[2]);
         if (mOverlaySink)
             mOverlaySink(static_cast<const unsigned char*>(mFrames) + framesData + slot * stride * height, width,
-                height, stride);
+                height, stride, hasSubject ? meta.mSubject : nullptr);
     }
 
     void Bridge::stopShowingFrames()
@@ -470,7 +473,7 @@ namespace OMW
         mShowingFrames = false;
         mLastFrame = 0;
         if (mOverlaySink)
-            mOverlaySink(nullptr, 0, 0, 0);
+            mOverlaySink(nullptr, 0, 0, 0, nullptr);
         if (!inGame())
             return;
         MWBase::World* world = MWBase::Environment::get().getWorld();

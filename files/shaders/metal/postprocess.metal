@@ -84,6 +84,26 @@ fragment float4 presentScaled(
     return source.sample(linearSampler, in.position.xy * inverseTargetSize);
 }
 
+// Renderer::setOverlay's image over the scene. Hidden where the scene is nearer than depth, the depth of the
+// overlay's subject in reversed depth (0: never hidden).
+struct OverlayParams
+{
+    float2 inverseTargetSize;
+    float depth;
+    float padding;
+};
+
+fragment float4 overlayFragment(PostVertexOut in [[stage_in]], texture2d<float> source [[texture(0)]],
+    depth2d<float> sceneDepth [[texture(1)]], constant OverlayParams& params [[buffer(0)]])
+{
+    constexpr sampler linearSampler(filter::linear, address::clamp_to_edge);
+    constexpr sampler nearestSampler(filter::nearest, address::clamp_to_edge);
+    const float2 uv = in.position.xy * params.inverseTargetSize;
+    if (params.depth > 0.0 && sceneDepth.sample(nearestSampler, uv) > params.depth)
+        discard_fragment();
+    return source.sample(linearSampler, uv);
+}
+
 fragment float4 postPresent(PostVertexOut in [[stage_in]], texture2d<float> source [[texture(0)]])
 {
     const uint2 target = uint2(in.position.xy);

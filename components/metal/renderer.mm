@@ -23,6 +23,7 @@
 #include <components/fx/canvas.hpp>
 #include <components/settings/values.hpp>
 
+#include "depth.hpp"
 #include "frameallocator.hpp"
 #include "guirenderer.hpp"
 #include "postprocessrenderer.hpp"
@@ -108,6 +109,8 @@ namespace Metal
         id<MTLTexture> mOverlays[sMaxFramesInFlight + 1] = {};
         std::size_t mOverlayIndex = 0;
         bool mOverlayVisible = false;
+        bool mOverlayHasSubject = false;
+        osg::Vec3f mOverlaySubject;
         SceneEnvironment mEnvironment;
         id<MTLTexture> mDepthTexture = nil;
         // With shader water the depth is kept past the first part of the pass; otherwise it is memoryless.
@@ -192,14 +195,13 @@ namespace Metal
         MTLRenderPipelineDescriptor* overlay = [MTLRenderPipelineDescriptor new];
         overlay.label = @"Overlay";
         overlay.vertexFunction = getShaderFunction(library, "postVertex", nil);
-        overlay.fragmentFunction = getShaderFunction(library, "presentScaled", nil);
+        overlay.fragmentFunction = getShaderFunction(library, "overlayFragment", nil);
         overlay.colorAttachments[0].pixelFormat = impl.mLayer.pixelFormat;
         overlay.colorAttachments[0].blendingEnabled = YES;
         overlay.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
         overlay.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
         overlay.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
         overlay.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-        overlay.depthAttachmentPixelFormat = sDepthFormat;
         impl.mOverlayPipeline = [impl.mDevice newRenderPipelineStateWithDescriptor:overlay error:&error];
         if (impl.mOverlayPipeline == nil)
             throw std::runtime_error(
@@ -265,7 +267,8 @@ namespace Metal
         (includeGui ? mImpl->mCaptureRequests : mImpl->mSceneCaptureRequests).push_back(std::move(callback));
     }
 
-    void Renderer::setOverlay(const void* pixels, unsigned width, unsigned height, std::size_t bytesPerRow)
+    void Renderer::setOverlay(
+        const void* pixels, unsigned width, unsigned height, std::size_t bytesPerRow, const osg::Vec3f* subject)
     {
         Impl& impl = *mImpl;
         if (pixels == nullptr || width == 0 || height == 0)
@@ -293,6 +296,9 @@ namespace Metal
                    bytesPerRow:bytesPerRow];
         impl.mOverlayIndex = index;
         impl.mOverlayVisible = true;
+        impl.mOverlayHasSubject = subject != nullptr;
+        if (subject != nullptr)
+            impl.mOverlaySubject = *subject;
     }
 
     void Renderer::renderFrame(osgViewer::Viewer& viewer)
@@ -327,7 +333,9 @@ namespace Metal
             const Fx::Canvas* canvas = impl.mScene->getPostProcessingCanvas();
             const bool postProcessing = PostProcessRenderer::isActive(canvas);
             const bool shaderWater = Settings::water().mShader;
-            const bool keepDepth = shaderWater || postProcessing;
+            // The overlay compares its subject's depth with the scene's, so the scene's depth must be readable.
+            const bool overlayDepth = impl.mOverlayVisible;
+            const bool keepDepth = shaderWater || postProcessing || overlayDepth;
             if (shaderWater)
                 impl.mLayer.framebufferOnly = NO;
             if (impl.mDepthTexture == nil || impl.mDepthTexture.width != static_cast<NSUInteger>(size.x())
@@ -427,7 +435,7 @@ namespace Metal
             pass.depthAttachment.texture = impl.mDepthTexture;
             pass.depthAttachment.loadAction = MTLLoadActionClear;
             // Water only needs the depth stored across a pass split, which may not happen in this view.
-            pass.depthAttachment.storeAction = postProcessing ? MTLStoreActionStore
+            pass.depthAttachment.storeAction = postProcessing || overlayDepth ? MTLStoreActionStore
                 : captureWater                                ? MTLStoreActionUnknown
                                                               : MTLStoreActionDontCare;
             pass.depthAttachment.clearDepth = 1.0 - camera->getClearDepth();
@@ -489,7 +497,7 @@ namespace Metal
             impl.mStatistics.mDrawCalls = impl.mScene->draw(encoder, *impl.mAllocator, *impl.mTextures, captureOpaque,
                 normals ? PostProcessRenderer::sNormalsFormat : MTLPixelFormatInvalid, &viewport);
             if (captureWater && !postProcessing)
-                [encoder setDepthStoreAction:MTLStoreActionDontCare];
+                [encoder setDepthStoreAction:overlayDepth ? MTLStoreActionStore : MTLStoreActionDontCare];
 
             // The GUI goes onto the screen in its own pass after post-processing, and after a screenshot of the scene.
             MTLRenderPassDescriptor* guiPass = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -528,19 +536,38 @@ namespace Metal
             }
             if (impl.mOverlayVisible)
             {
-                // In its own pass, whose attachments the overlay's pipeline matches.
-                if (!postProcessing && !scaled)
+                // In a pass of its own without depth, since it reads the scene's depth, which the GUI pass clears.
+                [encoder endEncoding];
+                MTLRenderPassDescriptor* overlayPass = [MTLRenderPassDescriptor renderPassDescriptor];
+                overlayPass.colorAttachments[0].texture = drawable.texture;
+                overlayPass.colorAttachments[0].loadAction = MTLLoadActionLoad;
+                overlayPass.colorAttachments[0].storeAction = MTLStoreActionStore;
+                encoder = [commandBuffer renderCommandEncoderWithDescriptor:overlayPass];
+                [encoder setViewport:screenViewport];
+
+                struct
                 {
-                    [encoder endEncoding];
-                    beginGuiPass();
+                    float mInverseTargetSize[2];
+                    float mDepth;
+                    float mPadding;
+                } params{ { 1.0f / screenSize.x(), 1.0f / screenSize.y() }, 0.0f, 0.0f };
+                if (impl.mOverlayHasSubject)
+                {
+                    // The subject's depth as the scene pass wrote it: the camera's projection, reversed.
+                    const osg::Vec4d clip = osg::Vec4d(impl.mOverlaySubject, 1.0) * camera->getViewMatrix()
+                        * reverseDepthProjection(camera->getProjectionMatrix());
+                    if (clip.w() > 0)
+                        params.mDepth = static_cast<float>(std::clamp(clip.z() / clip.w(), 0.0, 1.0));
                 }
-                const float inverseScreenSize[2] = { 1.0f / screenSize.x(), 1.0f / screenSize.y() };
                 [encoder pushDebugGroup:@"Overlay"];
                 [encoder setRenderPipelineState:impl.mOverlayPipeline];
                 [encoder setFragmentTexture:impl.mOverlays[impl.mOverlayIndex] atIndex:0];
-                [encoder setFragmentBytes:&inverseScreenSize length:sizeof(inverseScreenSize) atIndex:0];
+                [encoder setFragmentTexture:impl.mDepthTexture atIndex:1];
+                [encoder setFragmentBytes:&params length:sizeof(params) atIndex:0];
                 [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
                 [encoder popDebugGroup];
+                [encoder endEncoding];
+                beginGuiPass();
             }
             if (readable && !impl.mSceneCaptureRequests.empty())
             {

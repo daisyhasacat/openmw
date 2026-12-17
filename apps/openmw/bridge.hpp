@@ -25,8 +25,10 @@ namespace OMW
 
         void update();
 
-        /// Receives the client's frames (BGRA, premultiplied, top row first), or null when there are none.
-        using OverlaySink = std::function<void(const void* pixels, unsigned width, unsigned height, std::size_t bytesPerRow)>;
+        /// Receives the client's frames (BGRA, premultiplied, top row first), or null when there are none, and
+        /// the world position of what they show (null if unknown), for the scene to hide it behind nearer things.
+        using OverlaySink = std::function<void(
+            const void* pixels, unsigned width, unsigned height, std::size_t bytesPerRow, const float* subject)>;
         void setOverlaySink(OverlaySink sink) { mOverlaySink = std::move(sink); }
 
     private:
