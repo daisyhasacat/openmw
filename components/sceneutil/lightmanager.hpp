@@ -357,8 +357,7 @@ namespace SceneUtil
     {
     public:
         LightListCallback()
-            : mLightManager(nullptr)
-            , mLastFrameNumber(0)
+            : mLastFrameNumber(0)
         {
         }
         LightListCallback(const LightListCallback& copy, const osg::CopyOp& copyop)
@@ -379,7 +378,10 @@ namespace SceneUtil
         std::set<SceneUtil::LightSource*>& getIgnoredLightSources() { return mIgnoredLightSources; }
 
     private:
-        LightManager* mLightManager;
+        // A node can be culled under more than one light manager: a world portal shows a
+        // destination's actors under the destination preview's own manager, which goes away
+        // with the preview. Weak, and checked against the node path on every cull.
+        osg::observer_ptr<LightManager> mLightManager;
         size_t mLastFrameNumber;
         LightManager::LightList mLightList;
         std::set<SceneUtil::LightSource*> mIgnoredLightSources;

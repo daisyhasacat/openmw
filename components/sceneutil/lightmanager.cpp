@@ -750,11 +750,14 @@ namespace SceneUtil
 
     bool LightListCallback::pushLightState(osg::Node* node, osgUtil::CullVisitor* cv)
     {
-        if (!mLightManager)
+        const osg::NodePath& path = cv->getNodePath();
+        if (!mLightManager.valid() || std::find(path.begin(), path.end(), mLightManager.get()) == path.end())
         {
-            mLightManager = findLightManager(cv->getNodePath());
-            if (!mLightManager)
+            LightManager* found = findLightManager(path);
+            if (!found)
                 return false;
+            mLightManager = found;
+            mLastFrameNumber = 0; // the light list belongs to the previous manager
         }
 
         // This cull callback SHOULD REALLY NOT EXIST when clustered shading is active!
