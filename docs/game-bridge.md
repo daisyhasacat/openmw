@@ -28,7 +28,7 @@ OpenMW to client:
 
 | type | name   | payload                                                        |
 | ---- | ------ | -------------------------------------------------------------- |
-| 0x81 | STATE  | `u32 generation; u32 worldspace; f32 position[3]; f32 yaw; f32 water` |
+| 0x81 | STATE  | `u32 generation; u32 worldspace; f32 position[3]; f32 yaw; f32 water; u32 flags` |
 | 0x82 | REGION | `u64 id; u32 generation; u32 ntris; f32 xyz[9 * ntris]`        |
 | 0x83 | KEY    | `u32 scancode; u32 down`                                       |
 | 0x84 | MOUSE  | `u32 kind; i32 a; i32 b`                                       |
@@ -43,8 +43,9 @@ OpenMW to client:
   worldspace change, with a new generation: the loaded collision has changed, so the client should
   ask again for the regions it holds. `worldspace` is a 32-bit FNV-1a hash of the player cell's
   worldspace id; `position` and `yaw` are the player's; `water` is the height of the player cell's
-  water (-1 in exteriors, as OpenMW draws it), or NaN if the cell has none. Clients that read only
-  the first 24 bytes still work.
+  water (-1 in exteriors, as OpenMW draws it), or NaN if the cell has none; `flags` bit 0 is set
+  when the cell is outdoors (an exterior or a quasi-exterior). Clients that read only the first 24
+  or 28 bytes still work.
 - POSE moves the player (feet position and z rotation). The first one turns off the player's
   collision, so OpenMW's physics neither pushes nor drops it, and turns on god mode, so it neither
   drowns nor takes damage while the client's character swims or fights; RELEASE or disconnecting

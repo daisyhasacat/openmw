@@ -58,7 +58,8 @@ namespace OMW
         constexpr std::uint32_t msgRelease = 4; // {}
         constexpr std::uint32_t msgHit = 5; // { f32 centre[3]; f32 radius; f32 damage }: the character's attack
         constexpr std::uint32_t msgState = 0x81; // { u32 generation; u32 worldspace; f32 position[3]; f32 yaw;
-                                                 //   f32 water (the player's cell's water height; NaN: none) }
+                                                 //   f32 water (the player's cell's water height; NaN: none);
+                                                 //   u32 flags (bit 0: the cell is outdoors) }
         constexpr std::uint32_t msgRegion = 0x82; // { u64 id; u32 generation; u32 ntris; f32 xyz[9 * ntris] }
         constexpr std::uint32_t msgKey = 0x83; // { u32 scancode (USB HID usage); u32 down }
         constexpr std::uint32_t msgMouse = 0x84; // { u32 kind; i32 a; i32 b }: 0 move (dx, dy), 1 button (1 left,
@@ -468,7 +469,7 @@ namespace OMW
     {
         const MWWorld::Ptr player = MWBase::Environment::get().getWorld()->getPlayerPtr();
         const auto& pos = player.getRefData().getPosition();
-        unsigned char msg[28];
+        unsigned char msg[32];
         const MWWorld::Cell& cell = *player.getCell()->getCell();
         const std::uint32_t worldspace = hash32(cell.getWorldSpace().toString());
         const float water = cell.hasWater() ? cell.getWaterHeight() : std::numeric_limits<float>::quiet_NaN();
@@ -476,6 +477,8 @@ namespace OMW
         std::memcpy(msg, &mGeneration, 4);
         std::memcpy(msg + 4, &worldspace, 4);
         std::memcpy(msg + 8, values, 20);
+        const std::uint32_t flags = (cell.isExterior() || cell.isQuasiExterior()) ? 1u : 0u;
+        std::memcpy(msg + 28, &flags, 4);
         send(msgState, msg, sizeof msg);
     }
 
