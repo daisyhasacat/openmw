@@ -51,6 +51,7 @@ namespace OMW
         void answer(const Request& request);
         void showFrames();
         void stopShowingFrames();
+        void stopFollowing();
         void unmapFrames();
         void setForwardingInput(bool forward);
         bool forwardEvent(const SDL_Event& event);
@@ -69,6 +70,7 @@ namespace OMW
         bool mHavePose = false;
         float mPose[4] = {};
         bool mFollowing = false;
+        bool mGodModeSet = false; // god mode was turned on for following, and goes off after
 
         OverlaySink mOverlaySink;
         void* mFrames = nullptr;
@@ -89,12 +91,15 @@ namespace OMW
             std::int16_t mLeftX = 0, mLeftY = 0, mRightX = 0, mRightY = 0;
         } mPad;
         bool mPadChanged = false;
-        // OPENMW_BRIDGE_INPUT: keys pressed on a schedule, for testing ("seconds:down|up:scancode;...")
+        // OPENMW_BRIDGE_INPUT: keys pressed and the mouse moved on a schedule, for testing
+        // ("seconds:down|up:scancode;seconds:move:dx,dy;...")
         struct ScriptedKey
         {
             double mTime;
             bool mDown;
             int mScancode;
+            bool mMove = false;
+            int mDx = 0, mDy = 0;
         };
         std::vector<ScriptedKey> mScript;
         double mScriptStart = -1;

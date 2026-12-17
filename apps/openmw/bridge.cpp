@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <limits>
 
 #include <osg/Vec3f>
 
@@ -49,7 +50,8 @@ namespace OMW
         constexpr std::uint32_t msgRequest = 2; // { u64 id; f32 min[3]; f32 max[3] }
         constexpr std::uint32_t msgPose = 3; // { f32 position[3]; f32 yaw }
         constexpr std::uint32_t msgRelease = 4; // {}
-        constexpr std::uint32_t msgState = 0x81; // { u32 generation; u32 worldspace; f32 position[3]; f32 yaw }
+        constexpr std::uint32_t msgState = 0x81; // { u32 generation; u32 worldspace; f32 position[3]; f32 yaw;
+                                                 //   f32 water (the player's cell's water height; NaN: none) }
         constexpr std::uint32_t msgRegion = 0x82; // { u64 id; u32 generation; u32 ntris; f32 xyz[9 * ntris] }
         constexpr std::uint32_t msgKey = 0x83; // { u32 scancode (USB HID usage); u32 down }
         constexpr std::uint32_t msgMouse = 0x84; // { u32 kind; i32 a; i32 b }: 0 move (dx, dy), 1 button (1 left,
@@ -176,9 +178,11 @@ namespace OMW
                     end = entries.size();
                 double time = 0;
                 char action[8] = {};
-                int scancode = 0;
-                if (std::sscanf(entries.substr(start, end - start).c_str(), "%lf:%7[a-z]:%d", &time, action, &scancode)
-                    == 3)
+                int scancode = 0, dy = 0;
+                const std::string entry = entries.substr(start, end - start);
+                if (std::sscanf(entry.c_str(), "%lf:move:%d,%d", &time, &scancode, &dy) == 3)
+                    bridge->mScript.push_back({ time, false, 0, true, scancode, dy });
+                else if (std::sscanf(entry.c_str(), "%lf:%7[a-z]:%d", &time, action, &scancode) == 3)
                     bridge->mScript.push_back({ time, std::strcmp(action, "down") == 0, scancode });
                 start = end + 1;
             }
@@ -272,13 +276,21 @@ namespace OMW
         mRequests.clear();
         stopShowingFrames();
         unmapFrames();
+        stopFollowing();
+        mHavePose = false;
+    }
+
+    void Bridge::stopFollowing()
+    {
         if (mFollowing && inGame())
         {
             MWBase::World* world = MWBase::Environment::get().getWorld();
             world->setActorCollisionMode(world->getPlayerPtr(), true, true);
+            if (mGodModeSet && world->getGodModeState())
+                world->toggleGodMode();
         }
+        mGodModeSet = false;
         mFollowing = false;
-        mHavePose = false;
     }
 
     bool Bridge::receive()
@@ -357,12 +369,7 @@ namespace OMW
             case msgRelease:
                 mHavePose = false;
                 stopShowingFrames();
-                if (mFollowing && inGame())
-                {
-                    MWBase::World* world = MWBase::Environment::get().getWorld();
-                    world->setActorCollisionMode(world->getPlayerPtr(), true, true);
-                }
-                mFollowing = false;
+                stopFollowing();
                 return;
             default:
                 return; // unknown messages are skipped, so the protocol can grow
@@ -423,12 +430,14 @@ namespace OMW
     {
         const MWWorld::Ptr player = MWBase::Environment::get().getWorld()->getPlayerPtr();
         const auto& pos = player.getRefData().getPosition();
-        unsigned char msg[24];
-        const std::uint32_t worldspace = hash32(player.getCell()->getCell()->getWorldSpace().toString());
-        const float values[4] = { pos.pos[0], pos.pos[1], pos.pos[2], pos.rot[2] };
+        unsigned char msg[28];
+        const MWWorld::Cell& cell = *player.getCell()->getCell();
+        const std::uint32_t worldspace = hash32(cell.getWorldSpace().toString());
+        const float water = cell.hasWater() ? cell.getWaterHeight() : std::numeric_limits<float>::quiet_NaN();
+        const float values[5] = { pos.pos[0], pos.pos[1], pos.pos[2], pos.rot[2], water };
         std::memcpy(msg, &mGeneration, 4);
         std::memcpy(msg + 4, &worldspace, 4);
-        std::memcpy(msg + 8, values, 16);
+        std::memcpy(msg + 8, values, 20);
         send(msgState, msg, sizeof msg);
     }
 
@@ -714,9 +723,18 @@ namespace OMW
         {
             const ScriptedKey key = mScript.front();
             mScript.erase(mScript.begin());
+            SDL_Event event{};
+            if (key.mMove)
+            {
+                Log(Debug::Info) << "Bridge: scripted mouse move " << key.mDx << "," << key.mDy;
+                event.type = SDL_MOUSEMOTION;
+                event.motion.xrel = key.mDx;
+                event.motion.yrel = key.mDy;
+                SDL_PushEvent(&event);
+                continue;
+            }
             Log(Debug::Info) << "Bridge: scripted key " << key.mScancode << (key.mDown ? " down" : " up");
             // Through SDL's queue, so that it is forwarded like a key pressed in the window.
-            SDL_Event event{};
             event.type = key.mDown ? SDL_KEYDOWN : SDL_KEYUP;
             event.key.state = key.mDown ? SDL_PRESSED : SDL_RELEASED;
             event.key.keysym.scancode = static_cast<SDL_Scancode>(key.mScancode);
@@ -760,8 +778,12 @@ namespace OMW
                 MWWorld::Ptr player = world->getPlayerPtr();
                 if (!mFollowing)
                 {
-                    // The client owns the player's movement: OpenMW's physics must not push or drop it.
+                    // The client owns the player's movement: OpenMW's physics must not push or drop it, and
+                    // OpenMW must not hurt it (its head is under water whenever the character swims).
                     world->setActorCollisionMode(player, false, false);
+                    mGodModeSet = !world->getGodModeState();
+                    if (mGodModeSet)
+                        world->toggleGodMode();
                     mFollowing = true;
                 }
                 player = world->moveObject(player, osg::Vec3f(mPose[0], mPose[1], mPose[2]));

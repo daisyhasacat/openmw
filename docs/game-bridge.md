@@ -27,7 +27,7 @@ OpenMW to client:
 
 | type | name   | payload                                                        |
 | ---- | ------ | -------------------------------------------------------------- |
-| 0x81 | STATE  | `u32 generation; u32 worldspace; f32 position[3]; f32 yaw`     |
+| 0x81 | STATE  | `u32 generation; u32 worldspace; f32 position[3]; f32 yaw; f32 water` |
 | 0x82 | REGION | `u64 id; u32 generation; u32 ntris; f32 xyz[9 * ntris]`        |
 | 0x83 | KEY    | `u32 scancode; u32 down`                                       |
 | 0x84 | MOUSE  | `u32 kind; i32 a; i32 b`                                       |
@@ -41,10 +41,14 @@ OpenMW to client:
 - STATE is sent when the client connects during a game and whenever the active cells or the
   worldspace change, with a new generation: the loaded collision has changed, so the client should
   ask again for the regions it holds. `worldspace` is a 32-bit FNV-1a hash of the player cell's
-  worldspace id; `position` and `yaw` are the player's.
+  worldspace id; `position` and `yaw` are the player's; `water` is the height of the player cell's
+  water (-1 in exteriors, as OpenMW draws it), or NaN if the cell has none. Clients that read only
+  the first 24 bytes still work.
 - POSE moves the player (feet position and z rotation). The first one turns off the player's
-  collision, so OpenMW's physics neither pushes nor drops it; RELEASE or disconnecting turns it
-  back on. Moving the player streams cells as usual.
+  collision, so OpenMW's physics neither pushes nor drops it, and turns on god mode, so it neither
+  drowns nor takes damage while the client's character swims or fights; RELEASE or disconnecting
+  turns collision back on and god mode off (unless it was on before). Moving the player streams
+  cells as usual.
 
 Nothing is answered outside a running game; requests wait until one runs.
 
@@ -100,6 +104,6 @@ console key (`` ` ``) and Command shortcuts always stay with OpenMW.
 - PAD: the first game controller in XInput's layout: `buttons` as `XINPUT_GAMEPAD_*`, triggers 0-255,
   sticks with y up. Sent when a controller event changes it.
 
-`OPENMW_BRIDGE_INPUT="seconds:down|up:scancode;..."` pushes scripted key events into SDL's queue, timed
-from when forwarding starts, for testing without a person at the keyboard; they take the same path as
-real keys.
+`OPENMW_BRIDGE_INPUT="seconds:down|up:scancode;seconds:move:dx,dy;..."` pushes scripted key events
+and mouse movements into SDL's queue, timed from when forwarding starts, for testing without a person
+at the keyboard and mouse; they take the same path as real ones.
