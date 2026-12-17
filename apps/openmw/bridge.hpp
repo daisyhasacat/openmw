@@ -1,6 +1,7 @@
 #ifndef OPENMW_APPS_OPENMW_BRIDGE_H
 #define OPENMW_APPS_OPENMW_BRIDGE_H
 
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -66,6 +67,9 @@ namespace OMW
         void unmapFrames();
         void setForwardingInput(bool forward);
         bool forwardEvent(const SDL_Event& event);
+        void releaseKey(int scancode);
+        void releaseButton(int sdlButton);
+        void releaseAll();
         void sendInput();
         static int eventFilter(void* bridge, SDL_Event* event);
 
@@ -117,6 +121,8 @@ namespace OMW
             std::int16_t mLeftX = 0, mLeftY = 0, mRightX = 0, mRightY = 0;
         } mPad;
         bool mPadChanged = false;
+        std::bitset<512> mKeysDown; // keys and buttons sent down, so that their release is sent even from a menu
+        unsigned mButtonsDown = 0;
         // OPENMW_BRIDGE_INPUT: keys pressed and the mouse moved on a schedule, for testing
         // ("seconds:down|up:scancode;seconds:move:dx,dy;...")
         struct ScriptedKey

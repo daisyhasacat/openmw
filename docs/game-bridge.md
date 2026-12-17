@@ -119,8 +119,11 @@ in front of the character hides it and the ground it stands on does not.
 
 While frames are shown, OpenMW's keyboard, mouse and gamepad drive the client's character instead of
 OpenMW's player: an SDL event filter takes the events before OpenMW's input manager sees them and sends
-them on. They stay with OpenMW while a menu or window is open (`WindowManager::isGuiMode`), and the
-console key (`` ` ``) and Command shortcuts always stay with OpenMW.
+them on. They stay with OpenMW while a menu or window is open (`WindowManager::isGuiMode`), except
+the release of a key or mouse button that was sent down, so nothing stays held in the client; and
+the console key (`` ` ``), Escape (OpenMW's menu) and Command shortcuts always stay with OpenMW.
+When forwarding stops, every key and button still down is released. While a menu is open the
+player's own health is back (see POSE), as the game may be saved there.
 
 - KEY: a USB HID scancode (SDL's `SDL_Scancode`), 1 for down, 0 for up. Key repeats are not sent.
 - MOUSE: kind 0 is relative movement `a, b` (pixels, y down), summed over the frame and sent once per

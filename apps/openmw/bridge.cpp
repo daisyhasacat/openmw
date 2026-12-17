@@ -324,6 +324,17 @@ namespace OMW
     {
         MWMechanics::NpcStats& stats = player.getClass().getNpcStats(player);
         MWMechanics::DynamicStat<float> health = stats.getHealth();
+        if (MWBase::Environment::get().getWindowManager()->isGuiMode())
+        {
+            // In a menu the game can be saved (and is, on resting or travelling): the player's own health then.
+            if (mHealthGuarded)
+            {
+                health.setCurrent(std::min(mSavedHealth, health.getModified()));
+                stats.setHealth(health);
+                mHealthGuarded = false;
+            }
+            return;
+        }
         const float top = health.getModified() + 10000.f;
         if (!mHealthGuarded)
         {
@@ -767,8 +778,42 @@ namespace OMW
         else
         {
             SDL_SetEventFilter(nullptr, nullptr);
+            if (mClient >= 0)
+                releaseAll();
+            mKeysDown.reset();
+            mButtonsDown = 0;
             Log(Debug::Info) << "Bridge: no longer forwarding input";
         }
+    }
+
+    void Bridge::releaseKey(int scancode)
+    {
+        if (scancode < 0 || static_cast<std::size_t>(scancode) >= mKeysDown.size() || !mKeysDown[scancode])
+            return;
+        mKeysDown[scancode] = false;
+        const std::uint32_t msg[2] = { static_cast<std::uint32_t>(scancode), 0u };
+        send(msgKey, msg, sizeof msg);
+    }
+
+    void Bridge::releaseButton(int sdlButton)
+    {
+        const std::int32_t button = sdlButton == SDL_BUTTON_LEFT ? 1
+            : sdlButton == SDL_BUTTON_RIGHT                     ? 2
+            : sdlButton == SDL_BUTTON_MIDDLE                    ? 3
+                                                                : 0;
+        if (button == 0 || !(mButtonsDown & (1u << button)))
+            return;
+        mButtonsDown &= ~(1u << button);
+        const std::int32_t msg[3] = { 1, button, 0 };
+        send(msgMouse, msg, sizeof msg);
+    }
+
+    void Bridge::releaseAll()
+    {
+        for (std::size_t k = 0; k < mKeysDown.size(); ++k)
+            releaseKey(static_cast<int>(k));
+        for (int button : { SDL_BUTTON_LEFT, SDL_BUTTON_RIGHT, SDL_BUTTON_MIDDLE })
+            releaseButton(button);
     }
 
     int Bridge::eventFilter(void* bridge, SDL_Event* event)
@@ -797,25 +842,43 @@ namespace OMW
             default:
                 return false;
         }
-        if (mClient < 0 || !mForwardingInput || MWBase::Environment::get().getWindowManager()->isGuiMode())
+        if (mClient < 0 || !mForwardingInput)
             return false;
+        if (MWBase::Environment::get().getWindowManager()->isGuiMode())
+        {
+            // A key or button held when a menu opened is let go in the menu: the client must still hear that.
+            if (event.type == SDL_KEYUP)
+                releaseKey(event.key.keysym.scancode);
+            else if (event.type == SDL_MOUSEBUTTONUP)
+                releaseButton(event.button.button);
+            return false;
+        }
 
         switch (event.type)
         {
             case SDL_KEYDOWN:
             case SDL_KEYUP:
             {
-                // OpenMW keeps its console key and the system's shortcuts.
-                if (event.key.keysym.scancode == SDL_SCANCODE_GRAVE || (event.key.keysym.mod & KMOD_GUI) != 0)
+                // OpenMW keeps its console key, Escape (its menu: saving, loading, options) and the system's
+                // shortcuts.
+                if (event.key.keysym.scancode == SDL_SCANCODE_GRAVE || event.key.keysym.scancode == SDL_SCANCODE_ESCAPE
+                    || (event.key.keysym.mod & KMOD_GUI) != 0)
                     return false;
                 if (event.type == SDL_KEYDOWN && event.key.repeat == 0
                     && event.key.keysym.scancode == static_cast<SDL_Scancode>(mActivateKey))
                     mActivate = true;
                 if (event.key.repeat == 0)
                 {
-                    const std::uint32_t msg[2] = { static_cast<std::uint32_t>(event.key.keysym.scancode),
-                        event.type == SDL_KEYDOWN ? 1u : 0u };
-                    send(msgKey, msg, sizeof msg);
+                    const auto scancode = static_cast<std::size_t>(event.key.keysym.scancode);
+                    if (event.type == SDL_KEYUP)
+                        releaseKey(event.key.keysym.scancode);
+                    else
+                    {
+                        if (scancode < mKeysDown.size())
+                            mKeysDown[scancode] = true;
+                        const std::uint32_t msg[2] = { static_cast<std::uint32_t>(scancode), 1u };
+                        send(msgKey, msg, sizeof msg);
+                    }
                 }
                 return true;
             }
@@ -833,9 +896,12 @@ namespace OMW
                     : event.button.button == SDL_BUTTON_RIGHT                     ? 2
                     : event.button.button == SDL_BUTTON_MIDDLE                    ? 3
                                                                                   : 0;
-                if (button != 0)
+                if (event.type == SDL_MOUSEBUTTONUP)
+                    releaseButton(event.button.button);
+                else if (button != 0)
                 {
-                    const std::int32_t msg[3] = { 1, button, event.type == SDL_MOUSEBUTTONDOWN ? 1 : 0 };
+                    mButtonsDown |= 1u << button;
+                    const std::int32_t msg[3] = { 1, button, 1 };
                     send(msgMouse, msg, sizeof msg);
                 }
                 return true;
