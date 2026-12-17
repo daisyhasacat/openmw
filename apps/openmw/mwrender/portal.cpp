@@ -240,6 +240,14 @@ namespace MWRender
             std::vector<MWWorld::CellStore*> mStores;
             osg::ref_ptr<osg::Group> mActors = new osg::Group;
             osg::ref_ptr<osg::Group> mBodies = new osg::Group;
+            // Every non-actor object, disabled ones too: scripts enable and disable them after the preview is
+            // built (a lit brazier swapped for an unlit one), and update() follows that state.
+            std::vector<std::pair<MWWorld::ConstPtr, osg::ref_ptr<osg::Node>>> mObjects;
+
+            static bool shown(const MWWorld::ConstPtr& ptr)
+            {
+                return ptr.getRefData().isEnabled() && ptr.getCellRef().getCount() > 0 && !ptr.mRef->isDeleted();
+            }
 
             DestinationScene(MWWorld::CellStore& cell, Resource::ResourceSystem* resources, Terrain::Storage* storage,
                 osg::Group* liveScene)
@@ -289,8 +297,7 @@ namespace MWRender
                     mStores.push_back(&store);
                     store.load();
                     store.forEachConst([&](const MWWorld::ConstPtr& ptr) {
-                        if (!ptr.getRefData().isEnabled() || ptr.getCellRef().getCount() == 0
-                            || ptr.getClass().isActor())
+                        if (ptr.getClass().isActor())
                             return true;
                         const auto model = ptr.getClass().getModel(ptr);
                         const bool isLight
@@ -318,7 +325,9 @@ namespace MWRender
                             else if (ptr.getType() == ESM4::Light::sRecordId)
                                 SceneUtil::addLight(transform, SceneUtil::LightCommon(*ptr.get<ESM4::Light>()->mBase),
                                     Mask_Lighting, cell.isExterior());
+                            transform->setNodeMask(shown(ptr) ? ~0u : 0u);
                             mRoot->addChild(transform);
+                            mObjects.emplace_back(ptr, transform);
                         }
                         catch (const std::exception& e)
                         {
@@ -348,6 +357,9 @@ namespace MWRender
             void update(float duration, osg::FrameStamp* frameStamp, float nightEyeFactor)
             {
                 const auto world = MWBase::Environment::get().getWorld();
+                // A hidden node is not updated, so a disabled light also stops lighting the preview.
+                for (const auto& [ptr, node] : mObjects)
+                    node->setNodeMask(shown(ptr) ? ~0u : 0u);
                 mActors->removeChildren(0, mActors->getNumChildren());
                 for (const auto* store : mStores)
                     store->forEachConst([&](const MWWorld::ConstPtr& ptr) {
