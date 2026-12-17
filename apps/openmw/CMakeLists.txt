@@ -1,4 +1,5 @@
 set(OPENMW_SOURCES
+    bridge.cpp
     engine.cpp
     options.cpp
 )
@@ -9,6 +10,7 @@ set(OPENMW_RESOURCES
 )
 
 set(OPENMW_HEADERS
+    bridge.hpp
     doc.hpp
     engine.hpp
     options.hpp

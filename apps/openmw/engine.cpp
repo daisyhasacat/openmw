@@ -1,4 +1,5 @@
 #include "engine.hpp"
+#include "bridge.hpp"
 
 #ifdef __APPLE__
 #include <TargetConditionals.h>
@@ -603,6 +604,10 @@ bool OMW::Engine::frame(unsigned frameNumber, float frametime)
             mLuaManager->synchronizedUpdate();
         }
 
+        // Before the world update, so that a pose from the bridge's client moves the player this frame.
+        if (mBridge)
+            mBridge->update();
+
         // update game state
         {
             ScopedProfile<UserStatsType::State> profile(statsEpoch, frameNumber, frameStats);
@@ -782,6 +787,7 @@ OMW::Engine::Engine(Files::ConfigurationManager& configurationManager)
 
 OMW::Engine::~Engine()
 {
+    mBridge = nullptr;
     if (mScreenCaptureOperation != nullptr)
     {
         mScreenCaptureOperation->stop();
@@ -1228,6 +1234,7 @@ void OMW::Engine::prepareEngine()
     mEnvironment.setL10nManager(*mL10nManager);
 
     mLuaManager = std::make_unique<MWLua::LuaManager>(mVFS.get(), mResDir / "lua_libs");
+    mBridge = Bridge::create();
     mEnvironment.setLuaManager(*mLuaManager);
 
     // Create input and UI first to set up a bootstrapping environment for

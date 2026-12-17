@@ -129,6 +129,7 @@ struct SDL_Window;
 
 namespace OMW
 {
+    class Bridge;
 #ifdef OPENMW_RENDERER_METAL
     class StatsOverlay;
 #endif
@@ -151,6 +152,7 @@ namespace OMW
         std::unique_ptr<MWInput::InputManager> mInputManager;
         std::unique_ptr<MWState::StateManager> mStateManager;
         std::unique_ptr<MWLua::LuaManager> mLuaManager;
+        std::unique_ptr<Bridge> mBridge;
         // Outlives mLuaWorker, which reports into it from its own thread
         std::unique_ptr<Misc::FrameStats> mFrameStats;
         std::unique_ptr<MWLua::Worker> mLuaWorker;

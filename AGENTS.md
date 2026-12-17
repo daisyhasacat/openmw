@@ -13,6 +13,7 @@ Fork-specific code:
 - The external console: `apps/openmw/mwgui/console.cpp`, `scripts/openmw-console.py`, `docs/openmw-external-console.md`.
 - Agent testing: `scripts/openmw_agent` (isolated instances, the MCP server registered in `.mcp.json` and `.codex/config.toml`, and `scripts/openmw-agent.py`). See `docs/agent-testing.md`.
 - Cloud saves: SaveSpace, built in with `-DOPENMW_USE_SAVESPACE=ON` (`apps/openmw/CMakeLists.txt`); the hooks are in `apps/openmw/mwstate/statemanagerimp.cpp`, `CharacterManager::rescan()` and `SaveGameDialog` (`setSaveListInUse`); on iOS the launcher's Cloud Saves page (`apps/launcher/macos/Sources/CloudSavesView.swift`) logs in. See `docs/savespace.md`.
+- The game bridge: `apps/openmw/bridge.*`, a Unix socket (`OPENMW_BRIDGE_SOCKET`) through which another program, the A Hat in Time port, reads collision around the player and moves the player. See `docs/game-bridge.md`.
 - Golden-image tests: `scripts/golden` captures fixed views and compares them with references; run them before and after renderer changes. See `docs/golden-images.md`.
 - Benchmarks: `scripts/benchmark` (a Lua mod and `openmw-benchmark.py`), which run on this build and on vanilla upstream. See `docs/benchmarks.md`.
 
