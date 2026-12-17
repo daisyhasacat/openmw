@@ -12,6 +12,11 @@
 
 union SDL_Event;
 
+namespace MWWorld
+{
+    class Ptr;
+}
+
 namespace OMW
 {
     /// A local socket through which another program (the A Hat in Time port) reads the collision around the
@@ -56,6 +61,7 @@ namespace OMW
         void stopFollowing();
         void hit(const osg::Vec3f& centre, float radius, float damage);
         void activate();
+        void swimSounds(const MWWorld::Ptr& player);
         void unmapFrames();
         void setForwardingInput(bool forward);
         bool forwardEvent(const SDL_Event& event);
@@ -82,6 +88,11 @@ namespace OMW
         // OPENMW_BRIDGE_ACTIVATE: the key (SDL scancode) that also activates what the character faces
         int mActivateKey = 8; // E
         bool mActivate = false;
+        // Morrowind's splash and swim strokes for the character, whose own water makes no sound
+        bool mInWater = false;
+        bool mStrokeLeft = false;
+        double mNextStroke = 0;
+        osg::Vec3f mLastStrokePos;
 
         OverlaySink mOverlaySink;
         void* mFrames = nullptr;

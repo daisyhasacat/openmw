@@ -60,6 +60,9 @@ OpenMW to client:
   points at: the first object with a tooltip (a door, an actor, a container) that a ray of the
   activation distance (plus 32) from 50 units above the player's feet hits, trying its facing,
   then 0.2 radians further to either side up to 1.2. The key still goes to the client.
+- While following, OpenMW plays Morrowind's water sounds for the character, whose own water (see the
+  client's documentation) is silent: `DefaultLandWater` when the player's feet go 20 units under the
+  cell's water, then `Swim Left` and `Swim Right` in turn every 0.7 seconds while it moves.
 - HIT is the character's attack, sent while it follows the player: every living actor within `radius`
   of `centre` (other than the player) takes `damage` health as a melee hit by the player
   (`LuaManager::onHit`, so the combat scripts handle it: the victim fights back or flees, and a crime

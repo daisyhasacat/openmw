@@ -16,6 +16,7 @@
 #include "mwbase/environment.hpp"
 #include "mwbase/luamanager.hpp"
 #include "mwbase/mechanicsmanager.hpp"
+#include "mwbase/soundmanager.hpp"
 #include "mwbase/statemanager.hpp"
 #include "mwbase/world.hpp"
 #include "mwphysics/raycasting.hpp"
@@ -312,6 +313,34 @@ namespace OMW
                 ESM::Weapon::AT_Chop, 1.f, 1.f, damage, true, centre, true,
                 MWMechanics::DamageSourceType::Melee);
         }
+    }
+
+    void Bridge::swimSounds(const MWWorld::Ptr& player)
+    {
+        const MWWorld::Cell& cell = *player.getCell()->getCell();
+        const osg::Vec3f position = player.getRefData().getPosition().asVec3();
+        // The character swims with its feet about 35 units under the surface.
+        const bool inWater = cell.hasWater() && position.z() < cell.getWaterHeight() - 20;
+        MWBase::SoundManager* sounds = MWBase::Environment::get().getSoundManager();
+        const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (inWater && !mInWater)
+        {
+            sounds->playSound3D(player, ESM::RefId::stringRefId("DefaultLandWater"), 1.f, 1.f);
+            mNextStroke = now + 0.5;
+            mLastStrokePos = position;
+        }
+        mInWater = inWater;
+        if (!inWater || now < mNextStroke)
+            return;
+        // A stroke each 0.7 seconds while it moves.
+        const osg::Vec2f moved(position.x() - mLastStrokePos.x(), position.y() - mLastStrokePos.y());
+        mLastStrokePos = position;
+        mNextStroke = now + 0.7;
+        if (moved.length() < 20)
+            return;
+        sounds->playSound3D(
+            player, ESM::RefId::stringRefId(mStrokeLeft ? "Swim Left" : "Swim Right"), 1.f, 1.f);
+        mStrokeLeft = !mStrokeLeft;
     }
 
     void Bridge::activate()
@@ -898,6 +927,7 @@ namespace OMW
                 mHavePose = false;
                 mLastPose = player.getRefData().getPosition().asVec3();
                 mHaveLastPose = true;
+                swimSounds(player);
             }
 
             // The loaded collision changes with the active cells; a new generation tells the client to ask again.
