@@ -2,13 +2,17 @@
 #define OPENMW_MWPHYSICS_OBJECT_H
 
 #include "ptrholder.hpp"
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
 #include <memory>
+#include <mutex>
+#include <optional>
+#include <type_traits>
 
 #include <LinearMath/btTransform.h>
-#include <osg/Node>
-
-#include <map>
-#include <mutex>
+#include <osg/Matrixf>
 
 namespace Resource
 {
@@ -19,13 +23,15 @@ namespace MWPhysics
 {
     class PhysicsTaskScheduler;
 
-    enum ScriptedCollisionType : char
+    enum ScriptedCollisionType : std::uint8_t
     {
-        ScriptedCollisionType_None = 0,
         ScriptedCollisionType_Actor = 1,
         // Note that this isn't 3, colliding with a player doesn't count as colliding with an actor
         ScriptedCollisionType_Player = 2
     };
+
+    using GetNodeTransformRelativeToBase
+        = std::function<std::optional<osg::Matrixf>(const MWWorld::Ptr& ptr, int nifRecordIndex)>;
 
     class Object final : public PtrHolder
     {
@@ -46,14 +52,20 @@ namespace MWPhysics
         bool isAnimated() const;
         /// @brief update object shape
         /// @return true if shape changed
-        bool animateCollisionShapes();
+        bool animateCollisionShapes(const GetNodeTransformRelativeToBase& getNodeTransform);
         bool collidedWith(ScriptedCollisionType type) const;
         void addCollision(ScriptedCollisionType type);
-        void resetCollisions();
 
     private:
+        struct alignas(std::uint64_t) ScriptedCollisionState
+        {
+            std::uint32_t mFrame = 0;
+            std::uint32_t mFlags = 0;
+        };
+        static_assert(sizeof(ScriptedCollisionState) == sizeof(std::uint64_t));
+        static_assert(std::has_unique_object_representations_v<ScriptedCollisionState>);
+
         std::shared_ptr<Resource::BulletShapeInstance> mShapeInstance;
-        std::map<int, osg::NodePath> mRecordIndexToNodePath;
         bool mSolid;
         btVector3 mScale;
         osg::Vec3f mPosition;
@@ -62,7 +74,7 @@ namespace MWPhysics
         bool mTransformUpdatePending = false;
         mutable std::mutex mPositionMutex;
         PhysicsTaskScheduler* mTaskScheduler;
-        char mCollidedWith;
+        std::atomic<ScriptedCollisionState> mScriptedCollisions{ ScriptedCollisionState{} };
     };
 }
 

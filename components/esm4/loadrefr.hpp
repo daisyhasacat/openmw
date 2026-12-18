@@ -1,4 +1,7 @@
 /*
+  This file is a modified version of cc9cii's work, and includes changes made by others
+  under OpenMW's license. The original copyright notice is preserved below.
+
   Copyright (C) 2015-2016, 2018, 2020-2021 cc9cii
 
   This software is provided 'as-is', without any express or implied
@@ -96,6 +99,7 @@ namespace ESM4
         std::int32_t mFactionRank = -1;
 
         bool mIsMapMarker = false;
+        bool mIsImposter = false; // FNV low-poly objects enabled per-region
         std::uint16_t mMapMarker;
 
         EnableParent mEsp;
@@ -116,6 +120,9 @@ namespace ESM4
 
         void load(ESM4::Reader& reader);
         // void save(ESM4::Writer& writer) const;
+
+        bool isFlaggedHasFullLOD() const;
+        bool isFlaggedHasDistantLOD() const;
 
         void blank();
 

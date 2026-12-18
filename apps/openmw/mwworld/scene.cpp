@@ -140,6 +140,8 @@ namespace
 
         if (!model.empty())
             ptr.getClass().insertObject(ptr, model, rotation, physics);
+        else
+            ptr.getClass().insertObjectWithoutModel(ptr);
 
         MWBase::Environment::get().getLuaManager()->objectAddedToScene(ptr);
     }
@@ -1044,6 +1046,8 @@ namespace MWWorld
 
         Log(Debug::Info) << "Changing to interior";
 
+        MWBase::Environment::get().getSoundManager()->resetAcousticSpace();
+
         // The cell's models load on several threads while the old cells are unloaded.
         CellStore* const cellsToLoad[] = { &cell };
         ModelPreloadPtr models = mPreloader->startModelPreload(cellsToLoad);
@@ -1098,6 +1102,9 @@ namespace MWWorld
 
         if (changeEvent)
             MWBase::Environment::get().getWindowManager()->fadeScreenOut(0.5);
+
+        MWBase::Environment::get().getSoundManager()->resetAcousticSpace();
+
         CellStore& current = mWorld.getWorldModel().getCell(extCellId);
 
         const osg::Vec2i cellIndex(current.getCell()->getGridX(), current.getCell()->getGridY());

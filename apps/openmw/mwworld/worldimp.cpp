@@ -5,8 +5,6 @@
 
 #include <osg/Group>
 
-#include <MyGUI_TextIterator.h>
-
 #include <LinearMath/btAabbUtil2.h>
 
 #include <components/debug/debuglog.hpp>
@@ -26,6 +24,7 @@
 #include <components/esm4/loaddoor.hpp>
 #include <components/esm4/loadstat.hpp>
 #include <components/esm4/loadwrld.hpp>
+#include <components/esmloader/load.hpp>
 
 #include <components/misc/constants.hpp>
 #include <components/misc/convert.hpp>
@@ -163,7 +162,7 @@ namespace MWWorld
                 const auto filename = filepath.filename();
                 Log(Debug::Info) << "Loading content file " << filename;
                 if (listener != nullptr)
-                    listener->setLabel(MyGUI::TextIterator::toTagsString(Files::pathToUnicodeString(filename)));
+                    listener->startItem(Files::pathToUnicodeString(filename), ::EsmLoader::fileProgress);
                 it->second->load(filepath, index, listener);
             }
             else
@@ -402,8 +401,14 @@ namespace MWWorld
     void World::init(Debug::Level maxRecastLogLevel, osgViewer::Viewer* viewer, osg::ref_ptr<osg::Group> rootNode,
         const std::shared_ptr<SceneUtil::WorkQueue>& workQueue, SceneUtil::UnrefQueue& unrefQueue)
     {
-        mPhysics = std::make_unique<MWPhysics::PhysicsSystem>(
-            mResourceSystem, std::make_unique<MWRender::DebugDrawer>(rootNode));
+        mPhysics = std::make_unique<MWPhysics::PhysicsSystem>(mResourceSystem,
+            std::make_unique<MWRender::DebugDrawer>(rootNode),
+            [this](const MWWorld::Ptr& ptr, int nifRecordIndex) -> std::optional<osg::Matrixf> {
+                MWRender::Animation* animation = mRendering->getAnimation(ptr);
+                if (animation == nullptr)
+                    return std::nullopt;
+                return animation->getNodeTransformRelativeToBase(nifRecordIndex);
+            });
 
         if (Settings::navigator().mEnable)
         {
@@ -1615,7 +1620,7 @@ namespace MWWorld
     {
         mPhysics->queueObjectMovement(ptr, velocity);
         if (ptr == MWMechanics::getPlayer())
-            MWBase::Environment::get().getSoundManager()->setListenerVel(velocity);
+            MWBase::Environment::get().getSoundManager()->setListenerVel(Misc::Convert::toGlm(velocity));
     }
 
     void World::updateAnimatedCollisionShape(const Ptr& ptr)
@@ -1973,7 +1978,8 @@ namespace MWWorld
 
         bool underwater = isUnderwater(player.getCell(), camera->getPosition());
 
-        MWBase::Environment::get().getSoundManager()->setListenerPosDir(listenerPos, forward, up, underwater);
+        MWBase::Environment::get().getSoundManager()->setListenerPosDir(
+            Misc::Convert::toGlm(listenerPos), Misc::Convert::toGlm(forward), Misc::Convert::toGlm(up), underwater);
     }
 
     void World::updateFocusObject()
@@ -3100,6 +3106,9 @@ namespace MWWorld
 
         OMWScriptsLoader omwScriptsLoader(mStore);
         gameContentLoader.addLoader(".omwscripts", omwScriptsLoader);
+
+        if (listener != nullptr)
+            listener->setItems(content.size(), Loading::ItemBar::PerItem);
 
         int idx = 0;
         for (const std::string& file : content)

@@ -1,4 +1,7 @@
 /*
+  This file is a modified version of cc9cii's work, and includes changes made by others
+  under OpenMW's license. The original copyright notice is preserved below.
+
   Copyright (C) 2016, 2018-2021 cc9cii
 
   This software is provided 'as-is', without any express or implied
@@ -129,7 +132,7 @@ void ESM4::Race::load(ESM4::Reader& reader)
                     //if (mDataBuf[i] > 64 && mDataBuf[i] < 91)
                         //ss << (char)(mDataBuf[i]) << " ";
                     //else
-                        ss << std::setfill('0') << std::setw(2) << std::hex << (int)(mDataBuf[i]);
+                        ss << std::setfill('0') << std::setw(2) << std::hex << static_cast<int>(mDataBuf[i]);
                     if ((i & 0x000f) == 0xf)
                         ss << "\n";
                     else if (i < 256/*bufSize*/-1)

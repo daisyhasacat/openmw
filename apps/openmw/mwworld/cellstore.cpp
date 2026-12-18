@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <type_traits>
 
 #include <components/debug/debuglog.hpp>
 
@@ -63,6 +64,7 @@
 #include <components/esm4/loadnpc.hpp>
 #include <components/esm4/loadrefr.hpp>
 #include <components/esm4/loadscol.hpp>
+#include <components/esm4/loadsoun.hpp>
 #include <components/esm4/loadstat.hpp>
 #include <components/esm4/loadterm.hpp>
 #include <components/esm4/loadtree.hpp>
@@ -445,6 +447,9 @@ namespace MWWorld
         LiveCellRef<X> liveCellRef(ref, ptr);
         if (!isEnabled(ref, esmStore))
             liveCellRef.mData.disable();
+        if constexpr (std::is_same_v<R, ESM4::Reference>)
+            if (ref.mIsImposter) // TODO: ESM4 regions toggle FNV imposter refs on/off
+                liveCellRef.mData.disable();
         list.push_back(std::move(liveCellRef));
         // Register at load so refs disabled here (enable-parent ESM4 REFRs) stay resolvable by FormId —
         // scene insertion skips disabled objects. Idempotent; dereg is destruction-bound.

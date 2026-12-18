@@ -1,4 +1,7 @@
 /*
+  This file is a modified version of cc9cii's work, and includes changes made by others
+  under OpenMW's license. The original copyright notice is preserved below.
+
   Copyright (C) 2015-2016, 2018-2020 cc9cii
 
   This software is provided 'as-is', without any express or implied
@@ -92,7 +95,7 @@ namespace ESM4
         std::uint32_t mLightingTemplateFlags = 0; // FO3/FNV
 
         ESM::FormId mMusic; // FO3/FNV
-        ESM::FormId mAcousticSpace; // FO3/FNV
+        ESM::FormId mAcousticSpace; // FO3/FNV/TES5
         // TES4: 0 = default, 1 = public, 2 = dungeon
         // FO3/FNV have more types (not sure how they are used, however)
         std::uint8_t mMusicType = 0;

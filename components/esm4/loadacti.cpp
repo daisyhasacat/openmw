@@ -1,4 +1,7 @@
 /*
+  This file is a modified version of cc9cii's work, and includes changes made by others
+  under OpenMW's license. The original copyright notice is preserved below.
+
   Copyright (C) 2016, 2018, 2020-2021 cc9cii
 
   This software is provided 'as-is', without any express or implied
@@ -28,6 +31,7 @@
 
 #include <stdexcept>
 
+#include "common.hpp"
 #include "reader.hpp"
 //#include "writer.hpp"
 
@@ -134,6 +138,12 @@ void ESM4::Activator::load(ESM4::Reader& reader)
 // void ESM4::Activator::save(ESM4::Writer& writer) const
 //{
 // }
+
+bool ESM4::Activator::isFlaggedMarker() const
+{
+    return (mGameFormat == ESM::GameFormat::TES5 || mGameFormat == ESM::GameFormat::FO4)
+        && (mFlags & ESM4::Rec_Marker) != 0;
+}
 
 // void ESM4::Activator::blank()
 //{

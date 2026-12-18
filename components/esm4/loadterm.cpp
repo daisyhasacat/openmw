@@ -1,4 +1,7 @@
 /*
+  This file is a modified version of cc9cii's work, and includes changes made by others
+  under OpenMW's license. The original copyright notice is preserved below.
+
   Copyright (C) 2019-2021 cc9cii
 
   This software is provided 'as-is', without any express or implied
@@ -58,7 +61,7 @@ void ESM4::Terminal::load(ESM4::Reader& reader)
                 break;
             case ESM::fourCC("SNAM"):
                 if (subHdr.dataSize == 4)
-                    reader.getFormId(mSound);
+                    reader.getFormId(mLoopingSound);
                 // FIXME: FO4 sound marker params
                 else
                     reader.skipSubRecordData();

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <iterator>
 #include <tuple>
 
 #include <components/debug/debuglog.hpp>
@@ -279,6 +280,18 @@ namespace MWWorld
                         reader.getRecordData();
                         T value;
                         value.load(reader);
+                        if constexpr (std::is_same_v<T, ESM4::World>)
+                        {
+                            if (const ESM4::World* previous = store.search(ESM::RefId(value.mId)))
+                            {
+                                // World overrides need to preserve previous large refs, so we merge lists
+                                std::vector<ESM::FormId> merged;
+                                std::set_union(previous->mLargeReferences.begin(), previous->mLargeReferences.end(),
+                                    value.mLargeReferences.begin(), value.mLargeReferences.end(),
+                                    std::back_inserter(merged));
+                                value.mLargeReferences = std::move(merged);
+                            }
+                        }
                         store.insertStatic(value);
                         return true;
                     }
@@ -378,6 +391,7 @@ namespace MWWorld
             case ESM::REC_MSTT4:
             case ESM::REC_NPC_4:
             case ESM::REC_SCOL4:
+            case ESM::REC_SOUN4:
             case ESM::REC_STAT4:
             case ESM::REC_TERM4:
             case ESM::REC_TREE4:
@@ -390,9 +404,6 @@ namespace MWWorld
 
     void ESMStore::load(ESM::ESMReader& esm, Loading::Listener* listener, ESM::Dialogue*& dialogue)
     {
-        if (listener != nullptr)
-            listener->setProgressRange(::EsmLoader::fileProgress);
-
         // Loop through all records
         while (esm.hasMoreRecs())
         {
@@ -472,8 +483,6 @@ namespace MWWorld
 
     void ESMStore::loadESM4(ESM4::Reader& reader, Loading::Listener* listener)
     {
-        if (listener != nullptr)
-            listener->setProgressRange(::EsmLoader::fileProgress);
         auto visitorRec = [this, listener](ESM4::Reader& r) {
             bool result = ESMStoreImp::readRecord(r, *this);
             if (listener != nullptr)

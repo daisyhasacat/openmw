@@ -1,4 +1,7 @@
 /*
+  This file is a modified version of cc9cii's work, and includes changes made by others
+  under OpenMW's license. The original copyright notice is preserved below.
+
   Copyright (C) 2015-2016, 2018 cc9cii
 
   This software is provided 'as-is', without any express or implied
@@ -28,6 +31,7 @@
 
 #include <stdexcept>
 
+#include "common.hpp"
 #include "reader.hpp"
 // #include "writer.hpp"
 
@@ -35,6 +39,7 @@ void ESM4::Static::load(ESM4::Reader& reader)
 {
     mId = reader.getFormIdFromHeader();
     mFlags = reader.hdr().record.flags;
+    mGameFormat = reader.gameFormat();
 
     while (reader.getSubRecordHeader())
     {
@@ -74,10 +79,16 @@ void ESM4::Static::load(ESM4::Reader& reader)
             }
             case ESM::fourCC("MNAM"):
             {
+                constexpr std::size_t pathSize = 260;
+                if (subHdr.dataSize != mLOD.size() * pathSize)
+                {
+                    reader.skipSubRecordData();
+                    break;
+                }
                 for (std::string& level : mLOD)
                 {
-                    level.resize(260);
-                    reader.get(level.data(), 260);
+                    level.resize(pathSize);
+                    reader.get(level.data(), pathSize);
                     size_t end = level.find('\0');
                     if (end != std::string::npos)
                         level.erase(end);
@@ -107,6 +118,17 @@ void ESM4::Static::load(ESM4::Reader& reader)
 // void ESM4::Static::save(ESM4::Writer& writer) const
 //{
 // }
+
+bool ESM4::Static::isFlaggedHasDistantLOD() const
+{
+    return (mFlags & ESM4::Rec_HasDistantLOD) != 0;
+}
+
+bool ESM4::Static::isFlaggedMarker() const
+{
+    return (mGameFormat == ESM::GameFormat::TES5 || mGameFormat == ESM::GameFormat::FO4)
+        && (mFlags & ESM4::Rec_Marker) != 0;
+}
 
 // void ESM4::Static::blank()
 //{

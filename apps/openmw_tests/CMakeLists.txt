@@ -22,9 +22,12 @@ file(GLOB UNITTEST_SRC_FILES
     mwlua/testobjectcache.cpp
     mwlua/testmwscriptbindings.cpp
 
+    mwphysics/testscriptedcollisions.cpp
+
     mwscript/testscripts.cpp
 
     mwsound/testheadcache.cpp
+    mwsound/testsound.cpp
     mwsound/testwarmqueue.cpp
 )
 

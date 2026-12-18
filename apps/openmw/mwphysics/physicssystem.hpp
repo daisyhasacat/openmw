@@ -20,6 +20,7 @@
 #include "../mwworld/ptr.hpp"
 
 #include "collisiontype.hpp"
+#include "object.hpp"
 #include "raycasting.hpp"
 
 namespace Resource
@@ -45,11 +46,9 @@ namespace ESMTerrain
 namespace MWPhysics
 {
     class HeightField;
-    class Object;
     class Actor;
     class PhysicsTaskScheduler;
     class Projectile;
-    enum ScriptedCollisionType : char;
 
     using ActorMap = std::unordered_map<const MWWorld::LiveCellRefBase*, std::shared_ptr<Actor>>;
 
@@ -62,14 +61,12 @@ namespace MWPhysics
 
     struct LOSRequest
     {
-        LOSRequest(const std::weak_ptr<Actor>& a1, const std::weak_ptr<Actor>& a2);
         std::array<std::weak_ptr<Actor>, 2> mActors;
         std::array<const Actor*, 2> mRawActors;
-        bool mResult;
-        bool mStale;
-        int mAge;
+        bool mResult = false;
+        bool mStale = false;
+        int mAge = 0;
     };
-    bool operator==(const LOSRequest& lhs, const LOSRequest& rhs) noexcept;
 
     struct ActorFrameData
     {
@@ -145,7 +142,8 @@ namespace MWPhysics
     class PhysicsSystem : public RayCastingInterface
     {
     public:
-        PhysicsSystem(Resource::ResourceSystem* resourceSystem, std::unique_ptr<btIDebugDraw> debugDrawer);
+        PhysicsSystem(Resource::ResourceSystem* resourceSystem, std::unique_ptr<btIDebugDraw> debugDrawer,
+            GetNodeTransformRelativeToBase getNodeTransformRelativeToBase);
         virtual ~PhysicsSystem();
 
         Resource::BulletShapeManager* getShapeManager();
@@ -334,6 +332,7 @@ namespace MWPhysics
         std::unique_ptr<btCollisionShape> mWaterCollisionShape;
 
         std::unique_ptr<btIDebugDraw> mDebugDrawer;
+        GetNodeTransformRelativeToBase mGetNodeTransformRelativeToBase;
 
         std::size_t mSimulationsCounter = 0;
         std::array<std::vector<Simulation>, 2> mSimulations;
