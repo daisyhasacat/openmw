@@ -112,6 +112,19 @@ namespace MWWorld
 {
     namespace
     {
+        // Animated collision shapes follow their nodes in the actor's animation. Portal contexts share the
+        // renderer, so their physics systems look the nodes up the same way.
+        MWPhysics::GetNodeTransformRelativeToBase makeGetNodeTransformRelativeToBase(
+            const std::unique_ptr<MWRender::RenderingManager>& rendering)
+        {
+            return [&rendering](const MWWorld::Ptr& ptr, int nifRecordIndex) -> std::optional<osg::Matrixf> {
+                MWRender::Animation* animation = rendering->getAnimation(ptr);
+                if (animation == nullptr)
+                    return std::nullopt;
+                return animation->getNodeTransformRelativeToBase(nifRecordIndex);
+            };
+        }
+
         std::vector<std::pair<GlobalVariableName, ESM::Variant>> generateDefaultGlobals()
         {
             return {
@@ -326,7 +339,8 @@ namespace MWWorld
                 continue;
             auto context = std::make_unique<PortalContext>();
             context->mPhysics = std::make_unique<MWPhysics::PhysicsSystem>(
-                mResourceSystem, std::make_unique<MWRender::DebugDrawer>(mRendering->getLightRoot()));
+                mResourceSystem, std::make_unique<MWRender::DebugDrawer>(mRendering->getLightRoot()),
+                makeGetNodeTransformRelativeToBase(mRendering));
             if (Settings::navigator().mEnable)
             {
                 auto settings = DetourNavigator::makeSettingsFromSettingsManager(Debug::Warning);
@@ -402,13 +416,7 @@ namespace MWWorld
         const std::shared_ptr<SceneUtil::WorkQueue>& workQueue, SceneUtil::UnrefQueue& unrefQueue)
     {
         mPhysics = std::make_unique<MWPhysics::PhysicsSystem>(mResourceSystem,
-            std::make_unique<MWRender::DebugDrawer>(rootNode),
-            [this](const MWWorld::Ptr& ptr, int nifRecordIndex) -> std::optional<osg::Matrixf> {
-                MWRender::Animation* animation = mRendering->getAnimation(ptr);
-                if (animation == nullptr)
-                    return std::nullopt;
-                return animation->getNodeTransformRelativeToBase(nifRecordIndex);
-            });
+            std::make_unique<MWRender::DebugDrawer>(rootNode), makeGetNodeTransformRelativeToBase(mRendering));
 
         if (Settings::navigator().mEnable)
         {
