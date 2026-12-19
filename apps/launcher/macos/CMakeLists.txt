@@ -58,3 +58,6 @@ target_compile_options(openmw-launcher PRIVATE
 )
 
 target_link_libraries(openmw-launcher PRIVATE openmw-launcher-core c++)
+
+# Room in the load commands for packaging (fixup_bundle) to point the libraries into the bundle.
+target_link_options(openmw-launcher PRIVATE "LINKER:-headerpad_max_install_names")

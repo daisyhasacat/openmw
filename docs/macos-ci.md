@@ -10,11 +10,14 @@ in `.gitlab-ci.yml`. The macOS package is built on GitHub instead, in a public m
 
 1. `CI/before_install.macos.sh`: Homebrew tools, Qt, OpenMW's prebuilt vcpkg dependencies (tag in
    `CI/macos/deps_versions.sh`) and the Metal toolchain.
-2. `CI/before_script.macos.sh -C` and `CI/macos/build.sh`: configure with ccache and build the `package` target, which
-   makes `build/OpenMW-<label>-macOS-arm64.dmg` with OpenMW.app (game and launcher) and OpenMW-CS.app, both ad-hoc
-   signed by `cmake/SignMacApplications.cmake`.
+2. `CI/before_script.macos.sh -C`, then reconfigured without OpenMW-CS and the installation wizard, and
+   `CI/macos/build.sh`: build the `package` target with ccache, which makes `build/OpenMW-<label>-macOS-arm64.dmg`
+   with OpenMW.app (game, SwiftUI launcher and command line tools), ad-hoc signed by
+   `cmake/SignMacApplications.cmake`. With OpenMW-CS or the Qt wizard built, packaging fails: their Qt plugins are
+   copied into OpenMW.app, which then has no Qt program whose rpath lets `fixup_bundle` find Qt. Until that is fixed,
+   the launcher's **Run Installation Wizard** does not work in these packages.
 3. `components-tests`, built after packaging so that it stays out of the `.dmg`.
-4. Checks on the mounted `.dmg`: the game, launcher, `openmw.metallib` and OpenMW-CS are there, both apps pass
+4. Checks on the mounted `.dmg`: the game, launcher and `openmw.metallib` are there, the app passes
    `codesign --verify --strict`, no library is linked from outside the bundle, and `openmw --version` runs with the
    downloaded dependencies moved away.
 5. Publishing:

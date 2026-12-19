@@ -55,8 +55,12 @@ jobs:
           install: binary
           max-size: 2000M
 
+      # Without OpenMW-CS and the Qt installation wizard: OpenMW.app has no other Qt program, and CPack's
+      # fixup_bundle cannot resolve the Qt plugins that building them copies into it.
       - name: Configure
-        run: CI/before_script.macos.sh -C
+        run: |
+          CI/before_script.macos.sh -C
+          cmake build -D BUILD_OPENCS=OFF -D BUILD_WIZARD=OFF
 
       - name: Build and package
         run: CI/macos/build.sh
@@ -80,10 +84,8 @@ jobs:
           test -x "$app/Contents/MacOS/openmw"
           test -x "$app/Contents/MacOS/openmw-launcher"
           test -f "$app/Contents/Resources/resources/shaders/metal/openmw.metallib"
-          test -d "$mnt/OpenMW-CS.app"
           if [[ -n "$(find "$mnt" -name components-tests)" ]]; then echo "Tests were packaged"; exit 1; fi
           codesign --verify --deep --strict "$app"
-          codesign --verify --deep --strict "$mnt/OpenMW-CS.app"
           # Every library must come from the bundle or the system, never from the build machine.
           bad=$(find "$app/Contents" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' \) -print0 \
             | { xargs -0 otool -L 2>/dev/null || true; } \
