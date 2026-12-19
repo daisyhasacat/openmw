@@ -15,6 +15,7 @@ Fork-specific code:
 - Cloud saves: SaveSpace, built in with `-DOPENMW_USE_SAVESPACE=ON` (`apps/openmw/CMakeLists.txt`); the hooks are in `apps/openmw/mwstate/statemanagerimp.cpp`, `CharacterManager::rescan()` and `SaveGameDialog` (`setSaveListInUse`); on iOS the launcher's Cloud Saves page (`apps/launcher/macos/Sources/CloudSavesView.swift`) logs in. See `docs/savespace.md`.
 - The game bridge: `apps/openmw/bridge.*`, a Unix socket (`OPENMW_BRIDGE_SOCKET`) through which another program, the A Hat in Time port, reads collision around the player, moves the player and shows its own frames of the character in the player's place (`Metal::Renderer::setOverlay`). See `docs/game-bridge.md`.
 - Golden-image tests: `scripts/golden` captures fixed views and compares them with references; run them before and after renderer changes. See `docs/golden-images.md`.
+- macOS packages: `.github/workflows/metal-macos.yml` builds, tests and publishes the `.dmg` in the GitHub mirror (`github` remote); the GitLab fork has no macOS runners. See `docs/macos-ci.md`.
 - Benchmarks: `scripts/benchmark` (a Lua mod and `openmw-benchmark.py`), which run on this build and on vanilla upstream. See `docs/benchmarks.md`.
 
 ## Building

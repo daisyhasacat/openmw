@@ -1,0 +1,145 @@
+name: macOS Metal package
+
+# Builds the Metal game for Apple Silicon and publishes the .dmg (see docs/macos-ci.md):
+# - a push to savespace replaces the files of the rolling "nightly" prerelease;
+# - a pushed tag named metal-* becomes a release of its own;
+# - a manual run only keeps the .dmg as a workflow artifact.
+
+on:
+  push:
+    branches:
+      - savespace
+    tags:
+      - metal-*
+  workflow_dispatch:
+
+concurrency:
+  group: metal-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+env:
+  CMAKE_BUILD_TYPE: RelWithDebInfo
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_EMOJI: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+
+jobs:
+  package:
+    name: Build, test and package
+    # Never in upstream's GitHub mirror, should this file ever reach it.
+    if: github.repository_owner != 'OpenMW'
+    runs-on: macos-26
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Name the package
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            label="$GITHUB_REF_NAME"
+          else
+            label="Metal-${GITHUB_REF_NAME}-${GITHUB_SHA::10}"
+          fi
+          echo "CUSTOM_CPACK_LABEL=$label" >> "$GITHUB_ENV"
+
+      - name: Install dependencies and the Metal toolchain
+        run: CI/before_install.macos.sh
+
+      - name: Prime ccache
+        uses: hendrikmuhs/ccache-action@v1.2.22
+        with:
+          key: metal-macos-26-arm64-${{ env.CMAKE_BUILD_TYPE }}
+          install: binary
+          max-size: 2000M
+
+      - name: Configure
+        run: CI/before_script.macos.sh -C
+
+      - name: Build and package
+        run: CI/macos/build.sh
+
+      # The tests are built after packaging: they are put inside OpenMW.app and must not ship in the .dmg.
+      - name: Build and run the components tests
+        run: |
+          cmake build -D BUILD_COMPONENTS_TESTS=ON
+          cmake --build build --target components-tests --parallel "$(sysctl -n hw.logicalcpu)"
+          build/OpenMW.app/Contents/MacOS/components-tests
+
+      - name: Check the package
+        run: |
+          dmgs=(build/OpenMW-*.dmg)
+          [[ ${#dmgs[@]} == 1 && -f "${dmgs[0]}" ]] || { echo "Expected one .dmg, found: ${dmgs[*]}"; exit 1; }
+          mnt="$RUNNER_TEMP/dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "${dmgs[0]}"
+          trap 'hdiutil detach "$mnt"' EXIT
+          app="$mnt/OpenMW.app"
+          ls "$mnt"
+          test -x "$app/Contents/MacOS/openmw"
+          test -x "$app/Contents/MacOS/openmw-launcher"
+          test -f "$app/Contents/Resources/resources/shaders/metal/openmw.metallib"
+          test -d "$mnt/OpenMW-CS.app"
+          if [[ -n "$(find "$mnt" -name components-tests)" ]]; then echo "Tests were packaged"; exit 1; fi
+          codesign --verify --deep --strict "$app"
+          codesign --verify --deep --strict "$mnt/OpenMW-CS.app"
+          # Every library must come from the bundle or the system, never from the build machine.
+          bad=$(find "$app/Contents" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' \) -print0 \
+            | { xargs -0 otool -L 2>/dev/null || true; } \
+            | awk '/^\t/ && $1 !~ /^(@executable_path|@loader_path|@rpath|\/usr\/lib|\/System)/ {print $1}' | sort -u)
+          if [[ -n "$bad" ]]; then echo "Libraries outside the bundle:"; echo "$bad"; exit 1; fi
+          # Hide the downloaded dependencies so that an @rpath library left outside the bundle fails to load.
+          mv /tmp/openmw-deps /tmp/openmw-deps.hidden
+          mv /tmp/Qt /tmp/Qt.hidden
+          "$app/Contents/MacOS/openmw" --version
+          mv /tmp/openmw-deps.hidden /tmp/openmw-deps
+          mv /tmp/Qt.hidden /tmp/Qt
+          echo "DMG=${dmgs[0]}" >> "$GITHUB_ENV"
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ env.CUSTOM_CPACK_LABEL }}
+          path: ${{ env.DMG }}
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Write the release notes
+        if: github.event_name == 'push'
+        run: |
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          OpenMW with the Metal renderer, for Macs with Apple Silicon (macOS 14.8 or later).
+
+          Built from \`${GITHUB_SHA}\` on \`${GITHUB_REF_NAME}\`.
+
+          The app is not notarized. To open it the first time, either:
+          - open it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**; or
+          - after copying it to Applications, run \`xattr -dr com.apple.quarantine /Applications/OpenMW.app\` in Terminal.
+          EOF
+
+      - name: Update the nightly prerelease
+        if: github.event_name == 'push' && github.ref_type == 'branch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git tag -f nightly "$GITHUB_SHA"
+          git push -f origin refs/tags/nightly
+          if ! gh release view nightly >/dev/null 2>&1; then
+            gh release create nightly --prerelease --title "Nightly (Metal, Apple Silicon)" \
+              --notes-file "$RUNNER_TEMP/notes.md" --verify-tag
+          fi
+          new=$(basename "$DMG")
+          gh release upload nightly "$DMG" --clobber
+          gh release view nightly --json assets -q '.assets[].name' | while read -r asset; do
+            [[ "$asset" == "$new" ]] || gh release delete-asset nightly "$asset" -y
+          done
+          gh release edit nightly --prerelease --notes-file "$RUNNER_TEMP/notes.md"
+
+      - name: Publish the tagged release
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "$DMG" --title "$GITHUB_REF_NAME" \
+            --notes-file "$RUNNER_TEMP/notes.md" --verify-tag

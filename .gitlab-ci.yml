@@ -758,10 +758,10 @@ macOS26_Xcode26_amd64:
 macOS26_Xcode26_arm64:
   extends: .MacOS
   rules:
-    # Hosted macOS runners have limited availability for forks.
-    - if: $CI_PROJECT_ID == "45149365" && ($CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "merge_request_event")
-      when: manual
-      allow_failure: true
+    # The fork's GitLab plan has no hosted macOS runners; its macOS package is built on GitHub
+    # (.github/workflows/metal-macos.yml, docs/macos-ci.md).
+    - if: $CI_PROJECT_ID == "45149365"
+      when: never
     - !reference [.MacOS, rules]
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   cache:
